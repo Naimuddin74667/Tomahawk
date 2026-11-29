@@ -398,17 +398,20 @@ const UberReport = (() => {
   const isSettle = e => e.kind === 'cash' && /settle|clear/i.test(String(e.note || ''));   // e.g. "Settled manually: balance cleared"
   const ymdL = d => d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
   function ledgerRows(drv, entries, uberRows) {
-    const es = (entries || []).filter(e => e.driverId === drv.id);
+    let es = (entries || []).filter(e => e.driverId === drv.id);
     const ub = (uberRows || []).filter(r => r.driverId === drv.id || !r.driverId);
     const yest = new Date(); yest.setDate(yest.getDate() - 1);
     const last = drv.endDate && drv.endDate < ymdL(yest) ? drv.endDate : ymdL(yest);
+    // The current day only appears after it ends (11:59 PM). Anything entered for today (e.g. a payment
+    // made this morning) is counted on the last finished day, so the balance is right without a "today" row.
+    es = es.map(e => e.date > last ? { ...e, date: last } : e);
     const settledTill = es.filter(isSettle).map(e => e.date).sort().pop() || '';
     const uDays = {}, uDet = {}; earnDays(ub).forEach(d => { if (d.trips.length || d.pass) { uDays[d.day] = d.toBank; uDet[d.day] = d; } });
     const uKeys = Object.keys(uDays).sort(), uFrom = uKeys[0] || '', uTo = uKeys[uKeys.length - 1] || '';
     const covered = date => uFrom && date >= uFrom && date <= uTo;
     const dates = new Set();
     for (let d = new Date(drv.startDate + 'T00:00:00'), i = 0; ymdL(d) <= last && i < 3000; d.setDate(d.getDate() + 1), i++) dates.add(ymdL(d));
-    es.forEach(e => dates.add(e.date));   // entries always count, even if dated today (rent only till yesterday)
+    es.forEach(e => dates.add(e.date));   // entries outside the rent dates still get a row
     let bal = 0;
     const rows = [...dates].sort().map(date => {
       const of = (k, f) => r2(es.filter(e => e.date === date && e.kind === k && (!f || f(e))).reduce((t, e) => t + n(e.amount), 0));
