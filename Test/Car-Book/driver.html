@@ -74,7 +74,7 @@ body { font-family:var(--font-body); background:var(--bg); color:var(--text); fo
 /* "I've paid" confirm popup — bottom sheet, same pattern as the owner app */
 .overlay { position:fixed; inset:0; background:rgba(0,0,0,.55); display:none; align-items:flex-end; justify-content:center; z-index:50; }
 .overlay.open { display:flex; }
-.modal { background:var(--surface); width:100%; max-width:520px; border-radius:20px 20px 0 0; padding:22px 18px calc(18px + env(safe-area-inset-bottom)); animation:sheet-up .18s ease-out; }
+.modal { background:var(--surface); width:100%; max-width:520px; border-radius:20px 20px 0 0; padding:22px 18px calc(18px + env(safe-area-inset-bottom)); animation:sheet-up .18s ease-out; max-height:92vh; overflow-y:auto; }
 .modal h3 { font-family:var(--font-display); font-size:18px; text-align:center; }
 @keyframes sheet-up { from { transform:translateY(40px); opacity:0; } to { transform:none; opacity:1; } }
 .cf-amt { font-family:var(--font-display); font-size:42px; font-weight:700; color:var(--accent); text-align:center; margin:12px 0 2px; }
@@ -146,8 +146,9 @@ let ROLE = auth && auth.role;          // confirmed with the server on every loa
 const RENT_DUE_HOUR = 20;    // daily rent is collected at 8 PM (covers last night + today)
 let D = null, tab = 'days', showAll = false;
 let rentErr = '';   // why "My rent" couldn't load, shown on that tab
-let L = null, mainTab = 'rent', ldTab = 'days', ldShowAll = {};   // Driver Ledger data + view state
+let L = null, mainTab = 'rent', ldTab = 'days', ldShowAll = {}, owedOpen = false;   // Driver Ledger data + view state
 try { mainTab = localStorage.getItem('mnscar_drvtab_v1') || 'rent'; } catch {}
+if (mainTab === 'earnings') mainTab = 'ledger';   // Earnings tab merged into the ledger (tap a day)
 
 /* ── Helpers (same rules as the owner app) ── */
 const num = v => { const n = parseFloat(v); return isNaN(n) ? 0 : n; };
@@ -283,17 +284,11 @@ function status(p) {
 
 /* ── Render ── */
 function render() {
-  if (ROLE === 'driver') {
-    const t = `<div class="tabs main-tabs"><button class="${mainTab !== 'earnings' ? 'on' : ''}" onclick="setMainTab('ledger')">My ledger</button>
-      <button class="${mainTab === 'earnings' ? 'on' : ''}" onclick="setMainTab('earnings')">Earnings</button></div>`;
-    if (mainTab === 'earnings') renderEarnings(t); else renderLedger(t);
-    return;
-  }
+  if (ROLE === 'driver') { renderLedger(''); return; }   // driver: one screen — his ledger; tap a day for its trips
+  const ldName = L && L.drivers.length === 1 ? esc(L.drivers[0].name.split(' ')[0]) : 'Driver ledger';
   const tabs = `<div class="tabs main-tabs"><button class="${mainTab === 'rent' ? 'on' : ''}" onclick="setMainTab('rent')">My rent</button>
-    <button class="${mainTab === 'ledger' ? 'on' : ''}" onclick="setMainTab('ledger')">Driver ledger</button>
-    <button class="${mainTab === 'earnings' ? 'on' : ''}" onclick="setMainTab('earnings')">Earnings</button></div>`;
+    <button class="${mainTab === 'ledger' ? 'on' : ''}" onclick="setMainTab('ledger')">${ldName}</button></div>`;
   if (mainTab === 'ledger') { renderLedger(tabs); return; }
-  if (mainTab === 'earnings') { renderEarnings(tabs); return; }
   // Rent screen failed to load (e.g. his rent record was removed or changed) → say so instead of "Loading…" forever
   if (!D) { document.getElementById('app').innerHTML = tabs + (rentErr
     ? `<div class="msg"><b>Can\u2019t show your rent</b>${esc(rentErr)}<br><br>The Driver ledger tab still works.</div>`
@@ -416,7 +411,7 @@ function renderLedger(tabs) {
       ? (owe ? 'Collect from ' + esc(first) : back ? 'You owe ' + esc(first) : 'All settled with ' + esc(first))
       : (owe ? 'You need to give' : back ? 'You will get back' : 'All settled');
     const plats = Object.keys(T.byPlat).sort();
-    const days = T.days.slice().reverse(), shown = days.slice(0, 7);   // latest 7 days only, with Paid / Pending tags (full history: Earnings tab)
+    const days = T.days.slice().reverse(), shown = ldShowAll[drv.id] ? days : days.slice(0, 7);   // latest 7 days, "Show all" for the rest
     const hist = T.days.filter(d => d.settled);
     const es = ldEntries(drv.id).slice().sort((a, b) => b.date.localeCompare(a.date) || (b.createdAt || '').localeCompare(a.createdAt || ''));
     return `
@@ -425,8 +420,10 @@ function renderLedger(tabs) {
       <div class="card due ${owe ? 'pend' : 'clear'}">
         <div class="label">${head}</div>
         <div class="amt">${owe || back ? inr2(Math.abs(b)) : '✓'}</div>
-        ${UberReport.owedLines(T.info, { me: ROLE, driver: first, manager: mgr ? 'you' : (drv.managerName || 'Manager').split(' ')[0] })
-          || `<div class="sub">${T.settledTill ? 'Settled till ' + fmtShort(T.settledTill) : 'Rent ' + inr2(T.rent) + ' − Uber/platform ' + inr2(T.credit) + ' − cash ' + inr2(T.cash)}</div>`}
+        ${(() => { const short = UberReport.owedShort(T.info);   // one line; full day-by-day list on tap
+            if (!short) return T.settledTill ? `<div class="sub">Settled till ${fmtShort(T.settledTill)}</div>` : '';
+            return `<div class="sub" style="cursor:pointer" onclick="owedOpen=!owedOpen;render()">${short} <span style="color:var(--accent)">${owedOpen ? 'Hide ▴' : 'Details ▾'}</span></div>`
+              + (owedOpen ? UberReport.owedLines(T.info, { me: ROLE, driver: first, manager: mgr ? 'you' : (drv.managerName || 'Manager').split(' ')[0] }) : ''); })()}
         ${mgr ? `<div class="ld-acts"><button class="pay alt" onclick="openEntry('${drv.id}','credit')">+ Platform money</button>
             <button class="pay" onclick="openEntry('${drv.id}','cash')">+ Cash from ${esc(first)}</button></div>
           <div class="ld-links"><button class="more" onclick="openEntry('${drv.id}','waive')">Rent off day</button>
@@ -434,16 +431,14 @@ function renderLedger(tabs) {
             <button class="more" onclick="shareLedger('${drv.id}')">Send on WhatsApp</button>
             <button class="more" onclick="driverLogin('${drv.id}')">${drv.hasLogin ? 'New PIN' : 'Send login'}</button>
             <button class="more" onclick="openLdDriver('${drv.id}')">Edit</button></div>`
-          : `<div class="note">Uber = what Uber sends to the manager’s bank for your trips that day (from the daily report).</div>`}
+          : ''}
       </div>
       <div class="tabs"><button class="${ldTab === 'days' ? 'on' : ''}" onclick="ldTab='days';render()">Day-wise</button>
-        <button class="${ldTab === 'entries' ? 'on' : ''}" onclick="ldTab='entries';render()">Entries</button>
-        <button class="${ldTab === 'uber' ? 'on' : ''}" onclick="ldTab='uber';render()">Uber</button></div>
-      <div class="card">${ldTab === 'uber' ? UberReport.viewHtml(drv.id, (L.uber || []).filter(r => r.driverId === drv.id), render)
-        : ldTab === 'days'
+        <button class="${ldTab === 'entries' ? 'on' : ''}" onclick="ldTab='entries';render()">Entries</button></div>
+      <div class="card">${ldTab !== 'entries'
         ? `${T.settledTill ? `<div class="settled-line"><span>✓ <b>Settled till ${fmtShort(T.settledTill)}</b></span><b>₹0</b></div>` : ''}
           <table class="dtable"><thead><tr><th>Day</th><th>Earning</th><th>Cash</th><th>Online</th><th>Other</th></tr></thead><tbody>
-            ${shown.map(d => { const ck = mgr ? ` class="click %s" onclick="openDay('${drv.id}','${d.date}')"` : ' class="%s"';
+            ${shown.map(d => { const ck = ` class="click %s" onclick="openDay('${drv.id}','${d.date}')"`;   // tap a day → its trips + settlement
               return `<tr${ck.replace('%s', 'main')}><td>${fmtShort(d.date)}<div style="margin-top:3px">${UberReport.tag(d)}</div></td>
               <td${d.earned ? '' : ' class="z"'}>${d.earned ? inr2(d.earned) : '—'}</td>
               <td${d.cashColl ? '' : ' class="z"'}>${d.cashColl ? inr2(d.cashColl) : '—'}</td>
@@ -453,7 +448,8 @@ function renderLedger(tabs) {
               <b class="${d.due > 0.004 ? 'neg' : d.due < -0.004 ? 'pos' : ''}">${d.due > 0.004 ? (mgr ? 'Collect ' : 'You give ') + inr2(d.due)
                 : d.due < -0.004 ? (mgr ? 'Give ' : 'Get ') + inr2(-d.due) : d.today ? '—' : (d.rent ? '₹0' : 'off')}</b></div></td></tr>`; }).join('') || '<tr><td colspan="5">No days yet</td></tr>'}
           </tbody></table>
-          <div class="note"><b>Earning</b> = ${mgr ? esc(first) + '’s' : 'your'} fares · <b>Cash</b> = cash ${mgr ? esc(first) : 'you'} collected · <b>Online</b> = paid to Uber by riders · <b>Other</b> = Drive Pass + Uber’s share of cash fares.
+          ${days.length > 7 ? `<button class="more" onclick="ldShowAll['${drv.id}']=!ldShowAll['${drv.id}'];render()">${ldShowAll[drv.id] ? 'Show last 7 days only' : 'Show all ' + days.length + ' days'}</button>` : ''}
+          <div class="note"><b>Tap a day</b> to see its trips and settlement.<br><b>Earning</b> = ${mgr ? esc(first) + '’s' : 'your'} fares · <b>Cash</b> = cash ${mgr ? esc(first) : 'you'} collected · <b>Online</b> = paid to Uber by riders · <b>Other</b> = Drive Pass + Uber’s share of cash fares.
             <b>Settlement</b> = Rent − (Online + Other)${mgr ? '' : ' → what you give ' + esc((drv.managerName || 'the manager').split(' ')[0]) + ', or get back'}. Paid / Pending shows whether it’s been settled.</div>`
         : monthBlock(drv, T, es, mgr)}
       </div>`;
@@ -521,9 +517,16 @@ const ldDriver = id => L.drivers.find(d => d.id === id);
 
 /* Tap a day → what was entered that day, plus quick add */
 function openDay(driverId, date) {
+  if (date) UberReport.setDay(driverId, date);
+  const drv = ldDriver(driverId), uber = L.uber || [], mgr = canEditLedger();
+  const managerName = mgr ? String(auth.name || 'Manager').split(' ')[0] : (drv.managerName || 'Manager').split(' ')[0];
+  const card = UberReport.earningsHtml(driverId, uber.filter(r => r.driverId === driverId), drv.rent,
+    { driver: drv.name.split(' ')[0], manager: managerName, me: ROLE, ledger: UberReport.ledgerInfo(drv, L.entries, uber) }, () => openDay(driverId));
+  date = UberReport.getDay(driverId) || date;          // ‹ › inside the card moves the day
+  if (!mgr) { sheet(card + `<button class="more cf-cancel" onclick="closeSheet()">Close</button>`); return; }
   const es = ldEntries(driverId).filter(e => e.date === date);
-  sheet(`<h3>${fmtDate(date)}</h3>
-    <div style="margin-top:10px">${es.map(e => entryRow(e, true)).join('') || '<div class="msg" style="padding:16px">Nothing entered for this day</div>'}</div>
+  sheet(card + `<div style="margin-top:16px;font-weight:700;font-size:14px">Entries · ${fmtDate(date)}</div>
+    <div style="margin-top:6px">${es.map(e => entryRow(e, true)).join('') || '<div class="msg" style="padding:16px">Nothing entered for this day</div>'}</div>
     <div class="ld-acts"><button class="pay alt" onclick="openEntry('${driverId}','credit',null,'${date}')">+ Platform money</button>
       <button class="pay" onclick="openEntry('${driverId}','cash',null,'${date}')">+ Cash</button></div>
     <button class="more cf-cancel" onclick="openEntry('${driverId}','waive',null,'${date}')">Mark rent off this day</button>

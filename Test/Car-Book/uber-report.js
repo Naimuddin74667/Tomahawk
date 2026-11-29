@@ -385,7 +385,7 @@ const UberReport = (() => {
         <div style="font-size:11px;color:var(--text2);margin-top:6px">${SPLIT_AT ? 'Each day runs 8 PM to 8 PM.' : 'Each day = 12 AM to 11:59 PM.'} These are per-day figures; the running balance (incl. cash already given) is in the Driver ledger.</div></details>`;
   }
   function eday(key, dir) { const st = ST['e:' + key]; if (!st) return; st.move = dir; st.redraw && (st._dir = dir, st.redraw()); }
-  function eset(key, day) { const st = ST['e:' + key]; if (!st) return; st.day = day; st.redraw && st.redraw(); window.scrollTo(0, 0); }
+  function eset(key, day) { const st = ST['e:' + key]; if (!st) return; st.day = day; st.redraw && st.redraw(); }
 
   /* ── Driver ledger maths (shared by owner app, manager and driver screens) ──
      A day counts once it is over: days run from the driver's start date to YESTERDAY (or his end date).
@@ -460,6 +460,16 @@ const UberReport = (() => {
     return { rows, open, settledTill, balance: open.length ? open[open.length - 1].bal : 0,
       rent: S('rent'), uber: S('uber'), other: S('other'), credit: S('credit'), cash: S('cash') };
   }
+  // Top-card summary in one line: "Pending since 26 Nov · 3 days" (the full breakdown is owedLines, shown on tap)
+  function owedShort(info) {
+    if (Math.abs(info.balance) < 1) return '';
+    const want = info.balance > 0 ? ['pending', 'part'] : ['getback'], ds = info.rows.filter(r => want.includes(r.status));
+    if (!ds.length) return '';
+    return (info.balance > 0 ? 'Pending since ' : 'Extra paid since ') + fd(ds[0].date) + ' · ' + ds.length + ' day' + (ds.length > 1 ? 's' : '');
+  }
+  // Earnings card for one chosen day (used in the "tap a day" sheet)
+  function setDay(key, day) { const st = ST['e:' + key] = ST['e:' + key] || { day: '' }; st.day = day; }
+  function getDay(key) { return (ST['e:' + key] || {}).day || ''; }
   // Top-card breakdown: one line per open day ("21 Nov · you give ₹919.13"), max 6, then balance
   function owedLines(info, who) {
     const isMgr = who.me === 'manager', drv = esc(who.driver || 'Driver'), mgr = esc(who.manager || 'Manager');
@@ -482,5 +492,5 @@ const UberReport = (() => {
   const tag = r => { const t = STATUS[r.today ? 'today' : r.status || 'none'];
     return `<span style="display:inline-block;padding:2px 7px;border-radius:20px;font-size:10px;font-weight:700;white-space:nowrap;background:${t[1]};color:${t[2]}">${t[0]}</span>`; };
   return { tag, parse, plan, guessDriver, previewHtml, importNew, pickFile, viewHtml, toggle, month, saveRows, earningsHtml, eday, eset, earnDays, takeShared, isShared,
-           ledgerRows, ledgerInfo, owedLines, isSettle };
+           ledgerRows, ledgerInfo, owedLines, owedShort, setDay, getDay, isSettle };
 })();
