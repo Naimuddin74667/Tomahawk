@@ -470,7 +470,7 @@ const UberReport = (() => {
     const v = (l, x, c) => `<span>${l} <b class="${c || ''}">${x}</b></span>`;
     const has = d.covered || d.earned;
     // 2×2 grid that adds up: Earning − Cash − Other = Online
-    //   Other  = Drive Pass, minus tolls (Uber pays tolls back) → shown as a minus
+    //   Other  = Drive Pass − tolls (Uber pays tolls back). Shown as a plain amount, subtracted once in the rule
     //   Online = what Uber paid to the manager's bank that day (− = Uber took back)
     const ot = r2(d.credit - d.uber);                      // other platforms (Ola, Rapido…) entered by hand
     const other = r2((d.pass || 0) - (d.toll || 0));
@@ -479,7 +479,7 @@ const UberReport = (() => {
     const vals = d.today ? '<span>Today — rent not charged yet</span>'
       : !d.rent && d.waive && !d.earned ? '<span>Car off — no rent</span>'
       : has ? `<div class="dgrid">${cell('Earning', inr(d.earned))}${cell('Cash', inr(d.cashColl))}
-              ${cell('Other', (other > 0.004 ? '−' : other < -0.004 ? '+' : '') + inr(Math.abs(other)), other > 0.004 ? 'neg' : '')}${cell('Online', inr(d.uber), sg(d.uber))}</div>`
+              ${cell('Other', inr(other))}${cell('Online', inr(d.uber), sg(d.uber))}</div>`
               + (ot ? v('+ Ola/other platforms', inr(ot), 'pos') : '')
       : '<span>Uber report not uploaded yet</span>' + (d.credit ? v('Platform paid', inr(d.credit), 'pos') : '');
     return `<div class="dday" onclick="${onclick}">
