@@ -425,9 +425,11 @@ const UberReport = (() => {
         due: r2(rent - uber - other),                 // the day's settlement before any cash given: rent − Uber − other platforms
         earned: u ? u.earned : 0, cashColl: u ? u.cash : 0, online: u ? u.onl : 0, otherU: u ? r2(u.adj - u.pass) : 0, trips: u ? u.trips.length : 0 };
     });
-    // A cash payment that brings the balance to exactly ₹0 also settles everything up to that day
-    const zero = rows.filter(r => r.paidDay && Math.abs(r.bal) < 0.005).map(r => r.date).pop() || '';
-    if (zero > settledTill) rows.forEach(r => { if (r.date <= zero) r.settled = true; });
+    // A cash payment that brings the balance to ₹0 — or within paise of it (under ₹1, a round-off) — settles
+    // everything up to that day. The paise left over are written off so they never show as "to give".
+    const zr = rows.filter(r => r.paidDay && Math.abs(r.bal) < 1).pop(), zero = zr ? zr.date : '';
+    if (zero > settledTill) { const off = zr.bal;
+      rows.forEach(r => { if (r.date <= zero) r.settled = true; if (r.date >= zero) r.bal = r2(r.bal - off); }); }
     return rows;
   }
   function ledgerInfo(drv, entries, uberRows) {
