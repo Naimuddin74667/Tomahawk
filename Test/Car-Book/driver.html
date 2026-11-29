@@ -411,7 +411,7 @@ function renderLedger(tabs) {
       ? (owe ? 'Collect from ' + esc(first) : back ? 'You owe ' + esc(first) : 'All settled with ' + esc(first))
       : (owe ? 'You need to give' : back ? 'You will get back' : 'All settled');
     const plats = Object.keys(T.byPlat).sort();
-    const days = T.days.slice().reverse(), shown = ldShowAll[drv.id] ? days : days.slice(0, 7);   // latest 7 days, "Show all" for the rest
+    const days = T.days.slice().reverse(), shown = days.filter(d => d.date.startsWith(ldMonth));   // one month at a time (‹ ›)
     const hist = T.days.filter(d => d.settled);
     const es = ldEntries(drv.id).slice().sort((a, b) => b.date.localeCompare(a.date) || (b.createdAt || '').localeCompare(a.createdAt || ''));
     return `
@@ -437,6 +437,7 @@ function renderLedger(tabs) {
         <button class="${ldTab === 'entries' ? 'on' : ''}" onclick="ldTab='entries';render()">Entries</button></div>
       <div class="card">${ldTab !== 'entries'
         ? `${T.settledTill ? `<div class="settled-line"><span>✓ <b>Settled till ${fmtShort(T.settledTill)}</b></span><b>₹0</b></div>` : ''}
+          ${monthNav()}
           <table class="dtable"><thead><tr><th>Day</th><th>Earning</th><th>Cash</th><th>Online</th><th>Other</th></tr></thead><tbody>
             ${shown.map(d => { const ck = ` class="click %s" onclick="openDay('${drv.id}','${d.date}')"`;   // tap a day → its trips + settlement
               return `<tr${ck.replace('%s', 'main')}><td>${fmtShort(d.date)}<div style="margin-top:3px">${UberReport.tag(d)}</div></td>
@@ -446,9 +447,8 @@ function renderLedger(tabs) {
               <td class="${d.otherU < -0.004 ? 'neg' : d.otherU > 0.004 ? 'pos' : 'z'}">${d.otherU ? (d.otherU > 0 ? '+' : '') + inr2(d.otherU) : '—'}</td></tr>
               <tr${ck.replace('%s', 'sub')}><td colspan="5"><div class="sub-line"><span class="r">${d.today ? 'Rent not charged yet' : 'Rent ' + (d.waive && !d.rent ? 'off' : inr2(d.rent))}</span>
               <b class="${d.due > 0.004 ? 'neg' : d.due < -0.004 ? 'pos' : ''}">${d.due > 0.004 ? (mgr ? 'Collect ' : 'You give ') + inr2(d.due)
-                : d.due < -0.004 ? (mgr ? 'Give ' : 'Get ') + inr2(-d.due) : d.today ? '—' : (d.rent ? '₹0' : 'off')}</b></div></td></tr>`; }).join('') || '<tr><td colspan="5">No days yet</td></tr>'}
+                : d.due < -0.004 ? (mgr ? 'Give ' : 'Get ') + inr2(-d.due) : d.today ? '—' : (d.rent ? '₹0' : 'off')}</b></div></td></tr>`; }).join('') || '<tr><td colspan="5" style="text-align:center;padding:18px 0;color:var(--text2)">No days this month yet</td></tr>'}
           </tbody></table>
-          ${days.length > 7 ? `<button class="more" onclick="ldShowAll['${drv.id}']=!ldShowAll['${drv.id}'];render()">${ldShowAll[drv.id] ? 'Show last 7 days only' : 'Show all ' + days.length + ' days'}</button>` : ''}
           <div class="note"><b>Tap a day</b> to see its trips and settlement.<br><b>Earning</b> = ${mgr ? esc(first) + '’s' : 'your'} fares · <b>Cash</b> = cash ${mgr ? esc(first) : 'you'} collected · <b>Online</b> = paid to Uber by riders · <b>Other</b> = Drive Pass + Uber’s share of cash fares.
             <b>Settlement</b> = Rent − (Online + Other)${mgr ? '' : ' → what you give ' + esc((drv.managerName || 'the manager').split(' ')[0]) + ', or get back'}. Paid / Pending shows whether it’s been settled.</div>`
         : monthBlock(drv, T, es, mgr)}
@@ -462,6 +462,13 @@ function renderLedger(tabs) {
 let ldMonth = ymd(new Date()).slice(0, 7);          // 'YYYY-MM', current month by default
 const monthName = m => new Date(+m.slice(0, 4), +m.slice(5) - 1, 1).toLocaleDateString('en-IN', { month: 'long', year: 'numeric' });
 function shiftMonth(n) { const d = new Date(+ldMonth.slice(0, 4), +ldMonth.slice(5) - 1 + n, 1); ldMonth = ymd(d).slice(0, 7); render(); }
+// ‹ November 2026 › — shared by Day-wise and Entries
+function monthNav() {
+  const isNow = ldMonth >= ymd(new Date()).slice(0, 7);
+  return `<div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:10px">
+      <button class="icon-btn" onclick="shiftMonth(-1)">‹</button><b>${monthName(ldMonth)}</b>
+      <button class="icon-btn" onclick="shiftMonth(1)" ${isNow ? 'disabled style="opacity:.3"' : ''}>›</button></div>`;
+}
 function monthBlock(drv, T, es, mgr) {
   const days = T.days.filter(d => d.date.startsWith(ldMonth)), list = es.filter(e => e.date.startsWith(ldMonth));
   const s = k => days.reduce((t, d) => t + d[k], 0), rent = s('rent'), online = s('credit'), cash = s('cash'), net = rent - online - cash;
