@@ -284,11 +284,25 @@ const UberReport = (() => {
   function earningsHtml(key, rows, rent, who, redraw) {
     const st = ST['e:' + key] = ST['e:' + key] || { day: '' };
     ST['e:' + key].redraw = redraw;
-    const days = earnDays(rows).filter(d => d.trips.length || d.pass);
+    /* Every day: Uber days + every rent day from the ledger, so these show too:
+       • Day OFF        — whole day's rent waived (car off)
+       • Not uploaded   — no Uber report covers that day yet
+       • ₹0 earning     — report covers the day but no trips → rent still due */
+    const L0 = who.ledger, byDay = {};
+    earnDays(rows).filter(d => d.trips.length || d.pass).forEach(d => byDay[d.day] = d);
+    const blank = day => ({ day, trips: [], earned: 0, toll: 0, tip: 0, cash: 0, online: 0, onl: 0, adj: 0, pass: 0, payout: 0, toBank: 0 });
+    (L0 ? L0.rows : []).forEach(r => { if (!byDay[r.date]) byDay[r.date] = blank(r.date); });
+    const days = Object.values(byDay).sort((a, b) => a.day.localeCompare(b.day));
+    const lrowOf = day => L0 ? L0.rows.find(r => r.date === day) : null;
+    const stateOf = x => { const r = lrowOf(x.day), has = x.trips.length || x.pass;
+      return r && r.rent < 0.005 && r.waive > 0 && !has ? 'off' : r && !r.covered && !has ? 'none' : 'ok'; };
+    const rentOf = x => { const r = lrowOf(x.day); return r ? r.rent : n(rent); };   // half day off → half rent
     if (!days.length) return `<div style="color:var(--text2);font-size:13px;padding:14px 0">No Uber data yet. Upload the Fleet Hub “Payments Transaction” report (Driver ledger → ⬆ Uber report) to see earnings here.</div>`;
-    if (!st.day || !days.some(d => d.day === st.day)) st.day = days[days.length - 1].day;
+    if (!st.day || !days.some(d => d.day === st.day)) { const up = days.filter(x => x.trips.length || x.pass); st.day = (up.length ? up[up.length - 1] : days[days.length - 1]).day; }
     if (st._dir) { const j = days.findIndex(x => x.day === st.day) + st._dir; if (j >= 0 && j < days.length) st.day = days[j].day; st._dir = 0; }
     const i = days.findIndex(d => d.day === st.day), d = days[i];
+    const state = stateOf(d), dRent = rentOf(d), lr0 = lrowOf(d.day);
+    rent = dRent;
     const give = r2(n(rent) - d.toBank), drv = esc(who.driver || 'Driver'), mgr = esc(who.manager || 'Manager');
     const isDrv = who.me === 'driver', isMgr = who.me === 'manager', mgrP = isMgr ? 'your' : mgr + '’s';
     const prev = new Date(d.day + 'T00:00:00'); prev.setDate(prev.getDate() - 1);
@@ -298,6 +312,15 @@ const UberReport = (() => {
     const line = (l, v, opt = {}) => `<div style="display:flex;justify-content:space-between;gap:10px;padding:6px 0;${opt.top ? 'border-top:1px solid var(--border);margin-top:4px;padding-top:8px;' : ''}font-size:${opt.big ? 15 : 13}px">
         <span style="${opt.muted ? 'color:var(--text2)' : ''}">${l}</span><b class="${opt.cls || ''}" style="white-space:nowrap">${v}</b></div>`;
     const sub = (l, v, cls) => line(l, v, { cls, muted: true });
+    const head = `<div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:4px">${nav(-1, i > 0)}
+        <div style="text-align:center"><b style="font-size:16px">${fd(d.day)}</b><div style="font-size:11px;color:var(--text2)">${range}</div></div>${nav(1, i < days.length - 1)}</div>`;
+    if (state === 'off') return head + `<div style="background:var(--surface2);border-radius:12px;padding:26px 14px;margin-top:12px;text-align:center">
+        <div style="font-size:24px;font-weight:800">Day OFF</div>
+        <div style="font-size:13px;color:var(--text2);margin-top:6px">Car didn’t run · no rent (${inr(lr0.waive)} off)</div></div>`;
+    if (state === 'none') return head + `<div style="background:var(--surface2);border-radius:12px;padding:26px 14px;margin-top:12px;text-align:center">
+        <div style="font-size:20px;font-weight:800;color:var(--text2)">Not uploaded yet</div>
+        <div style="font-size:13px;color:var(--text2);margin-top:6px">Uber report for ${fd(d.day)} isn’t uploaded — trips and settlement will show once it is.</div>
+        <div style="font-size:13px;margin-top:10px">Rent for the day: <b>${inr(dRent)}</b></div></div>`;
     const tripRows = d.trips.slice().sort((a, b) => (a.date + a.time).localeCompare(b.date + b.time)).map((t, k) => {
       const isCash = n(t.cash) > 0;
       return `<div style="display:flex;justify-content:space-between;gap:10px;padding:8px 0;border-bottom:1px solid var(--border);font-size:13px">
@@ -345,7 +368,7 @@ const UberReport = (() => {
       ${line('= Uber sends to ' + mgrP + ' bank', inr(d.toBank), { top: true, cls: d.toBank < 0 ? 'neg' : 'pos' })}
       ${d.toBank < 0 ? `<div style="font-size:11px;color:var(--text2)">Negative: Uber takes this from the next online money.</div>` : ''}
       <div style="margin:14px 0 2px;font-weight:700;font-size:14px">Settlement</div>
-      ${line('Rent', inr(n(rent)))}
+      ${line('Rent' + (lr0 && lr0.waive > 0 ? ' (half day off)' : ''), inr(n(rent)))}
       ${d.toBank < 0 ? line('+ Uber will cut from ' + mgrP + ' next payout', '+' + inr(-d.toBank)) : line('− Uber sends to ' + mgrP + ' bank', '−' + inr(d.toBank))}
       ${settle}${after}
       <div style="font-size:12px;color:var(--text2);margin-top:8px;text-align:center">${isDrv ? 'Your' : drv + '’s'} earnings after rent &amp; Drive Pass: <b class="${keep < 0 ? 'neg' : 'pos'}">${inr(keep)}</b></div>
@@ -353,7 +376,10 @@ const UberReport = (() => {
       <details style="margin-top:14px"><summary style="cursor:pointer;font-size:13px;color:var(--text2)">All days</summary>
         <div style="overflow-x:auto;margin-top:6px"><table style="width:100%;border-collapse:collapse;font-size:12px"><thead><tr style="color:var(--text2)">
           <th style="text-align:left;padding:5px 3px">Day</th><th style="text-align:right;padding:5px 3px">Trips</th><th style="text-align:right;padding:5px 3px">Earned</th><th style="text-align:right;padding:5px 3px">Cash</th><th style="text-align:right;padding:5px 3px">Pass</th><th style="text-align:right;padding:5px 3px">To bank</th><th style="text-align:right;padding:5px 3px">${isDrv ? 'You give' : 'Driver gives'}</th></tr></thead>
-          <tbody>${days.slice().reverse().map(x => { const g = r2(n(rent) - x.toBank); return `<tr style="cursor:pointer;border-top:1px solid var(--border)" onclick="UberReport.eset('${esc(key)}','${x.day}')">
+          <tbody>${days.slice().reverse().map(x => { const xs = stateOf(x), g = r2(rentOf(x) - x.toBank);
+            if (xs !== 'ok') return `<tr style="cursor:pointer;border-top:1px solid var(--border)" onclick="UberReport.eset('${esc(key)}','${x.day}')"><td style="padding:6px 3px">${fd(x.day)}</td>
+              <td colspan="6" style="text-align:right;padding:6px 3px;color:var(--text2)">${xs === 'off' ? 'Day OFF' : 'Not uploaded yet'}</td></tr>`;
+            return `<tr style="cursor:pointer;border-top:1px solid var(--border)" onclick="UberReport.eset('${esc(key)}','${x.day}')">
             <td style="padding:6px 3px">${fd(x.day)}</td><td style="text-align:right;padding:6px 3px">${x.trips.length}</td><td style="text-align:right;padding:6px 3px">${inr(x.earned)}</td><td style="text-align:right;padding:6px 3px">${inr(x.cash)}</td>
             <td style="text-align:right;padding:6px 3px">${x.pass ? inr(x.pass) : '—'}</td><td style="text-align:right;padding:6px 3px" class="${x.toBank < 0 ? 'neg' : 'pos'}">${inr(x.toBank)}</td><td style="text-align:right;padding:6px 3px" class="${g > 0 ? 'neg' : 'pos'}"><b>${inr(g)}</b></td></tr>`; }).join('')}</tbody></table></div>
         <div style="font-size:11px;color:var(--text2);margin-top:6px">${SPLIT_AT ? 'Each day runs 8 PM to 8 PM.' : 'Each day = 12 AM to 11:59 PM.'} These are per-day figures; the running balance (incl. cash already given) is in the Driver ledger.</div></details>`;
