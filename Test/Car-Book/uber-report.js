@@ -456,7 +456,7 @@ const UberReport = (() => {
   }
   /* One day in the Day-wise list (same on all three screens). Right side = the day's status in plain words:
        ✓ Paid ₹753.12 (green) · You give ₹600 (red) · Get ₹344.80 (green) · Day off
-     Second line = 3 figures: Earned · Cash with him/you · Uber paid (− = Uber kept some). onclick = tap handler. */
+     Below: 2×2 grid Earning | Cash / Other | Online. onclick = tap handler. */
   function dayBlock(d, who, onclick) {
     const isDrv = who.me === 'driver', g = r2(d.due), pend = r2(d.pendingAmt || 0);
     let txt, cls = '';
@@ -469,14 +469,19 @@ const UberReport = (() => {
     else txt = '✓ ₹0';
     const v = (l, x, c) => `<span>${l} <b class="${c || ''}">${x}</b></span>`;
     const has = d.covered || d.earned;
-    // The line adds up on screen: Earned − Cash (+ Toll) − Drive Pass = Uber paid   (toll: Uber pays it back)
+    // 2×2 grid that adds up: Earning − Cash − Other = Online
+    //   Other  = Drive Pass, minus tolls (Uber pays tolls back) → shown as a minus
+    //   Online = what Uber paid to the manager's bank that day (− = Uber took back)
     const ot = r2(d.credit - d.uber);                      // other platforms (Ola, Rapido…) entered by hand
+    const other = r2((d.pass || 0) - (d.toll || 0));
+    const cell = (l, x, c) => `<div>${l} <b class="${c || ''}">${x}</b></div>`;
+    const sg = x => x < -0.004 ? 'neg' : x > 0.004 ? 'pos' : '';
     const vals = d.today ? '<span>Today — rent not charged yet</span>'
       : !d.rent && d.waive && !d.earned ? '<span>Car off — no rent</span>'
-      : has ? v('Earned', inr(d.earned)) + v('− Cash', inr(d.cashColl)) + (d.toll ? v('+ Toll', inr(d.toll)) : '')
-              + v('− Drive Pass', inr(d.pass || 0)) + v('= Uber paid', inr(d.uber), d.uber < -0.004 ? 'neg' : d.uber > 0.004 ? 'pos' : '')
-              + (ot ? v('+ Other platforms', inr(ot), 'pos') : '')
-      : '<span>Uber report not uploaded yet</span>' + (d.credit ? v(' · Platform paid', inr(d.credit), 'pos') : '');
+      : has ? `<div class="dgrid">${cell('Earning', inr(d.earned))}${cell('Cash', inr(d.cashColl))}
+              ${cell('Other', (other > 0.004 ? '−' : other < -0.004 ? '+' : '') + inr(Math.abs(other)), other > 0.004 ? 'neg' : '')}${cell('Online', inr(d.uber), sg(d.uber))}</div>`
+              + (ot ? v('+ Ola/other platforms', inr(ot), 'pos') : '')
+      : '<span>Uber report not uploaded yet</span>' + (d.credit ? v('Platform paid', inr(d.credit), 'pos') : '');
     return `<div class="dday" onclick="${onclick}">
       <div class="dtop"><b>${fd(d.date)}</b><b class="${cls}">${txt}</b></div>
       <div class="dvals">${vals}</div></div>`;
