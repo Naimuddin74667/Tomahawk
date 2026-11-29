@@ -455,7 +455,7 @@ const UberReport = (() => {
   }
   /* One day in the Day-wise list (same on all three screens). Right side = the day's status in plain words:
        ✓ Paid ₹753.12 (green) · You give ₹600 (red) · Get ₹344.80 (green) · Day off
-     Second line = 3 figures: Earned · Cash with him/you · Uber paid in (− = Uber kept some). onclick = tap handler. */
+     Second line = 3 figures: Earned · Cash with him/you · Uber paid (− = Uber kept some). onclick = tap handler. */
   function dayBlock(d, who, onclick) {
     const isDrv = who.me === 'driver', g = r2(d.due), pend = r2(d.pendingAmt || 0);
     let txt, cls = '';
@@ -471,7 +471,7 @@ const UberReport = (() => {
     const vals = d.today ? '<span>Today — rent not charged yet</span>'
       : !d.rent && d.waive && !d.earned ? '<span>Car off — no rent</span>'
       : has ? v('Earned', inr(d.earned)) + v(isDrv ? 'Cash with you' : 'Cash with him', inr(d.cashColl))
-              + v('Uber paid in', inr(d.credit), d.credit < -0.004 ? 'neg' : d.credit > 0.004 ? 'pos' : '')
+              + v('Uber paid', inr(d.credit), d.credit < -0.004 ? 'neg' : d.credit > 0.004 ? 'pos' : '')
       : '<span>Uber report not uploaded yet</span>';
     return `<div class="dday" onclick="${onclick}">
       <div class="dtop"><b>${fd(d.date)}</b><b class="${cls}">${txt}</b></div>
