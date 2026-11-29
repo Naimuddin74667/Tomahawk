@@ -453,6 +453,30 @@ const UberReport = (() => {
     return { rows, open, settledTill, balance: open.length ? open[open.length - 1].bal : 0,
       rent: S('rent'), uber: S('uber'), other: S('other'), credit: S('credit'), cash: S('cash') };
   }
+  /* One day in the Day-wise list (same on all three screens). Right side = the day's status in plain words:
+       ✓ Paid ₹753.12 (green) · You give ₹600 (red) · Get ₹344.80 (green) · Day off
+     Second line = 3 figures: Earned · Cash with him/you · Uber paid in (− = Uber kept some). onclick = tap handler. */
+  function dayBlock(d, who, onclick) {
+    const isDrv = who.me === 'driver', g = r2(d.due), pend = r2(d.pendingAmt || 0);
+    let txt, cls = '';
+    if (d.today) txt = '—';
+    else if (!d.rent && d.waive) txt = 'Day off';
+    else if (d.status === 'pending' || d.status === 'part') { txt = (isDrv ? 'You give ' : 'Owes ') + inr(pend || g); cls = 'neg'; }
+    else if (d.status === 'getback') { txt = (isDrv ? 'Get ' : 'Gets ') + inr(pend || -g); cls = 'pos'; }
+    else if (g > 0.004) { txt = '✓ Paid ' + inr(g); cls = 'pos'; }
+    else if (g < -0.004) { txt = '✓ Extra ' + inr(-g) + ' adjusted'; cls = 'pos'; }
+    else txt = '✓ ₹0';
+    const v = (l, x, c) => `<span>${l} <b class="${c || ''}">${x}</b></span>`;
+    const has = d.covered || d.earned;
+    const vals = d.today ? '<span>Today — rent not charged yet</span>'
+      : !d.rent && d.waive && !d.earned ? '<span>Car off — no rent</span>'
+      : has ? v('Earned', inr(d.earned)) + v(isDrv ? 'Cash with you' : 'Cash with him', inr(d.cashColl))
+              + v('Uber paid in', inr(d.credit), d.credit < -0.004 ? 'neg' : d.credit > 0.004 ? 'pos' : '')
+      : '<span>Uber report not uploaded yet</span>';
+    return `<div class="dday" onclick="${onclick}">
+      <div class="dtop"><b>${fd(d.date)}</b><b class="${cls}">${txt}</b></div>
+      <div class="dvals">${vals}</div></div>`;
+  }
   // Top-card summary in one line: "Pending since 26 Nov · 3 days" (the full breakdown is owedLines, shown on tap)
   function owedShort(info) {
     if (Math.abs(info.balance) < 1) return '';
@@ -486,5 +510,5 @@ const UberReport = (() => {
   const tag = r => { const t = STATUS[r.today ? 'today' : r.status || 'none'];
     return `<span style="display:inline-block;padding:2px 7px;border-radius:20px;font-size:10px;font-weight:700;white-space:nowrap;background:${t[1]};color:${t[2]}">${t[0]}</span>`; };
   return { tag, parse, plan, guessDriver, previewHtml, importNew, pickFile, viewHtml, toggle, month, saveRows, earningsHtml, eday, eset, earnDays, takeShared, isShared,
-           ledgerRows, ledgerInfo, owedLines, owedShort, setDay, getDay, isSettle };
+           ledgerRows, ledgerInfo, owedLines, owedShort, dayBlock, setDay, getDay, isSettle };
 })();
