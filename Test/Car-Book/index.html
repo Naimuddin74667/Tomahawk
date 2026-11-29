@@ -831,16 +831,27 @@ dashboard() {
   render(`
     <div class="page-head"><div><h2>Dashboard</h2><div class="sub">${c ? esc(c.name) + (c.regNo ? ' · ' + esc(c.regNo) : '') : 'All ' + DB.vehicles.length + ' vehicles'}</div></div>
       <div class="btn-row desk-only"><button class="btn primary" onclick="openPayment()">+ Rent received</button><button class="btn" onclick="openExpense()">+ Expense</button></div></div>
-    ${dueBanner()}
+    ${isViewer() ? '' : claimBanner()}
     ${setupMissing ? `<div class="note">Finish the <a href="#" onclick="go('setup');return false" style="color:var(--accent)">Setup</a> page (purchase date, EMI amount, first EMI date and the driver) so every number here is accurate.</div>` : ''}
     ${balanceCard()}
-    <div class="grid kpis">
-      ${kpi('Rent collected', inr(t.rent), 'pos', 'Pending from driver: ' + inr(t.pending))}
+    ${toCollectCard()}
+    <div class="grid kpis" style="margin-top:14px">
+      ${kpi('Rent collected', inr(t.rent), 'pos', 'All time')}
       ${kpi('Total spent so far', inr(t.cashOut), 'neg', 'Down ' + inr(t.down) + ' · EMI ' + inr(t.emiPaid) + ' · Other ' + inr(t.running))}
       ${kpi('Net cash so far', inr(t.net), t.net >= 0 ? 'pos' : 'neg', 'Rent minus everything spent')}
-      ${kpi('Operating profit', inr(t.operating), t.operating >= 0 ? 'pos' : 'neg', 'Rent minus running costs (no EMI)')}
-      ${kpi(c ? 'Car cost (incl. interest)' : 'Vehicles cost (incl. interest)', inr(t.carTotal), 'amb', 'Cash price ' + inr(t.price) + ' + extra for loan ' + inr(t.interest))}
+    </div>
+    <div class="card section"><h3>Recent activity</h3>${recentActivity()}</div>`);
+  if (!LEDGER && cloudCfg()) loadLedger().then(() => { if (currentPage === 'dashboard') PAGES.dashboard(); });
+},
+
+/* Car & money-back numbers (moved here from the Dashboard to keep it short) */
+loanSummary() {
+  const t = totals(), c = curVeh();
+  const recovered = t.cashOut > 0 ? Math.min(100, (t.rent / t.cashOut) * 100) : 0;
+  return `<div class="grid kpis">
       ${kpi('Loan remaining', inr(t.loanLeft), '', t.emisLeft + ' EMIs left (incl. interest)')}
+      ${kpi(c ? 'Car cost (incl. interest)' : 'Vehicles cost (incl. interest)', inr(t.carTotal), 'amb', 'Cash price ' + inr(t.price) + ' + extra for loan ' + inr(t.interest))}
+      ${kpi('Operating profit', inr(t.operating), t.operating >= 0 ? 'pos' : 'neg', 'Rent minus running costs (no EMI)')}
     </div>
     <div class="grid two section">
       <div class="card">
@@ -852,11 +863,7 @@ dashboard() {
           ${t.toBreakEven > 0 ? 'Rent still needed to break even: <b class="neg">' + inr(t.toBreakEven) + '</b>' : '<b class="pos">Broken even — everything from here is profit</b>'}</div>
       </div>
       <div class="card"><h3>Last 6 months</h3>${monthChart()}</div>
-    </div>
-    <div class="grid two section">
-      <div class="card"><h3>Driver rent status</h3>${driverSummaryTable()}</div>
-      <div class="card"><h3>Recent activity</h3>${recentActivity()}</div>
-    </div>`);
+    </div>`;
 },
 
 rent() {
@@ -958,8 +965,8 @@ loan() {
       <button class="link-btn" onclick="window._loanAll=!window._loanAll;PAGES.loan()">${all ? 'Show due & next only' : 'Show all ' + s.length + ' EMIs'}</button>
     </div>`;
   }).join('');
-  render(`<div class="page-head"><div><h2>Loan</h2><div class="sub">${multiVeh() && !selValid() ? 'All vehicles' : 'EMI schedule'}</div></div>
-      <button class="btn" onclick="go('setup')">Edit loan</button></div>${blocks}`);
+  render(`<div class="page-head"><div><h2>Loan</h2><div class="sub">${multiVeh() && !selValid() ? 'All vehicles' : 'EMI schedule · car cost · money back'}</div></div>
+      <button class="btn" onclick="go('setup')">Edit loan</button></div>${PAGES.loanSummary()}${blocks}`);
 },
 
 partners() {
@@ -1091,6 +1098,17 @@ function monthChart() {
       <div class="bars"><div class="b in" style="height:${d.in / max * 100}%"></div><div class="b out" style="height:${d.out / max * 100}%"></div></div>
       <div class="m">${monthLabel(d.m)}</div></div>`).join('')}</div>
     <div class="legend"><span><i style="background:var(--green)"></i>Rent</span><span><i style="background:var(--red)"></i>Spent (incl. EMI)</span></div>`;
+}
+/* Dashboard "To collect": rent pending from each driver + what each ledger driver owes his manager. Tap → that page. */
+function toCollectCard() {
+  const rows = [];
+  selDrivers().forEach(d => { const b = driverLedger(d).balance;
+    if (b > 0.5) rows.push(lrow(esc(d.name), 'Rent pending to you', '<span class="neg">' + inr(b) + '</span>',
+      isViewer() ? '' : `<button class="btn primary sm" onclick="event.stopPropagation();openRentConfirm(true)">Confirm</button>`, "go('rent')")); });
+  (LEDGER ? LEDGER.drivers : []).filter(d => !d.endDate).forEach(d => {
+    const b = UberReport.ledgerInfo(d, LEDGER.entries, LEDGER.uber || []).balance, m = (d.managerName || 'manager').split(' ')[0];
+    if (Math.abs(b) >= 1) rows.push(lrow(esc(d.name), b > 0 ? 'Owes ' + esc(m) : esc(m) + ' owes him', '<span class="' + (b > 0 ? 'neg' : 'pos') + '">' + inr2(Math.abs(b)) + '</span>', '', "go('ledger')")); });
+  return `<div class="card section"><h3>To collect</h3>${rows.length ? '<div class="list">' + rows.join('') + '</div>' : '<div class="muted" style="font-size:13px">✓ Nothing pending</div>'}</div>`;
 }
 function driverSummaryTable() {
   if (!selDrivers().length) return '<div class="empty">No driver yet</div>';
