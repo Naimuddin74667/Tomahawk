@@ -345,8 +345,8 @@ const UberReport = (() => {
           ? box('var(--green-soft)', isMgr ? 'You give ' + drv : mgr + ' gives ' + (isDrv ? 'you' : drv), inr(-give), 'pos', adjNote)
           : `<div style="background:var(--surface2);border-radius:10px;padding:12px;margin-top:10px;text-align:center;font-weight:700">✓ Nothing to give either way</div>`;
     const after = lrow && !isSettled ? `<div style="margin-top:10px;background:var(--surface2);border-radius:10px;padding:10px 12px;font-size:13px;display:flex;justify-content:space-between;gap:10px">
-        <span>Balance after ${fd(d.day)}</span><b class="${lrow.bal > 0.004 ? 'neg' : 'pos'}">${lrow.bal > 0.004 ? (isDrv ? 'You give ' : isMgr ? drv + ' gives you ' : drv + ' gives ') + inr(lrow.bal)
-        : lrow.bal < -0.004 ? (isMgr ? 'You give ' + drv + ' ' : mgr + ' gives ' + (isDrv ? 'you ' : drv + ' ')) + inr(-lrow.bal) : '✓ ₹0'}</b></div>` : '';
+        <span>Balance after ${fd(d.day)}</span><b class="${lrow.bal >= 1 ? 'neg' : 'pos'}">${lrow.bal >= 1 ? (isDrv ? 'You give ' : isMgr ? drv + ' gives you ' : drv + ' gives ') + inr(lrow.bal)
+        : lrow.bal <= -1 ? (isMgr ? 'You give ' + drv + ' ' : mgr + ' gives ' + (isDrv ? 'you ' : drv + ' ')) + inr(-lrow.bal) : '✓ ₹0'}</b></div>` : '';
     const keep = r2(d.earned - d.pass - n(rent));
     return `<div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:4px">${nav(-1, i > 0)}
         <div style="text-align:center"><b style="font-size:16px">${fd(d.day)}</b><div style="font-size:11px;color:var(--text2)">${range}</div></div>${nav(1, i < days.length - 1)}</div>
@@ -425,11 +425,11 @@ const UberReport = (() => {
         due: r2(rent - uber - other),                 // the day's settlement before any cash given: rent − Uber − other platforms
         earned: u ? u.earned : 0, cashColl: u ? u.cash : 0, online: u ? u.onl : 0, otherU: u ? r2(u.adj - u.pass) : 0, trips: u ? u.trips.length : 0 };
     });
-    // A cash payment that brings the balance to ₹0 — or within paise of it (under ₹1, a round-off) — settles
-    // everything up to that day. The paise left over are written off so they never show as "to give".
-    const zr = rows.filter(r => r.paidDay && Math.abs(r.bal) < 1).pop(), zero = zr ? zr.date : '';
-    if (zero > settledTill) { const off = zr.bal;
-      rows.forEach(r => { if (r.date <= zero) r.settled = true; if (r.date >= zero) r.bal = r2(r.bal - off); }); }
+    // A cash payment that brings the balance to ₹0 — or within paise of it (under ₹1, a round-off) — shows
+    // everything up to that day as settled. The paise are only HIDDEN, not written off: they stay in the
+    // running balance and are counted in the next day's figure.
+    const zero = rows.filter(r => r.paidDay && Math.abs(r.bal) < 1).map(r => r.date).pop() || '';
+    if (zero > settledTill) rows.forEach(r => { if (r.date <= zero) r.settled = true; });
     return rows;
   }
   function ledgerInfo(drv, entries, uberRows) {
