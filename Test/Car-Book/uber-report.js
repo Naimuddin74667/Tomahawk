@@ -305,6 +305,9 @@ const UberReport = (() => {
     rent = dRent;
     const give = r2(n(rent) - d.toBank), drv = esc(who.driver || 'Driver'), mgr = esc(who.manager || 'Manager');
     const isDrv = who.me === 'driver', isMgr = who.me === 'manager', mgrP = isMgr ? 'your' : mgr + '’s';
+    // Since 29 Nov 2026 the driver pays the OWNER directly (Uber money still lands in the manager's bank)
+    const oweW = (isDrv ? 'You give ' : drv + ' gives ') + (who.me === 'owner' ? 'you' : 'Owner');
+    const backW = (who.me === 'owner' ? 'You give ' : 'Owner gives ') + (isDrv ? 'you' : drv);
     const prev = new Date(d.day + 'T00:00:00'); prev.setDate(prev.getDate() - 1);
     const range = SPLIT_AT ? prev.toLocaleDateString('en-IN', { day: 'numeric', month: 'short' }) + ' 8 PM → ' + fd(d.day) + ' 8 PM'
       : new Date(d.day + 'T00:00:00').toLocaleDateString('en-IN', { weekday: 'long' }) + ' · 12 AM → 11:59 PM';
@@ -338,15 +341,15 @@ const UberReport = (() => {
     const settle = isSettled
       ? `<div style="background:var(--green-soft);border-radius:10px;padding:14px;margin-top:10px;text-align:center"><div style="font-size:20px;font-weight:800" class="pos">✓ Settled</div>
           <div style="font-size:12px;color:var(--text2)">Cleared with ${isMgr ? drv : mgr} on ${fd(L.settledTill)}</div>
-          <div style="font-size:12px;color:var(--text2);margin-top:4px;text-decoration:line-through">${give > 0.004 ? (isDrv ? 'You give ' + mgr : isMgr ? drv + ' gives you' : drv + ' gives ' + mgr) : (isMgr ? 'You give ' + drv : mgr + ' gives ' + (isDrv ? 'you' : drv))} ${inr(Math.abs(give))}</div></div>`
+          <div style="font-size:12px;color:var(--text2);margin-top:4px;text-decoration:line-through">${give > 0.004 ? oweW : backW} ${inr(Math.abs(give))}</div></div>`
       : give > 0.004
-        ? box('var(--red-soft)', isDrv ? 'You give ' + mgr : isMgr ? drv + ' gives you' : drv + ' gives ' + mgr, inr(give), 'neg', adjNote)
+        ? box('var(--red-soft)', oweW, inr(give), 'neg', adjNote)
         : give < -0.004
-          ? box('var(--green-soft)', isMgr ? 'You give ' + drv : mgr + ' gives ' + (isDrv ? 'you' : drv), inr(-give), 'pos', adjNote)
+          ? box('var(--green-soft)', backW, inr(-give), 'pos', adjNote)
           : `<div style="background:var(--surface2);border-radius:10px;padding:12px;margin-top:10px;text-align:center;font-weight:700">✓ Nothing to give either way</div>`;
     const after = lrow && !isSettled ? `<div style="margin-top:10px;background:var(--surface2);border-radius:10px;padding:10px 12px;font-size:13px;display:flex;justify-content:space-between;gap:10px">
-        <span>Balance after ${fd(d.day)}</span><b class="${lrow.bal >= 1 ? 'neg' : 'pos'}">${lrow.bal >= 1 ? (isDrv ? 'You give ' : isMgr ? drv + ' gives you ' : drv + ' gives ') + inr(lrow.bal)
-        : lrow.bal <= -1 ? (isMgr ? 'You give ' + drv + ' ' : mgr + ' gives ' + (isDrv ? 'you ' : drv + ' ')) + inr(-lrow.bal) : '✓ ₹0'}</b></div>` : '';
+        <span>Balance after ${fd(d.day)}</span><b class="${lrow.bal >= 1 ? 'neg' : 'pos'}">${lrow.bal >= 1 ? oweW + ' ' + inr(lrow.bal)
+        : lrow.bal <= -1 ? backW + ' ' + inr(-lrow.bal) : '✓ ₹0'}</b></div>` : '';
     const keep = r2(d.earned - d.pass - n(rent));
     return `<div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:4px">${nav(-1, i > 0)}
         <div style="text-align:center"><b style="font-size:16px">${fd(d.day)}</b><div style="font-size:11px;color:var(--text2)">${range}</div></div>${nav(1, i < days.length - 1)}</div>
@@ -477,8 +480,9 @@ const UberReport = (() => {
     const pick = days.length > 6 ? days.slice(-6) : days;
     const row = (l, v, cls, bold) => `<div style="display:flex;justify-content:space-between;gap:10px;padding:3px 0;font-size:13px;${bold ? 'border-top:1px solid var(--border);margin-top:3px;padding-top:6px' : ''}">
       <span style="${bold ? 'font-weight:700' : 'color:var(--text2)'}">${l}</span><b class="${cls}">${v}</b></div>`;
-    const say = net => net > 0 ? (isMgr ? drv + ' gives you' : who.me === 'driver' ? 'you give' : drv + ' gives ' + mgr)
-                               : (isMgr ? 'you give ' + drv : who.me === 'driver' ? mgr + ' gives you' : mgr + ' gives ' + drv);
+    const own = who.me === 'owner', isDrv = who.me === 'driver';   // driver pays the OWNER directly (since 29 Nov 2026)
+    const say = net => net > 0 ? (isDrv ? 'you give' : drv + ' gives ' + (own ? 'you' : 'Owner'))
+                               : (own ? 'you give ' + drv : 'Owner gives ' + (isDrv ? 'you' : drv));
     if (!pick.length || Math.abs(info.balance) < 0.005) return '';   // all settled → nothing to explain
     return `<div style="margin-top:8px;text-align:left">${days.length > pick.length ? row('Earlier days', inr(r2(days.slice(0, -6).reduce((t, r) => t + r.net, 0))), '') : ''}
       ${pick.map(r => row(fd(r.date) + ' · ' + say(r.net), (r.net < 0 ? '−' : '') + inr(Math.abs(r.net)), r.net > 0 ? 'neg' : 'pos')).join('')}

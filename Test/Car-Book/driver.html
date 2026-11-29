@@ -378,7 +378,7 @@ async function loadData() {
    For each driver under the manager:
      driver owes = daily rent − platform money (Uber/Ola/Rapido…) that came to the manager's bank − cash he gave
    Positive balance = collect from the driver. Negative = the manager owes the driver. */
-const KIND_LABEL = { credit: 'Platform money', cash: 'Cash from driver', waive: 'Rent off' };
+const KIND_LABEL = { credit: 'Platform money', cash: 'Rent paid', waive: 'Rent off' };
 // Exact rupees + paise, so amounts match the bank SMS (₹614.45, not ₹614)
 const inr2 = n => { const a = Math.abs(Math.round(n * 100) / 100); const t = a.toLocaleString('en-IN', { minimumFractionDigits: a % 1 ? 2 : 0, maximumFractionDigits: 2 });
   return (n < -0.004 ? '−₹' : '₹') + t; };
@@ -408,7 +408,7 @@ function renderLedger(tabs) {
     const T = ledgerTotals(drv), first = drv.name.split(' ')[0];
     const b = T.balance, owe = b > 0.004, back = b < -0.004;
     const head = mgr
-      ? (owe ? 'Collect from ' + esc(first) : back ? 'You owe ' + esc(first) : 'All settled with ' + esc(first))
+      ? (owe ? esc(first) + ' owes Owner' : back ? 'Owner owes ' + esc(first) : 'All settled with ' + esc(first))   // he pays the owner directly (since 29 Nov 2026)
       : (owe ? 'You need to give' : back ? 'You will get back' : 'All settled');
     const plats = Object.keys(T.byPlat).sort();
     const days = T.days.slice().reverse(), shown = days.filter(d => d.date.startsWith(ldMonth));   // one month at a time (‹ ›)
@@ -425,7 +425,7 @@ function renderLedger(tabs) {
             return `<div class="sub" style="cursor:pointer" onclick="owedOpen=!owedOpen;render()">${short} <span style="color:var(--accent)">${owedOpen ? 'Hide ▴' : 'Details ▾'}</span></div>`
               + (owedOpen ? UberReport.owedLines(T.info, { me: ROLE, driver: first, manager: mgr ? 'you' : (drv.managerName || 'Manager').split(' ')[0] }) : ''); })()}
         ${mgr ? `<div class="ld-acts"><button class="pay alt" onclick="openEntry('${drv.id}','credit')">+ Platform money</button>
-            <button class="pay" onclick="openEntry('${drv.id}','cash')">+ Cash from ${esc(first)}</button></div>
+            <button class="pay" onclick="openEntry('${drv.id}','cash')">+ ${esc(first)} paid owner</button></div>
           <div class="ld-links"><button class="more" onclick="openEntry('${drv.id}','waive')">Rent off day</button>
             <button class="more" onclick="uberImport('${drv.id}')">⬆ Upload Uber report</button>
             <button class="more" onclick="shareLedger('${drv.id}')">Send on WhatsApp</button>
@@ -446,11 +446,11 @@ function renderLedger(tabs) {
               <td class="${d.online ? 'pos' : 'z'}">${d.covered ? inr2(d.online) : '—'}</td>
               <td class="${d.otherU < -0.004 ? 'neg' : d.otherU > 0.004 ? 'pos' : 'z'}">${d.otherU ? (d.otherU > 0 ? '+' : '') + inr2(d.otherU) : '—'}</td></tr>
               <tr${ck.replace('%s', 'sub')}><td colspan="5"><div class="sub-line"><span class="r">${d.today ? 'Rent not charged yet' : 'Rent ' + (d.waive && !d.rent ? 'off' : inr2(d.rent))}</span>
-              <b class="${d.due > 0.004 ? 'neg' : d.due < -0.004 ? 'pos' : ''}">${d.due > 0.004 ? (mgr ? 'Collect ' : 'You give ') + inr2(d.due)
-                : d.due < -0.004 ? (mgr ? 'Give ' : 'Get ') + inr2(-d.due) : d.today ? '—' : (d.rent ? '₹0' : 'off')}</b></div></td></tr>`; }).join('') || '<tr><td colspan="5" style="text-align:center;padding:18px 0;color:var(--text2)">No days this month yet</td></tr>'}
+              <b class="${d.due > 0.004 ? 'neg' : d.due < -0.004 ? 'pos' : ''}">${d.due > 0.004 ? (mgr ? 'Owes ' : 'You give ') + inr2(d.due)
+                : d.due < -0.004 ? 'Get ' + inr2(-d.due) : d.today ? '—' : (d.rent ? '₹0' : 'off')}</b></div></td></tr>`; }).join('') || '<tr><td colspan="5" style="text-align:center;padding:18px 0;color:var(--text2)">No days this month yet</td></tr>'}
           </tbody></table>
           <div class="note"><b>Tap a day</b> to see its trips and settlement.<br><b>Earning</b> = ${mgr ? esc(first) + '’s' : 'your'} fares · <b>Cash</b> = cash ${mgr ? esc(first) : 'you'} collected · <b>Online</b> = paid to Uber by riders · <b>Other</b> = Drive Pass + Uber’s share of cash fares.
-            <b>Settlement</b> = Rent − (Online + Other)${mgr ? '' : ' → what you give ' + esc((drv.managerName || 'the manager').split(' ')[0]) + ', or get back'}. Paid / Pending shows whether it’s been settled.</div>`
+            <b>Settlement</b> = Rent − (Online + Other)${mgr ? ' → what he pays the owner' : ' → what you give the owner, or get back'}. Paid / Pending shows whether it’s been settled.</div>`
         : monthBlock(drv, T, es, mgr)}
       </div>`;
   }).join('<div style="height:18px"></div>');
@@ -535,7 +535,7 @@ function openDay(driverId, date) {
   sheet(card + `<div style="margin-top:16px;font-weight:700;font-size:14px">Entries · ${fmtDate(date)}</div>
     <div style="margin-top:6px">${es.map(e => entryRow(e, true)).join('') || '<div class="msg" style="padding:16px">Nothing entered for this day</div>'}</div>
     <div class="ld-acts"><button class="pay alt" onclick="openEntry('${driverId}','credit',null,'${date}')">+ Platform money</button>
-      <button class="pay" onclick="openEntry('${driverId}','cash',null,'${date}')">+ Cash</button></div>
+      <button class="pay" onclick="openEntry('${driverId}','cash',null,'${date}')">+ Paid owner</button></div>
     <button class="more cf-cancel" onclick="openEntry('${driverId}','waive',null,'${date}')">Mark rent off this day</button>
     <button class="more cf-cancel" onclick="closeSheet()">Close</button>`);
 }
@@ -544,9 +544,9 @@ function openDay(driverId, date) {
 function openEntry(driverId, kind, id, date) {
   const drv = ldDriver(driverId), e = id ? L.entries.find(x => x.id === id) : null;
   const plats = L.platforms || ['Uber', 'Ola', 'Rapido', 'Other'];
-  const title = { credit: 'Platform money to bank', cash: 'Cash from ' + drv.name.split(' ')[0], waive: 'Rent off day' }[kind];
+  const title = { credit: 'Platform money to bank', cash: drv.name.split(' ')[0] + ' paid the owner', waive: 'Rent off day' }[kind];
   const help = { credit: 'Money Uber / Ola / Rapido sent to your bank for ' + drv.name.split(' ')[0] + '\u2019s trips. Type it exactly as in the bank SMS.',
-                 cash: 'Cash (or UPI) ' + drv.name.split(' ')[0] + ' gave you towards rent.',
+                 cash: 'Cash or UPI ' + drv.name.split(' ')[0] + ' paid the owner directly. It also comes off your rent.',
                  waive: 'Car didn\u2019t run — this much rent is not charged for the day.' }[kind];
   sheet(`<h3>${e ? 'Edit · ' : ''}${esc(title)}</h3><div class="cf-for" style="margin-top:4px">${esc(help)}</div>
     <form id="entForm">
