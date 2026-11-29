@@ -885,7 +885,7 @@ rent() {
           <div class="list">${shown.map(p => lrow(periodLabel(d, p), '', inr(p.due), periodStatus(p), d.rentCycle === 'daily' ? `openPeriod('${d.id}','${p.from}')` : '')).join('') || '<div class="empty">No periods yet</div>'}</div>
           ${L.periods.length > 6 ? `<button class="link-btn" onclick="toggleRentAll('${d.id}')">${all ? 'Show latest only' : 'Show all ' + L.periods.length + ' periods'}</button>` : ''}</div>
         <div><div class="list-title">Payments received</div>
-          <div class="list">${L.pays.slice().reverse().map(p => lrow(fmtDate(p.date), esc(p.mode) + (p.note ? ' · ' + esc(p.note) : ''), '<span class="pos">' + inr(p.amount) + '</span>', '', `openPayment('${p.id}')`)).join('') || '<div class="empty">No payments yet</div>'}</div></div>
+          <div class="list">${L.pays.slice().reverse().map(p => lrow(fmtDate(p.date), (p.direct ? 'Direct from ' + esc(p.directFrom || 'driver') + ' · ' : '') + esc(p.mode) + (p.note ? ' · ' + esc(p.note) : ''), '<span class="pos">' + inr(p.amount) + '</span>', '', `openPayment('${p.id}')`)).join('') || '<div class="empty">No payments yet</div>'}</div></div>
       </div></div>`;
   }).join('');
   render(`<div class="page-head"><div><h2>Rent</h2><div class="sub">What each driver owes and has paid</div></div>
@@ -1615,6 +1615,7 @@ function openQuickAdd() {
       <button class="btn" onclick="closeModal();openExpense()"><b>⇣ Expense</b><span>Fuel, service, EMI…</span></button>
       <button class="btn" onclick="closeModal();openTransfer(null,'settle')"><b>⇄ Paid to partner</b><span>Evening up 50-50</span></button>
       <button class="btn" onclick="closeModal();openTransfer(null,'withdraw')"><b>↥ Took profit</b><span>Personal use</span></button>
+      <button class="btn" onclick="closeModal();openDirectRent()"><b>⇢ Direct rent</b><span>From ledger driver, skips manager</span></button>
     </div>
     <div class="modal-actions"><div class="right"><button class="btn" onclick="closeModal()">Cancel</button></div></div>`;
   document.getElementById('overlay').classList.add('open');
@@ -1631,6 +1632,7 @@ function openPayment(id, driverId) {
   if (viewOnly()) return;
   if (!DB.drivers.length) { alert('Add a driver first.'); openDriver(); return; }
   const existing = id ? DB.payments.find(p => p.id === id) : null;
+  if (existing && existing.direct) return openDirectRent(id);
   const active = DB.drivers.find(d => !d.endDate) || DB.drivers[0];
   openForm(existing ? 'Edit rent payment' : 'Rent received', [
     { k:'amount', label:'Amount (₹)', type:'number', req:true, def: driverId ? DB.drivers.find(d => d.id === driverId).rentAmount : active.rentAmount },
@@ -1643,6 +1645,62 @@ function openPayment(id, driverId) {
   d => { d.amount = num(d.amount); d.vehicleId = vehOfDriver(DB.drivers.find(x => x.id === d.driverId));
          if (existing) Object.assign(existing, d); else DB.payments.push({ id:uid(), ...d }); },
   existing ? () => DB.payments = DB.payments.filter(p => p.id !== id) : null);
+}
+
+/* ════════════ Direct rent ════════════
+   Ledger driver (e.g. Siddique) pays the owner directly, skipping his manager (e.g. Naushad).
+   One save = two linked entries:
+     • a normal rent payment on the manager's rent (business account) — his "to give" drops
+     • a "Cash" entry in the ledger driver's ledger, note "Direct to owner" — his "to give" drops
+   The payment keeps the ledger entry's id (ldEntryId), so edit / delete always move both together. */
+const DIRECT_NOTE = 'Direct to owner';
+const isDirectNote = n => String(n || '').startsWith(DIRECT_NOTE);
+// Rent driver whose mobile = the ledger driver's manager mobile (Siddique → Naushad); else the active driver
+function managerDriverOf(ld) {
+  const m = String(ld && ld.managerMobile || '').replace(/\D/g, '').slice(-10);
+  return DB.drivers.find(d => m && String(d.phone || '').replace(/\D/g, '').slice(-10) === m)
+      || DB.drivers.find(d => !d.endDate) || DB.drivers[0];
+}
+async function openDirectRent(id) {
+  if (viewOnly()) return;
+  if (!DB.drivers.length) { alert('Add a driver first.'); return; }
+  if (!cloudCfg()) { alert('Direct rent needs cloud sync (the Driver ledger lives there).'); return; }
+  if (!LEDGER) await loadLedgerOnly();
+  const lds = LEDGER ? LEDGER.drivers : [];
+  if (!lds.length) { alert('No driver in the Driver ledger yet.'); return; }
+  const existing = id ? DB.payments.find(p => p.id === id) : null;
+  const ld0 = existing ? lds.find(l => l.id === existing.ldDriverId) || lds[0] : (lds.find(l => !l.endDate) || lds[0]);
+  openForm(existing ? 'Edit direct rent' : 'Direct rent', [
+    { k:'amount', label:'Amount received (₹)', type:'number', req:true },
+    { k:'ldDriverId', label:'Paid by', type:'select', options: lds.map(l => [l.id, l.name]), help:'Clears this much from his "to give" in the Driver ledger.' },
+    { k:'driverId', label:'Counts as rent from', type:'select', options: DB.drivers.map(d => [d.id, d.name]), help:'This much comes off the manager’s rent too.' },
+    { k:'date', label:'Date', type:'date', req:true, def: todayStr() },
+    { k:'mode', label:'Mode', type:'select', options: PAY_MODES },
+    { k:'receivedBy', label:'Received in', type:'select', options: [[ACCOUNT, 'Business account'], ...DB.partners.map(p => [p.id, p.name + ' (kept personally)'])] },
+    { k:'note', label:'Note (optional)', type:'text' }
+  ], existing || { ldDriverId: ld0.id, driverId: managerDriverOf(ld0).id, mode: 'Online', receivedBy: ACCOUNT },
+  d => {
+    d.amount = num(d.amount); if (!(d.amount > 0)) { alert('Enter the amount'); return false; }
+    const ld = lds.find(l => l.id === d.ldDriverId);
+    d.vehicleId = vehOfDriver(DB.drivers.find(x => x.id === d.driverId));
+    let p = existing;
+    // Paid-by changed on edit → the old ledger entry belongs to someone else: drop it, make a new one
+    if (p && p.ldEntryId && p.ldDriverId !== d.ldDriverId) { ldPost('/ledger/entry/delete', { id: p.ldEntryId }); p.ldEntryId = ''; }
+    if (p) Object.assign(p, d, { directFrom: ld.name.split(' ')[0] });
+    else DB.payments.push(p = { id: uid(), ...d, direct: true, directFrom: ld.name.split(' ')[0], ldEntryId: '' });
+    syncDirectEntry(p);
+  },
+  existing ? () => {
+    DB.payments = DB.payments.filter(p => p.id !== id);
+    if (existing.ldEntryId) ldPost('/ledger/entry/delete', { id: existing.ldEntryId });
+  } : null);
+}
+// Write the linked ledger entry; remember its id on the payment
+async function syncDirectEntry(p) {
+  const r = await cloudFetch('/ledger/entry', { method:'POST', body: JSON.stringify({ id: p.ldEntryId || undefined, driverId: p.ldDriverId,
+    kind: 'cash', date: p.date, amount: p.amount, note: DIRECT_NOTE + (p.note ? ' · ' + p.note : '') }) }).catch(() => null);
+  if (!r || r.status >= 400) { alert('Rent saved, but ' + p.directFrom + '’s ledger was not updated (no internet?). Open the payment and tap Save again.'); return; }
+  p.ldEntryId = r.body.id; save(); await loadLedgerOnly();
 }
 
 function openExpense(id) {
@@ -2197,6 +2255,8 @@ function setLdView(id, v) { ledgerView[id] = v; redrawLedger(); }
 const ldDrv = id => LEDGER.drivers.find(d => d.id === id);
 function ldEntryRow(e, edit) {
   const who = e.createdBy === 'setup' ? 'auto (Uber Fleet)' : e.createdBy || '';
+  const dp = isDirectNote(e.note) && DB.payments.find(p => p.ldEntryId === e.id);   // linked Direct rent → edit both together
+  if (dp && edit) return lrow('Paid to owner (direct)', fmtDate(e.date) + (e.note ? ' · ' + esc(e.note) : ''), '<span class="pos">' + inr2(num(e.amount)) + '</span>', '', `closeModal();openDirectRent('${dp.id}')`);
   return lrow(e.kind === 'credit' ? esc(e.platform || 'Platform') + ' → bank' : LD_KIND[e.kind],
     fmtDate(e.date) + (who ? ' · by ' + esc(who) : '') + (e.note ? ' · ' + esc(e.note) : ''),
     (e.kind === 'waive' ? '' : '<span class="pos">') + inr2(num(e.amount)) + (e.kind === 'waive' ? '' : '</span>'), '',
