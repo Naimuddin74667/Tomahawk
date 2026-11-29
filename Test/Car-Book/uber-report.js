@@ -420,7 +420,8 @@ const UberReport = (() => {
       return { date, rent, waive, uber, other, credit: r2(uber + other), cash, net, bal, settled, covered: !!covered(date), paidDay: of('cash') > 0,
         today: date > last,                           // after the last rent day (e.g. a payment dated today) — rent not charged yet, not "off"
         due: r2(rent - uber - other),                 // the day's settlement before any cash given: rent − Uber − other platforms
-        earned: u ? u.earned : 0, cashColl: u ? u.cash : 0, online: u ? u.onl : 0, otherU: u ? r2(u.adj - u.pass) : 0, trips: u ? u.trips.length : 0 };
+        earned: u ? u.earned : 0, cashColl: u ? u.cash : 0, online: u ? u.onl : 0, otherU: u ? r2(u.adj - u.pass) : 0, trips: u ? u.trips.length : 0,
+        pass: u ? u.pass : 0, toll: u ? u.toll : 0 };
     });
     // A cash payment that brings the balance to ₹0 — or within paise of it (under ₹1, a round-off) — shows
     // everything up to that day as settled. The paise are only HIDDEN, not written off: they stay in the
@@ -468,11 +469,14 @@ const UberReport = (() => {
     else txt = '✓ ₹0';
     const v = (l, x, c) => `<span>${l} <b class="${c || ''}">${x}</b></span>`;
     const has = d.covered || d.earned;
+    // The line adds up on screen: Earned − Cash (+ Toll) − Drive Pass = Uber paid   (toll: Uber pays it back)
+    const ot = r2(d.credit - d.uber);                      // other platforms (Ola, Rapido…) entered by hand
     const vals = d.today ? '<span>Today — rent not charged yet</span>'
       : !d.rent && d.waive && !d.earned ? '<span>Car off — no rent</span>'
-      : has ? v('Earned', inr(d.earned)) + v(isDrv ? 'Cash with you' : 'Cash with him', inr(d.cashColl))
-              + v('Uber paid', inr(d.credit), d.credit < -0.004 ? 'neg' : d.credit > 0.004 ? 'pos' : '')
-      : '<span>Uber report not uploaded yet</span>';
+      : has ? v('Earned', inr(d.earned)) + v('− Cash', inr(d.cashColl)) + (d.toll ? v('+ Toll', inr(d.toll)) : '')
+              + v('− Drive Pass', inr(d.pass || 0)) + v('= Uber paid', inr(d.uber), d.uber < -0.004 ? 'neg' : d.uber > 0.004 ? 'pos' : '')
+              + (ot ? v('+ Other platforms', inr(ot), 'pos') : '')
+      : '<span>Uber report not uploaded yet</span>' + (d.credit ? v(' · Platform paid', inr(d.credit), 'pos') : '');
     return `<div class="dday" onclick="${onclick}">
       <div class="dtop"><b>${fd(d.date)}</b><b class="${cls}">${txt}</b></div>
       <div class="dvals">${vals}</div></div>`;
