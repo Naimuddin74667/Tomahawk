@@ -109,6 +109,15 @@ input,select,textarea { font-family:inherit; font-size:14px; }
 
 /* ── Tables ── */
 .table-wrap { overflow-x:auto; }
+/* Phone-safe layout: grid/flex children may shrink below their text width (long notes then ellipsis instead of widening the page) */
+.grid > *, .card { min-width:0; }
+/* Day blocks (Driver ledger) — same look as the driver's screen */
+.dday { padding:10px 2px; border-top:1px solid var(--border); cursor:pointer; }
+.dday:first-child { border-top:0; }
+.dtop { display:flex; justify-content:space-between; align-items:center; gap:8px; font-size:13px; }
+.dtop > b { white-space:nowrap; }
+.dvals { display:flex; flex-wrap:wrap; gap:2px 12px; margin-top:4px; font-size:12px; color:var(--text2); }
+.dvals b { color:var(--text); font-weight:600; } .dvals b.pos { color:var(--green, #15803d); } .dvals b.neg { color:var(--red, #c2410c); }
 /* Driver ledger day table: 5 columns must fit a phone */
 .ld-tbl { font-size:12px; } .ld-tbl th, .ld-tbl td { padding-left:3px; padding-right:3px; } .ld-tbl th { font-size:10px; }
 .ld-tbl td:first-child .badge, .ld-tbl td:first-child span { display:block; width:max-content; margin-top:3px; }
@@ -286,7 +295,8 @@ body.readonly .lrow.click { cursor:default; }
   .btn.sm { min-height:38px; padding:8px 12px; font-size:13px; }
   .filters { display:grid; grid-template-columns:1fr 1fr; }
   .filters select { min-width:0; width:100%; }
-  .driver-head .actions { display:grid; grid-template-columns:repeat(4,auto); width:100%; }
+  .driver-head .actions { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); width:100%; }
+  .driver-head .actions .btn { white-space:normal; padding-left:6px; padding-right:6px; }
   .mini-kpis { gap:8px; } .mini-kpis b { font-size:15px; }
   .toast { bottom:calc(96px + env(safe-area-inset-bottom)); }
 }
@@ -2235,7 +2245,7 @@ function ledgerHtml() {
     const s = k => info[k], bal = info.balance, hist = days.filter(d => d.settled);
     const byPlat = {}; if (info.uber) byPlat.Uber = info.uber;
     if (info.other) byPlat['Other platforms'] = info.other;
-    const rev = days.slice().reverse(), shown = rev.filter(d => d.date.startsWith(ldMonth));   // one month at a time (‹ ›), with Paid / Pending tags
+    const rev = days.slice().reverse(), shown = ldMonthView ? rev.filter(d => d.date.startsWith(ldMonth)) : rev.slice(0, 3);   // latest 3 days, or one month (‹ ›)
     const view = ledgerView[drv.id] || 'days', first = esc(drv.name.split(' ')[0]);
     const mgr = (USERS.find(u => u.mobile === drv.managerMobile) || {}).name;
     return `<div class="card section">
@@ -2264,14 +2274,17 @@ function ledgerHtml() {
         <button class="btn sm ${view === 'entries' ? 'primary' : ''}" onclick="setLdView('${drv.id}','entries')">Month-wise entries</button></div>
       ${view === 'entries' ? ldMonthHtml(drv, days, es, edit) : `
       ${info.settledTill ? `<div style="background:var(--green-soft,rgba(21,128,61,.1));border-radius:8px;padding:8px 12px;font-size:13px;display:flex;justify-content:space-between;margin-bottom:6px"><span>✓ <b>Settled till ${fmtShort(info.settledTill)}</b></span><b>₹0</b></div>` : ''}
-      <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px">
+      ${ldMonthView ? `<div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px">
         <button class="btn sm" onclick="ldShiftMonth(-1)">‹</button><b>${monthLabel(ldMonth)}</b>
-        <button class="btn sm" onclick="ldShiftMonth(1)" ${ldMonth >= todayStr().slice(0, 7) ? 'disabled style="opacity:.3"' : ''}>›</button></div>
-      <table class="ld-tbl"><thead><tr><th>Day</th><th class="num">Rent</th><th class="num">Uber</th><th class="num">Cash</th><th class="num">Balance</th></tr></thead><tbody>
-        ${shown.map(d => `<tr style="cursor:pointer" onclick="openLdDay('${drv.id}','${d.date}')"><td style="white-space:nowrap">${fmtShort(d.date)} ${UberReport.tag(d)}</td><td class="num">${d.today ? '—' : d.waive && !d.rent ? 'off' : inr2(d.rent)}</td><td class="num ${d.credit < -0.004 ? 'neg' : d.credit > 0.004 ? 'pos' : ''}">${d.credit ? (d.credit > 0 ? '+' : '') + inr2(d.credit) : '—'}</td>
-          <td class="num">${d.cash ? inr2(d.cash) : '—'}</td><td class="num ${d.settled ? 'pos' : d.bal > 0.004 ? 'neg' : d.bal < -0.004 ? 'pos' : ''}"><b>${d.settled ? '✓' : inr2(d.bal)}</b></td></tr>`).join('')}
-      </tbody></table>
+        <button class="btn sm" onclick="ldShiftMonth(1)" ${ldMonth >= todayStr().slice(0, 7) ? 'disabled style="opacity:.3"' : ''}>›</button></div>` : ''}
+      <div class="dlist">${shown.map(d => {   // one block per day (fits a phone): date + tag · balance, then the figures
+        const v = (l, x, c) => `<span>${l} <b class="${c || ''}">${x}</b></span>`;
+        return `<div class="dday" onclick="openLdDay('${drv.id}','${d.date}')">
+          <div class="dtop"><div><b>${fmtShort(d.date)}</b> ${UberReport.tag(d)}</div>
+            <b class="${d.settled ? 'pos' : d.bal > 0.004 ? 'neg' : d.bal < -0.004 ? 'pos' : ''}">${d.settled ? '✓ settled' : 'Bal ' + inr2(d.bal)}</b></div>
+          <div class="dvals">${v('Rent', d.today ? '—' : d.waive && !d.rent ? 'off' : inr2(d.rent))}${d.credit ? v('Uber/platform', (d.credit > 0 ? '' : '') + inr2(d.credit), d.credit < 0 ? 'neg' : 'pos') : ''}${d.cash ? v('Paid', inr2(d.cash), 'pos') : ''}</div></div>`; }).join('')}</div>
       ${shown.length ? '' : '<div class="empty">No days this month yet</div>'}
+      <button class="link-btn" onclick="ldMonthView=!ldMonthView;redrawLedger()">${ldMonthView ? '← Recent days only' : 'View month-wise →'}</button>
       <div class="muted" style="font-size:11px;margin-top:6px">Days count once over (till yesterday). Uber = Uber’s figure for the day from the daily report (− = Uber takes it back later). A “Cash” entry with “Settled” in its note clears everything up to its date.</div>
       <div class="muted" style="font-size:11px;margin-top:6px">Tap a day to see its trips and settlement${edit ? ' and change its entries' : ''}.</div>`}
     </div>`;
@@ -2280,6 +2293,7 @@ function ledgerHtml() {
 
 /* ── Owner editing of the Driver Ledger (same server endpoints the Driver Manager uses) ── */
 const ledgerView = {}, ldOwedOpen = {};
+let ldMonthView = false;   // Day-wise: false = latest 3 days, true = one month with ‹ ›
 let ldMonth = todayStr().slice(0, 7);   // month shown in "Month-wise entries" (current by default)
 function ldShiftMonth(n) { const d = new Date(+ldMonth.slice(0, 4), +ldMonth.slice(5) - 1 + n, 1); ldMonth = ymd(d).slice(0, 7); redrawLedger(); }
 function ldMonthHtml(drv, days, es, edit) {

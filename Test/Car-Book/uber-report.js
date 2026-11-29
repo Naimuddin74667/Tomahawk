@@ -375,17 +375,7 @@ const UberReport = (() => {
       ${d.toBank < 0 ? line('+ Uber will cut from ' + mgrP + ' next payout', '+' + inr(-d.toBank)) : line('− Uber sends to ' + mgrP + ' bank', '−' + inr(d.toBank))}
       ${settle}${after}
       <div style="font-size:12px;color:var(--text2);margin-top:8px;text-align:center">${isDrv ? 'Your' : drv + '’s'} earnings after rent &amp; Drive Pass: <b class="${keep < 0 ? 'neg' : 'pos'}">${inr(keep)}</b></div>
-      ${d.payout ? `<div style="font-size:11px;color:var(--text2);margin-top:6px;text-align:center">Actual Uber payout that reached the bank on ${fd(d.day)}: ${inr(d.payout)} (for earlier days)</div>` : ''}
-      <details style="margin-top:14px"><summary style="cursor:pointer;font-size:13px;color:var(--text2)">All days</summary>
-        <div style="overflow-x:auto;margin-top:6px"><table style="width:100%;border-collapse:collapse;font-size:12px"><thead><tr style="color:var(--text2)">
-          <th style="text-align:left;padding:5px 3px">Day</th><th style="text-align:right;padding:5px 3px">Trips</th><th style="text-align:right;padding:5px 3px">Earned</th><th style="text-align:right;padding:5px 3px">Cash</th><th style="text-align:right;padding:5px 3px">Pass</th><th style="text-align:right;padding:5px 3px">To bank</th><th style="text-align:right;padding:5px 3px">${isDrv ? 'You give' : 'Driver gives'}</th></tr></thead>
-          <tbody>${days.slice().reverse().map(x => { const xs = stateOf(x), g = r2(rentOf(x) - x.toBank);
-            if (xs !== 'ok') return `<tr style="cursor:pointer;border-top:1px solid var(--border)" onclick="UberReport.eset('${esc(key)}','${x.day}')"><td style="padding:6px 3px">${fd(x.day)}</td>
-              <td colspan="6" style="text-align:right;padding:6px 3px;color:var(--text2)">${xs === 'off' ? 'Day OFF' : 'Not uploaded yet'}</td></tr>`;
-            return `<tr style="cursor:pointer;border-top:1px solid var(--border)" onclick="UberReport.eset('${esc(key)}','${x.day}')">
-            <td style="padding:6px 3px">${fd(x.day)}</td><td style="text-align:right;padding:6px 3px">${x.trips.length}</td><td style="text-align:right;padding:6px 3px">${inr(x.earned)}</td><td style="text-align:right;padding:6px 3px">${inr(x.cash)}</td>
-            <td style="text-align:right;padding:6px 3px">${x.pass ? inr(x.pass) : '—'}</td><td style="text-align:right;padding:6px 3px" class="${x.toBank < 0 ? 'neg' : 'pos'}">${inr(x.toBank)}</td><td style="text-align:right;padding:6px 3px" class="${g > 0 ? 'neg' : 'pos'}"><b>${inr(g)}</b></td></tr>`; }).join('')}</tbody></table></div>
-        <div style="font-size:11px;color:var(--text2);margin-top:6px">${SPLIT_AT ? 'Each day runs 8 PM to 8 PM.' : 'Each day = 12 AM to 11:59 PM.'} These are per-day figures; the running balance (incl. cash already given) is in the Driver ledger.</div></details>`;
+      ${d.payout ? `<div style="font-size:11px;color:var(--text2);margin-top:6px;text-align:center">Actual Uber payout that reached the bank on ${fd(d.day)}: ${inr(d.payout)} (for earlier days)</div>` : ''}`;
   }
   function eday(key, dir) { const st = ST['e:' + key]; if (!st) return; st.move = dir; st.redraw && (st._dir = dir, st.redraw()); }
   function eset(key, day) { const st = ST['e:' + key]; if (!st) return; st.day = day; st.redraw && st.redraw(); }
