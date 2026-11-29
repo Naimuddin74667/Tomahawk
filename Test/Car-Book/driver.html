@@ -108,6 +108,11 @@ body { font-family:var(--font-body); background:var(--bg); color:var(--text); fo
 .dtable td { text-align:right; padding:10px 4px; border-top:1px solid var(--border); white-space:nowrap; }
 .dtable td:last-child, .dtable th:last-child { padding-right:0; }
 .dtable tr.click td { cursor:pointer; }
+/* Mobile fit: each day is two rows — figures on top, Rent + Settlement underneath (7 columns don't fit a phone) */
+.dtable tr.main td { padding-bottom:4px; vertical-align:top; }
+.dtable tr.sub td { border-top:none; padding-top:0; padding-bottom:10px; }
+.dtable .sub-line { display:flex; justify-content:space-between; align-items:center; gap:8px; font-size:12px; }
+.dtable .sub-line .r { color:var(--text2); }
 .dtable .z { color:var(--text2); opacity:.5; }
 .pos { color:var(--green); } .neg { color:var(--red); }
 .field { margin-top:12px; text-align:left; }
@@ -437,15 +442,16 @@ function renderLedger(tabs) {
       <div class="card">${ldTab === 'uber' ? UberReport.viewHtml(drv.id, (L.uber || []).filter(r => r.driverId === drv.id), render)
         : ldTab === 'days'
         ? `${T.settledTill ? `<div class="settled-line"><span>✓ <b>Settled till ${fmtShort(T.settledTill)}</b></span><b>₹0</b></div>` : ''}
-          <table class="dtable"><thead><tr><th>Day</th><th>Earning</th><th>Cash</th><th>Online</th><th>Other</th><th>Rent</th><th>Settlement</th></tr></thead><tbody>
-            ${shown.map(d => `<tr${mgr ? ` class="click" onclick="openDay('${drv.id}','${d.date}')"` : ''}><td>${fmtShort(d.date)}<div style="margin-top:3px">${UberReport.tag(d)}</div></td>
+          <table class="dtable"><thead><tr><th>Day</th><th>Earning</th><th>Cash</th><th>Online</th><th>Other</th></tr></thead><tbody>
+            ${shown.map(d => { const ck = mgr ? ` class="click %s" onclick="openDay('${drv.id}','${d.date}')"` : ' class="%s"';
+              return `<tr${ck.replace('%s', 'main')}><td>${fmtShort(d.date)}<div style="margin-top:3px">${UberReport.tag(d)}</div></td>
               <td${d.earned ? '' : ' class="z"'}>${d.earned ? inr2(d.earned) : '—'}</td>
               <td${d.cashColl ? '' : ' class="z"'}>${d.cashColl ? inr2(d.cashColl) : '—'}</td>
               <td class="${d.online ? 'pos' : 'z'}">${d.covered ? inr2(d.online) : '—'}</td>
-              <td class="${d.otherU < -0.004 ? 'neg' : d.otherU > 0.004 ? 'pos' : 'z'}">${d.otherU ? (d.otherU > 0 ? '+' : '') + inr2(d.otherU) : '—'}</td>
-              <td${d.rent ? '' : ' class="z"'}>${d.waive && !d.rent ? 'off' : inr2(d.rent)}</td>
-              <td><b class="${d.due > 0.004 ? 'neg' : d.due < -0.004 ? 'pos' : ''}" style="white-space:nowrap">${d.due > 0.004 ? (mgr ? 'Collect ' : 'You give ') + inr2(d.due)
-                : d.due < -0.004 ? (mgr ? 'Give ' : 'Get ') + inr2(-d.due) : (d.rent ? '₹0' : 'off')}</b></td></tr>`).join('') || '<tr><td colspan="7">No days yet</td></tr>'}
+              <td class="${d.otherU < -0.004 ? 'neg' : d.otherU > 0.004 ? 'pos' : 'z'}">${d.otherU ? (d.otherU > 0 ? '+' : '') + inr2(d.otherU) : '—'}</td></tr>
+              <tr${ck.replace('%s', 'sub')}><td colspan="5"><div class="sub-line"><span class="r">Rent ${d.waive && !d.rent ? 'off' : inr2(d.rent)}</span>
+              <b class="${d.due > 0.004 ? 'neg' : d.due < -0.004 ? 'pos' : ''}">${d.due > 0.004 ? (mgr ? 'Collect ' : 'You give ') + inr2(d.due)
+                : d.due < -0.004 ? (mgr ? 'Give ' : 'Get ') + inr2(-d.due) : (d.rent ? '₹0' : 'off')}</b></div></td></tr>`; }).join('') || '<tr><td colspan="5">No days yet</td></tr>'}
           </tbody></table>
           <div class="note"><b>Earning</b> = ${mgr ? esc(first) + '’s' : 'your'} fares · <b>Cash</b> = cash ${mgr ? esc(first) : 'you'} collected · <b>Online</b> = paid to Uber by riders · <b>Other</b> = Drive Pass + Uber’s share of cash fares.
             <b>Settlement</b> = Rent − (Online + Other)${mgr ? '' : ' → what you give ' + esc((drv.managerName || 'the manager').split(' ')[0]) + ', or get back'}. Paid / Pending shows whether it’s been settled.</div>`
