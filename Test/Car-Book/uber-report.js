@@ -422,6 +422,7 @@ const UberReport = (() => {
       bal = settled ? 0 : r2(bal + net);
       const u = covered(date) ? uDet[date] : null;   // Uber detail for the day: earning, cash collected, online, other (Drive Pass + Uber's share)
       return { date, rent, waive, uber, other, credit: r2(uber + other), cash, net, bal, settled, covered: !!covered(date), paidDay: of('cash') > 0,
+        today: date > last,                           // after the last rent day (e.g. a payment dated today) — rent not charged yet, not "off"
         due: r2(rent - uber - other),                 // the day's settlement before any cash given: rent − Uber − other platforms
         earned: u ? u.earned : 0, cashColl: u ? u.cash : 0, online: u ? u.onl : 0, otherU: u ? r2(u.adj - u.pass) : 0, trips: u ? u.trips.length : 0 };
     });
@@ -474,7 +475,8 @@ const UberReport = (() => {
   const STATUS = { paid: ['Paid', 'var(--green-soft)', 'var(--green)'], pending: ['Pending', 'var(--red-soft)', 'var(--red)'],
     part: ['Part paid', 'rgba(234,179,8,.15)', '#a16207'], getback: ['Get back', 'var(--green-soft)', 'var(--green)'],
     adjusted: ['Adjusted', 'var(--surface2)', 'var(--text2)'], none: ['—', 'transparent', 'var(--text2)'] };
-  const tag = r => { const t = STATUS[r.status || 'none'];
+  STATUS.today = ['Today', 'var(--surface2)', 'var(--text2)'];
+  const tag = r => { const t = STATUS[r.today ? 'today' : r.status || 'none'];
     return `<span style="display:inline-block;padding:2px 7px;border-radius:20px;font-size:10px;font-weight:700;white-space:nowrap;background:${t[1]};color:${t[2]}">${t[0]}</span>`; };
   return { tag, parse, plan, guessDriver, previewHtml, importNew, pickFile, viewHtml, toggle, month, saveRows, earningsHtml, eday, eset, earnDays, takeShared, isShared,
            ledgerRows, ledgerInfo, owedLines, isSettle };
