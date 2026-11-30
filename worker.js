@@ -7233,7 +7233,12 @@ async function refreshDelhiveryStages(env, force) {
       AND (track_stage IS NULL
            OR (track_stage NOT IN ('Delivered','RTO Delivered','Cancelled','Lost') AND NOT (track_stage = 'RTO' AND direction = 'reverse'))
            -- backfill: delivered forward legs from before delivered_at existed
-           OR (track_stage = 'Delivered' AND delivered_at IS NULL AND COALESCE(direction, 'forward') = 'forward'))
+           OR (track_stage = 'Delivered' AND delivered_at IS NULL AND COALESCE(direction, 'forward') = 'forward')
+           -- 30-Nov-2026: courier-cancelled / lost shipments can come back to life (Delhivery
+           -- reopened RPR-20112601 after "Canceled — max attempts"), so keep checking them for
+           -- 30 days unless our team cancelled it or it already reached us
+           OR (track_stage IN ('Cancelled','Lost') AND cancelled_at IS NULL AND received_at IS NULL
+               AND created_at > datetime('now', '-30 days')))
       ${force ? '' : "AND (tracked_at IS NULL OR tracked_at < datetime('now', '-10 minutes'))"}
     ORDER BY created_at DESC LIMIT 100
   `).all();
@@ -7581,7 +7586,12 @@ async function refreshEkartStages(env, force) {
       AND (track_stage IS NULL
            OR (track_stage NOT IN ('Delivered','RTO Delivered','Cancelled','Lost') AND NOT (track_stage = 'RTO' AND direction = 'reverse'))
            -- backfill: delivered forward legs from before delivered_at existed
-           OR (track_stage = 'Delivered' AND delivered_at IS NULL AND COALESCE(direction, 'forward') = 'forward'))
+           OR (track_stage = 'Delivered' AND delivered_at IS NULL AND COALESCE(direction, 'forward') = 'forward')
+           -- 30-Nov-2026: courier-cancelled / lost shipments can come back to life (Delhivery
+           -- reopened RPR-20112601 after "Canceled — max attempts"), so keep checking them for
+           -- 30 days unless our team cancelled it or it already reached us
+           OR (track_stage IN ('Cancelled','Lost') AND cancelled_at IS NULL AND received_at IS NULL
+               AND created_at > datetime('now', '-30 days')))
       ${force ? '' : "AND (tracked_at IS NULL OR tracked_at < datetime('now', '-10 minutes'))"}
     ORDER BY created_at DESC LIMIT 30
   `).all();
