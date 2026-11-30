@@ -633,6 +633,7 @@ table.gp-tbl { width: 100%; border-collapse: collapse; font-size: 13px; }
 .ct-busy .ring { width: 40px; height: 40px; border-radius: 50%; border: 4px solid rgba(247,166,0,.25); border-top-color: #F7A600;
   animation: ct-spin .8s linear infinite; background: var(--surface, #fff); box-shadow: 0 2px 12px rgba(0,0,0,.15); }
 @keyframes ct-spin { to { transform: rotate(360deg); } }
+.ct-stock { font-weight: 700; cursor: default; background: var(--bg-surface); }
 .ct-bx { display: inline-flex; gap: 6px; align-items: center; justify-content: flex-end; }
 .ct-busy .msg { padding: 6px 14px; border-radius: 999px; font-size: 13px; font-weight: 600; color: var(--text, #1a1a1a);
   background: var(--surface, #fff); box-shadow: 0 2px 12px rgba(0,0,0,.15); }
@@ -1051,13 +1052,17 @@ button[hidden] { display: none !important; }
     <div class="panel-head">
       <div class="panel-title">Create stock transfer <span class="muted" style="font-size:12px;font-weight:500">G4 → E3 · full boxes (loose pcs only as an exception)</span></div>
     </div>
-    <div class="add-bar" style="grid-template-columns: 1fr 120px auto">
+    <div class="add-bar" style="grid-template-columns: 1fr 200px 120px auto">
       <div>
         <label class="field-label" for="ct-sku">SKU</label>
         <div class="ct-combo">
           <input class="field" id="ct-sku" placeholder="Type UC SKU or product name" autocomplete="off" role="combobox" aria-expanded="false" aria-controls="ct-pop">
           <div class="ct-pop" id="ct-pop" role="listbox" hidden></div>
         </div>
+      </div>
+      <div>
+        <label class="field-label" for="ct-stock">G4 stock</label>
+        <input class="field ct-stock" id="ct-stock" readonly tabindex="-1" placeholder="—">
       </div>
       <div>
         <label class="field-label" for="ct-boxes">Boxes</label>
@@ -1491,12 +1496,15 @@ button[hidden] { display: none !important; }
     ctBusy('');   // SKU list ready
     ctRender();
   }
+  // Picked SKU → "G4 stock" shows its free boxes (+ loose); hint keeps Qty/box + pcs
   function ctPickSku() {
     var v = $('ct-sku').value.trim(), s = bySku[v];
-    if (!s) { $('ct-hint').textContent = v ? 'Pick a SKU from the list' : ''; return null; }
+    if (!s) { $('ct-stock').value = ''; $('ct-hint').textContent = v ? 'Pick a SKU from the list' : ''; return null; }
+    var bx = s.ppc ? Math.floor(s.g4 / s.ppc) : 0, lz = s.ppc ? s.g4 % s.ppc : s.g4;
+    $('ct-stock').value = s.ppc ? fmt(bx) + ' box' + (bx === 1 ? '' : 'es') + (lz ? ' + ' + lz + ' loose' : '') : fmt(s.g4) + ' pcs';
     $('ct-hint').innerHTML = s.ppc
-      ? 'Qty/box <b>' + s.ppc + '</b> · free in G4 <b>' + boxesText(s.g4, s.ppc) + '</b> (' + fmt(s.g4) + ' pcs)'
-      : '<span class="flag warn">No Qty/box</span> enter pcs as loose · free in G4 <b>' + fmt(s.g4) + ' pcs</b>';
+      ? 'Qty/box <b>' + s.ppc + '</b> · ' + fmt(s.g4) + ' pcs free in G4'
+      : '<span class="flag warn">No Qty/box</span> enter pcs as loose · ' + fmt(s.g4) + ' pcs free in G4';
     return s;
   }
   // ── SKU search dropdown: matches SKU or name (every typed word must match), best first ──
@@ -1569,7 +1577,7 @@ button[hidden] { display: none !important; }
     var l = ct.lines.filter(function (x) { return x.sku === s.sku; })[0];
     if (l) l.boxes += s.ppc ? boxes : 0;
     else ct.lines.push({ sku: s.sku, ppc: s.ppc || null, boxes: s.ppc ? boxes : 0, loose: 0, showLoose: !s.ppc });
-    $('ct-sku').value = ''; $('ct-boxes').value = ''; $('ct-hint').textContent = '';
+    $('ct-sku').value = ''; $('ct-boxes').value = ''; $('ct-stock').value = ''; $('ct-hint').textContent = '';
     ctDisarm(); ctRender(); $('ct-sku').focus();
   }
   // Left qty = free G4 stock after this line; below zero = more than G4 has
