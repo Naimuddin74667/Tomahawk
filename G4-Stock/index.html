@@ -633,6 +633,7 @@ table.gp-tbl { width: 100%; border-collapse: collapse; font-size: 13px; }
 .ct-busy .ring { width: 40px; height: 40px; border-radius: 50%; border: 4px solid rgba(247,166,0,.25); border-top-color: #F7A600;
   animation: ct-spin .8s linear infinite; background: var(--surface, #fff); box-shadow: 0 2px 12px rgba(0,0,0,.15); }
 @keyframes ct-spin { to { transform: rotate(360deg); } }
+.ct-bx { display: inline-flex; gap: 6px; align-items: center; justify-content: flex-end; }
 .ct-busy .msg { padding: 6px 14px; border-radius: 999px; font-size: 13px; font-weight: 600; color: var(--text, #1a1a1a);
   background: var(--surface, #fff); box-shadow: 0 2px 12px rgba(0,0,0,.15); }
 .ct-hint { font-size: 12px; margin-top: 8px; min-height: 16px; }
@@ -1068,7 +1069,7 @@ button[hidden] { display: none !important; }
     <div id="ct-lines-box" hidden>
       <div class="tbl-wrap" style="margin-top:14px">
         <table class="gp-tbl">
-          <thead><tr><th>#</th><th>UC SKU</th><th class="num">Qty/box</th><th class="num">Boxes</th><th class="num">Loose pcs</th><th class="num">Qty (pcs)</th><th class="num">Free in G4</th><th></th></tr></thead>
+          <thead><tr><th>#</th><th>UC SKU</th><th class="num">Total stock</th><th class="num">Boxes + loose</th><th class="num">Qty/box</th><th class="num">Total qty</th><th class="num">Left qty</th><th></th></tr></thead>
           <tbody id="ct-lines"></tbody>
         </table>
       </div>
@@ -1539,8 +1540,9 @@ button[hidden] { display: none !important; }
     $('ct-sku').value = s.sku; ctPopShow(false); ctPickSku();
     $('ct-boxes').focus(); $('ct-boxes').select();
   }
-  $('ct-sku').addEventListener('input', function () { ctSel = 0; ctPopRender(); ctPickSku(); });
-  $('ct-sku').addEventListener('focus', function () { ctPopRender(); });
+  $('ct-sku').addEventListener('input', function () { ctSel = 0; if ($('ct-sku').value.trim()) ctPopRender(); else ctPopShow(false); ctPickSku(); });
+  // Recommendations only once something is typed (30-Nov-2026)
+  $('ct-sku').addEventListener('focus', function () { if ($('ct-sku').value.trim()) ctPopRender(); });
   $('ct-sku').addEventListener('blur', function () { setTimeout(function () { ctPopShow(false); }, 150); });
   $('ct-sku').addEventListener('keydown', function (e) {
     var open = !$('ct-pop').hidden, n = Math.min(ctHits.length, 60);
@@ -1570,6 +1572,8 @@ button[hidden] { display: none !important; }
     $('ct-sku').value = ''; $('ct-boxes').value = ''; $('ct-hint').textContent = '';
     ctDisarm(); ctRender(); $('ct-sku').focus();
   }
+  // Left qty = free G4 stock after this line; below zero = more than G4 has
+  function ctLeftHtml(left) { return left < 0 ? '<span class="flag bad">' + fmt(left) + ' short</span>' : fmt(left); }
   function ctRender() {
     $('ct-lines-box').hidden = !ct.lines.length;
     var boxes = 0, qty = 0, loose = 0, over = false;
@@ -1578,13 +1582,16 @@ button[hidden] { display: none !important; }
       boxes += l.boxes; qty += q; loose += l.loose || 0; if (bad || q <= 0) over = true;
       return '<tr' + (bad ? ' class="ct-over"' : '') + '><td class="muted">' + (n + 1) + '</td>' +
         '<td><span class="sku-code">' + esc(l.sku) + '</span>' + (s.name && s.name !== l.sku ? '<span class="sku-name">' + esc(s.name) + '</span>' : '') + '</td>' +
+        '<td class="num">' + fmt(free) + '</td>' +
+        '<td class="num"><span class="ct-bx">' +
+          (l.ppc ? '<input class="field ct-num" type="number" min="0" step="1" data-ct="boxes" data-i="' + n + '" value="' + l.boxes + '" title="Boxes">' : '') +
+          (l.showLoose
+            ? (l.ppc ? '<span class="muted">+</span>' : '') + '<input class="field ct-num" type="number" min="0" step="1" data-ct="loose" data-i="' + n + '" value="' + (l.loose || 0) + '" title="Loose pcs">'
+            : '<button type="button" class="ct-loose-link" data-ctl="' + n + '" title="Loose pcs — only as an exception">+ loose</button>') +
+        '</span></td>' +
         '<td class="num">' + (l.ppc || '<span class="flag warn">No Qty/box</span>') + '</td>' +
-        '<td class="num">' + (l.ppc ? '<input class="field ct-num" type="number" min="0" step="1" data-ct="boxes" data-i="' + n + '" value="' + l.boxes + '">' : '<span class="muted">—</span>') + '</td>' +
-        '<td class="num">' + (l.showLoose
-          ? '<input class="field ct-num" type="number" min="0" step="1" data-ct="loose" data-i="' + n + '" value="' + (l.loose || 0) + '">'
-          : '<button type="button" class="ct-loose-link" data-ctl="' + n + '" title="Only as an exception">+ loose</button>') + '</td>' +
         '<td class="num"><b>' + fmt(q) + '</b></td>' +
-        '<td class="num">' + (bad ? '<span class="flag bad">only ' + fmt(free) + '</span>' : fmt(free)) + '</td>' +
+        '<td class="num">' + ctLeftHtml(free - q) + '</td>' +
         '<td><button type="button" class="ct-x" data-ctx="' + n + '" title="Remove">×</button></td></tr>';
     }).join('');
     $('ct-sum').innerHTML = '<span>Lines <b>' + ct.lines.length + '</b></span><span>Boxes <b>' + fmt(boxes) + (loose ? ' + ' + loose + ' loose' : '') +
@@ -1600,7 +1607,7 @@ button[hidden] { display: none !important; }
     var row = e.target.closest('tr'), q = ctQty(l), free = ctFree(l.sku);
     row.classList.toggle('ct-over', q > free);
     row.children[5].innerHTML = '<b>' + fmt(q) + '</b>';
-    row.children[6].innerHTML = q > free ? '<span class="flag bad">only ' + fmt(free) + '</span>' : fmt(free);
+    row.children[6].innerHTML = ctLeftHtml(free - q);
     var boxes = 0, qty = 0, loose = 0, bad = false;
     ct.lines.forEach(function (x) { var xq = ctQty(x); boxes += x.boxes; qty += xq; loose += x.loose || 0; if (xq > ctFree(x.sku) || xq <= 0) bad = true; });
     $('ct-sum').innerHTML = '<span>Lines <b>' + ct.lines.length + '</b></span><span>Boxes <b>' + fmt(boxes) + (loose ? ' + ' + loose + ' loose' : '') +
