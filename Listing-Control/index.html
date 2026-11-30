@@ -799,7 +799,7 @@ button[hidden] { display: none !important; }
 ============================================================ -->
 <style>
 .site-body { max-width: 1400px; }
-.stats-row.lc-stats { grid-template-columns: repeat(5, 1fr); }
+.stats-row.lc-stats { grid-template-columns: repeat(6, 1fr); }
 @media (max-width: 1000px) { .stats-row.lc-stats { grid-template-columns: repeat(3, 1fr); } }
 @media (max-width: 600px) { .stats-row.lc-stats { grid-template-columns: 1fr 1fr; } }
 .stat-card.is-bad .stat-value { color: var(--c-red); }
@@ -1067,10 +1067,15 @@ button[hidden] { display: none !important; }
         <div class="stat-value accent" id="stat-open">0</div>
         <div class="stat-sub" id="stat-open-sub">&nbsp;</div>
       </div>
-      <div class="stat-card" data-filter="fixed">
-        <div class="stat-label">Est. units on VLDD</div>
+      <div class="stat-card" data-filter="stock" title="Show SKUs with stock on VLDD">
+        <div class="stat-label">VLDD Stock</div>
         <div class="stat-value" id="stat-units">0</div>
         <div class="stat-sub" id="stat-units-sub">&nbsp;</div>
+      </div>
+      <div class="stat-card" id="card-gp" title="Go to UC gatepass for VLDD orders">
+        <div class="stat-label">VLDD Gatepass</div>
+        <div class="stat-value" id="stat-gp">0</div>
+        <div class="stat-sub" id="stat-gp-sub">&nbsp;</div>
       </div>
     </div>
 
@@ -1085,6 +1090,7 @@ button[hidden] { display: none !important; }
         <button class="chip-filter" data-f="untagged">Untagged <b id="c-untagged">0</b></button>
         <button class="chip-filter" data-f="issue">Issue open <b id="c-issue">0</b></button>
         <button class="chip-filter" data-f="fixed">Fixed – remove stock <b id="c-fixed">0</b></button>
+        <button class="chip-filter" data-f="stock">Has VLDD stock <b id="c-stock">0</b></button>
         <button class="chip-filter" data-f="after">Orders after removal <b id="c-after">0</b></button>
         <button class="chip-filter" data-f="closed">Closed <b id="c-closed">0</b></button>
         <button class="chip-filter" data-f="all">All <b id="c-all">0</b></button>
@@ -1112,7 +1118,7 @@ button[hidden] { display: none !important; }
     </div>
 
     <!-- ── UC gatepass for VLDD orders ── -->
-    <div class="panel">
+    <div class="panel" id="gp-panel">
       <div class="panel-head">
         <div class="panel-title">UC gatepass for VLDD orders <span class="gp-code-pill">E3</span></div>
         <span class="muted" style="font-size:12px">UC never sees VLDD orders — reduce E3 stock with a gatepass, one or more days at a time</span>
@@ -1258,6 +1264,7 @@ button[hidden] { display: none !important; }
     if (f === 'all') return true;
     if (f === 'action') return st === 'untagged' || st === 'fixed' || s.orders_after_removal;
     if (f === 'after') return s.orders_after_removal;
+    if (f === 'stock') return s.open && s.est_stock > 0;
     return st === f;
   }
 
@@ -1302,9 +1309,17 @@ button[hidden] { display: none !important; }
     $('stat-open').textContent = fmt(open);
     $('stat-open-sub').textContent = untagged ? untagged + ' untagged' : 'all tagged';
     $('stat-units').textContent = fmt(units);
-    $('stat-units-sub').textContent = unitSkus + ' SKUs · ' + fmt(fixedUnits) + ' to remove';
+    $('stat-units-sub').textContent = unitSkus + ' SKUs · est. · ' + fmt(fixedUnits) + ' to remove';
+    // VLDD Gatepass card: closed days (past 2 PM) still without a UC gatepass
+    var days = daysList(), pend = days.filter(function (d) { return !d.done && dayClosed(d.date); });
+    var pendUnits = pend.reduce(function (a, d) { return a + d.units; }, 0);
+    var lastDone = days.filter(function (d) { return d.done; })[0];
+    $('stat-gp').textContent = pend.length ? fmt(pendUnits) : '✓';
+    $('card-gp').className = 'stat-card ' + (pend.length ? 'is-bad' : 'is-good');
+    $('stat-gp-sub').textContent = pend.length ? 'units pending · ' + pend.length + ' day' + (pend.length === 1 ? '' : 's')
+      : (lastDone ? 'All done · last ' + shortDate(lastDone.date) + ' ' + String(lastDone.done.gatepass_code).split(',')[0] : 'All done');
     $('tab-vldd-count').textContent = open;
-    ['action', 'untagged', 'issue', 'fixed', 'after', 'closed', 'all'].forEach(function (f) {
+    ['action', 'untagged', 'issue', 'fixed', 'stock', 'after', 'closed', 'all'].forEach(function (f) {
       $('c-' + f).textContent = D.skus.filter(function (s) { return matches(s, f); }).length;
     });
     document.querySelectorAll('.chip-filter').forEach(function (c) { c.classList.toggle('active', c.dataset.f === filter); });
@@ -1393,6 +1408,7 @@ button[hidden] { display: none !important; }
   document.querySelectorAll('.chip-filter').forEach(function (c) {
     c.addEventListener('click', function () { filter = c.dataset.f; showAll = false; renderCards(); renderTable(); });
   });
+  $('card-gp').addEventListener('click', function () { $('gp-panel').scrollIntoView({ behavior: 'smooth', block: 'start' }); });
   document.querySelectorAll('.stat-card[data-filter]').forEach(function (c) {
     c.addEventListener('click', function () { filter = c.dataset.filter; showAll = false; renderCards(); renderTable(); });
   });
