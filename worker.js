@@ -1346,6 +1346,8 @@ const ACTION_TIERS = {
   //   joined in. Read-only for the user; also refreshes the D1 history
   //   copy (fba_tracker) as a side effect.
   fbaTrackerList: 'viewer_read',
+  // — Listing Control (/Listing-Control/) — VLDD tracker (30-Nov-2026) —
+  lcVlddLoad: 'viewer_read', lcVlddTag: 'manager_up', lcVlddGpMark: 'manager_up',
   fbaSetAppt: 'manager_up',
   // — FBA Tracker auto gatepass: plan = read-only preview of the G4/E3/Hold
   //   split; create = pushes the gatepasses into UC via SK's API.
@@ -2055,6 +2057,10 @@ export default {
       // ── FBA TRACKER — auto gatepass (fbaGp* actions) ──
       const fbaGpResp = await handleFbaGatepass(act, body, url, env, authResult.user);
       if (fbaGpResp) return fbaGpResp;
+
+      // ── LISTING CONTROL — VLDD tracker (lc* actions) ──
+      const lcResp = await handleListingControl(act, body, url, env, authResult.user);
+      if (lcResp) return lcResp;
 
       // ── AUTH ROUTES ───────────────────────────────────────
       if (request.method === 'POST' && act === 'login') {
@@ -15893,4 +15899,216 @@ async function mbList(env, days) {
 }
 function mbPublicSettings(s) {
   return { mode: s.mode, start_at: s.start_at, test_emails: s.test_emails, signature_html: s.signature_html || '' };
+}
+
+// ═══════════════════════════════════════════════════════════════════
+// LISTING CONTROL (/Listing-Control/) — lc* actions (30-Nov-2026)
+// ───────────────────────────────────────────────────────────────────
+// VLDD tab. We sell on Amazon from two Seller Flex nodes in ONE account:
+//   XDQP — linked to UC (AMAZON_FLEX_API_XDQP): orders + stock sync on their own.
+//   VLDD — NOT linked to UC. When a SKU has a problem on XDQP (UC mapping,
+//          listing, inbound, or not listed on XDQP) we put "parking" stock
+//          up on VLDD so the listing stays live, pack those orders from E3,
+//          and reduce UC stock by hand with a gatepass. Once the problem is
+//          fixed the VLDD stock is removed (shows as VendorReturns).
+// Goal: zero orders on VLDD = every SKU is live on XDQP.
+//
+// Source: Amazon inventory ledger in the Supabase mirror (SK's sync),
+// fulfillment_center = 'VLDD'. Event types seen: Receipts (+, stock put
+// up), Shipments (−, customer orders), VendorReturns (−, stock removed).
+// The ledger runs ~1 day behind Amazon.
+//
+// D1 (ours): lc_vldd_issue — reason / note / fixed flag per seller SKU
+//            lc_vldd_gp    — which order dates already have a UC gatepass
+// ═══════════════════════════════════════════════════════════════════
+
+const LC_VLDD_REASONS = ['uc_mapping', 'listing', 'inbound', 'not_on_xdqp'];
+
+async function ensureLcTables(DB) {
+  await DB.batch([
+    DB.prepare(`CREATE TABLE IF NOT EXISTS lc_vldd_issue (
+      msku       TEXT PRIMARY KEY,
+      reason     TEXT,
+      note       TEXT,
+      fixed_at   TEXT,
+      updated_by TEXT,
+      updated_at TEXT DEFAULT (datetime('now'))
+    )`),
+    DB.prepare(`CREATE TABLE IF NOT EXISTS lc_vldd_gp (
+      event_date    TEXT PRIMARY KEY,
+      gatepass_code TEXT,
+      units         INTEGER,
+      done_by       TEXT,
+      done_at       TEXT DEFAULT (datetime('now'))
+    )`)
+  ]);
+}
+
+// Days between two YYYY-MM-DD strings (b − a).
+function lcDays(a, b) { return Math.round((Date.parse(b) - Date.parse(a)) / 86400000); }
+
+// Pure: VLDD ledger rows → one summary per seller SKU + daily order lines.
+// Kept separate from the fetches so it can be tested on its own.
+//   rows: [{ msku, asin, title, event_type, event_date, event_time, quantity }]
+//   today: 'YYYY-MM-DD' (India date)
+function lcVlddSummarise(rows, today) {
+  const by = new Map();
+  const orders = new Map(); // 'date|msku' -> qty
+  rows.forEach(r => {
+    const k = r.msku; if (!k) return;
+    let s = by.get(k);
+    if (!s) { s = { msku: k, asin: r.asin || '', title: r.title || '', events: [] }; by.set(k, s); }
+    if (r.title && !s.title) s.title = r.title;
+    if (r.asin && !s.asin) s.asin = r.asin;
+    s.events.push(r);
+    if (r.event_type === 'Shipments') {
+      const ok = r.event_date + '|' + k;
+      orders.set(ok, (orders.get(ok) || 0) + Math.abs(Number(r.quantity) || 0));
+    }
+  });
+
+  const skus = [];
+  by.forEach(s => {
+    let lastRec = null, lastRem = null, lastOrd = null, received = 0;
+    let o1 = 0, o7 = 0, o30 = 0;
+    s.events.forEach(e => {
+      const t = e.event_time || e.event_date, q = Number(e.quantity) || 0;
+      if (e.event_type === 'Receipts') { received += q; if (!lastRec || t > lastRec) lastRec = t; }
+      else if (e.event_type === 'VendorReturns') { if (!lastRem || t > lastRem) lastRem = t; }
+      else if (e.event_type === 'Shipments') {
+        if (!lastOrd || t > lastOrd) lastOrd = t;
+        const age = lcDays(e.event_date, today), u = Math.abs(q);
+        if (age <= 2) o1 += u;          // last 3 days (ledger runs 1–2 days behind)
+        if (age <= 7) o7 += u;
+        if (age <= 30) o30 += u;
+      }
+    });
+    // Estimated VLDD stock = everything since the last removal, never below 0.
+    // (No per-node stock API — the ledger is all we have; label it "est.")
+    let est = 0;
+    s.events.forEach(e => { const t = e.event_time || e.event_date; if (!lastRem || t > lastRem) est += Number(e.quantity) || 0; });
+    est = Math.max(0, est);
+
+    const stockUp = !!lastRec && (!lastRem || lastRec > lastRem);
+    const ordersAfterRemoval = !!lastRem && !!lastOrd && lastOrd > lastRem;
+    const recentOrder = !!lastOrd && lcDays(String(lastOrd).slice(0, 10), today) <= 30;
+    const open = stockUp || (ordersAfterRemoval && recentOrder);
+
+    skus.push({
+      msku: s.msku, asin: s.asin, title: s.title,
+      received, est_stock: est, o1, o7, o30,
+      last_receipt: lastRec, last_removal: lastRem, last_order: lastOrd,
+      open, orders_after_removal: ordersAfterRemoval && recentOrder
+    });
+  });
+
+  const orderLines = [];
+  orders.forEach((qty, k) => { const [date, msku] = k.split('|'); orderLines.push({ date, msku, qty }); });
+  orderLines.sort((a, b) => a.date < b.date ? 1 : a.date > b.date ? -1 : a.msku.localeCompare(b.msku));
+  return { skus, orderLines };
+}
+
+async function lcVlddLoad(env) {
+  await ensureLcTables(env.DB);
+  const today = new Date(Date.now() + 330 * 60000).toISOString().slice(0, 10); // India date
+  const since = new Date(Date.now() - 200 * 86400000).toISOString().slice(0, 10);
+
+  const [ledger, skuMap, xdqp, listings, invData, bundleRows, items, issues, gpDone, lastSync] = await Promise.all([
+    supabaseGetAll(env, 'amz_inventory_ledger?select=msku,asin,title,event_type,event_date,event_time,quantity' +
+      '&fulfillment_center=eq.VLDD&event_date=gte.' + since + '&order=event_time.asc,id.asc'),
+    supabaseGetAll(env, 'rpc/amz_uc_sku_map?select=seller_sku,uniware_sku'),
+    supabaseGetAll(env, 'uc_channel_listings?select=seller_sku,uniware_sku,status_code&channel_name=eq.AMAZON_FLEX_API_XDQP'),
+    supabaseGetAll(env, 'amz_listings?select=seller_sku,status'),
+    supabaseRpcJson(env, 'stock_alert_inventory'),
+    supabaseGetAll(env, 'uc_bundle_composition?select=parent_sku,child_sku,quantity_per_unit'),
+    supabaseGetAll(env, 'uc_item_types?select=sku,enabled'),
+    env.DB.prepare('SELECT * FROM lc_vldd_issue').all(),
+    env.DB.prepare('SELECT * FROM lc_vldd_gp').all(),
+    fetch(env.SUPABASE_URL.replace(/\/$/, '') + '/rest/v1/sync_runs?select=finished_at&source=eq.amz_inventory_ledger&status=eq.ok&order=id.desc&limit=1',
+      { headers: supabaseHeaders(env) }).then(r => r.ok ? r.json() : []).catch(() => [])
+  ]);
+
+  const { skus, orderLines } = lcVlddSummarise(ledger, today);
+  const ucOf = new Map(skuMap.map(m => [m.seller_sku, m.uniware_sku]));
+  const xdOf = new Map(xdqp.map(x => [x.seller_sku, x]));
+  const lsOf = new Map(listings.map(l => [l.seller_sku, l.status]));
+  const e3Of = new Map(((invData && invData.rows) || []).map(r => [r.skuCode, Number(r.E3_stock) || 0]));
+  const issueOf = new Map((issues.results || []).map(i => [i.msku, i]));
+
+  skus.forEach(s => {
+    const x = xdOf.get(s.msku);
+    // XDQP link in UC: linked / unlinked / placeholder (Block-*, Unlinked-*) / none
+    s.xdqp = !x ? 'none' : (x.status_code !== 'LINKED' ? 'unlinked'
+      : /^(block|unlinked)/i.test(x.uniware_sku || '') ? 'placeholder' : 'linked');
+    s.uc_sku = ucOf.get(s.msku) || '';
+    s.listing = lsOf.get(s.msku) || '';
+    s.e3 = s.uc_sku && e3Of.has(s.uc_sku) ? e3Of.get(s.uc_sku) : null;
+    const iss = issueOf.get(s.msku);
+    s.reason = iss ? iss.reason || '' : '';
+    s.note = iss ? iss.note || '' : '';
+    s.fixed_at = iss ? iss.fixed_at || null : null;
+    s.updated_by = iss ? iss.updated_by || '' : '';
+    s.updated_at = iss ? iss.updated_at || '' : '';
+    // Fixed earlier, but VLDD stock went up again after that → treat as not fixed
+    if (s.fixed_at && s.last_receipt && s.last_receipt > s.fixed_at.replace(' ', 'T') + 'Z') s.fixed_at = null;
+  });
+
+  return {
+    today, skus,
+    orderLines: orderLines.filter(o => lcDays(o.date, today) <= 60),
+    bundles: bundleRows,
+    // For the gatepass builder: every UC SKU (enabled flag) + E3 free stock
+    ucItems: items.map(i => [i.sku, i.enabled === false || i.enabled === 'false' ? 0 : 1]),
+    e3: Object.fromEntries(e3Of),
+    gpDone: gpDone.results || [],
+    reasons: LC_VLDD_REASONS,
+    syncedAt: (lastSync && lastSync[0] && lastSync[0].finished_at) || null
+  };
+}
+
+async function handleListingControl(act, body, url, env, user) {
+  if (!act || act.indexOf('lc') !== 0 || !/^lc[A-Z]/.test(act)) return null;
+  await ensureLcTables(env.DB);
+  const who = (user && (user.display_name || user.username)) || 'unknown';
+
+  if (act === 'lcVlddLoad') {
+    try { return json(Object.assign({ ok: true }, await lcVlddLoad(env))); }
+    catch (e) { return json({ ok: false, error: e.message }, 502); }
+  }
+
+  // Save reason / note / fixed for one seller SKU. fixed: true | false
+  if (act === 'lcVlddTag') {
+    const msku = String((body && body.msku) || '').trim();
+    if (!msku) return json({ ok: false, error: 'msku required' }, 400);
+    const reason = String((body && body.reason) || '').trim();
+    if (reason && LC_VLDD_REASONS.indexOf(reason) === -1) return json({ ok: false, error: 'Unknown reason' }, 400);
+    const note = String((body && body.note) || '').slice(0, 500);
+    const fixed = !!(body && body.fixed);
+    await env.DB.prepare(`INSERT INTO lc_vldd_issue (msku, reason, note, fixed_at, updated_by, updated_at)
+      VALUES (?, ?, ?, CASE WHEN ? THEN datetime('now') ELSE NULL END, ?, datetime('now'))
+      ON CONFLICT(msku) DO UPDATE SET reason = excluded.reason, note = excluded.note,
+        fixed_at = CASE WHEN ? THEN COALESCE(lc_vldd_issue.fixed_at, datetime('now')) ELSE NULL END,
+        updated_by = excluded.updated_by, updated_at = datetime('now')`)
+      .bind(msku, reason, note, fixed ? 1 : 0, who, fixed ? 1 : 0).run();
+    return json({ ok: true });
+  }
+
+  // Mark order dates as deducted in UC (gatepass made). undo: true clears them.
+  if (act === 'lcVlddGpMark') {
+    const dates = ((body && body.dates) || []).map(d => String(d).slice(0, 10)).filter(d => /^\d{4}-\d{2}-\d{2}$/.test(d));
+    if (!dates.length) return json({ ok: false, error: 'dates required' }, 400);
+    if (body && body.undo) {
+      await env.DB.batch(dates.map(d => env.DB.prepare('DELETE FROM lc_vldd_gp WHERE event_date = ?').bind(d)));
+      return json({ ok: true, cleared: dates.length });
+    }
+    const code = String((body && body.gatepass_code) || '').trim();
+    if (!code) return json({ ok: false, error: 'gatepass_code required' }, 400);
+    const units = (body && body.units) || {};
+    await env.DB.batch(dates.map(d => env.DB.prepare(`INSERT INTO lc_vldd_gp (event_date, gatepass_code, units, done_by, done_at)
+      VALUES (?, ?, ?, ?, datetime('now')) ON CONFLICT(event_date) DO UPDATE SET gatepass_code = excluded.gatepass_code,
+      units = excluded.units, done_by = excluded.done_by, done_at = datetime('now')`).bind(d, code, Number(units[d]) || 0, who)));
+    return json({ ok: true, saved: dates.length });
+  }
+
+  return null;
 }

@@ -1,0 +1,1537 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<script>/* Control Room: light by default, dark only when chosen (shared tm_theme key) */
+try { if (localStorage.getItem('tm_theme') !== 'dark') document.documentElement.setAttribute('data-theme', 'light'); } catch (e) {}</script>
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='10' fill='%231a1a1a'/%3E%3Ctext x='32' y='48' font-family='Arial Black,sans-serif' font-weight='900' font-size='52' text-anchor='middle' fill='%23F5A800'%3ET%3C/text%3E%3C/svg%3E">
+<link rel="apple-touch-icon" href="https://tomahawk.tools/cdn/shop/files/Frame_271.png?v=1733307291&width=180">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Listing Control — Tomahawk Operations</title>
+
+<!-- ============================================================
+     BLOCK 1 — CSS VARIABLES & RESET  (identical to hub / other apps)
+============================================================ -->
+<style>
+:root {
+  --bg-base:           #0c0c14;
+  --bg-surface:        #13131e;
+  --bg-raised:         #1a1a28;
+  --bg-hover:          #1f1f30;
+  --border-subtle:     #1f1f2e;
+  --border-default:    #2a2a38;
+  --border-strong:     #55556a;
+
+  --text-primary:      #e8e8f0;
+  --text-secondary:    #888899;
+  --text-muted:        #44445a;
+  --text-faint:        #2a2a40;
+
+  --accent:            #F5A800;
+  --accent-dim:        #F5A80018;
+  --accent-border:     #F5A80044;
+
+  --c-blue:            #60a5fa;
+  --c-blue-dim:        #60a5fa15;
+  --c-blue-border:     #60a5fa40;
+
+  --c-green:           #4ade80;
+  --c-green-dim:       #4ade8015;
+  --c-green-border:    #4ade8040;
+
+  --c-purple:          #a78bfa;
+  --c-purple-dim:      #a78bfa15;
+  --c-purple-border:   #a78bfa40;
+
+  --c-orange:          #fb923c;
+  --c-orange-dim:      #fb923c15;
+  --c-orange-border:   #fb923c40;
+
+  --c-red:             #f87171;
+  --c-red-dim:         #f8717115;
+  --c-red-border:      #f8717140;
+
+  --radius-sm:  6px;
+  --radius-md:  10px;
+  --radius-lg:  14px;
+  --radius-xl:  20px;
+
+  --font-display: 'Syne', sans-serif;
+  --font-body:    'DM Sans', sans-serif;
+  --font-slab:    'Roboto Slab', serif;
+}
+
+html[data-theme="light"] {
+  --bg-base:           #f4f4f7;
+  --bg-surface:        #ffffff;
+  --bg-raised:         #ededf3;
+  --bg-hover:          #e4e4ee;
+  --border-subtle:     #e0e0ea;
+  --border-default:    #d0d0dd;
+  --border-strong:     #9999b0;
+
+  --text-primary:      #111118;
+  --text-secondary:    #555566;
+  --text-muted:        #888899;
+  --text-faint:        #bbbbcc;
+
+  --accent:            #c98a00;
+  --accent-dim:        #F5A80014;
+  --accent-border:     #F5A80055;
+
+  --c-blue:            #2563eb;
+  --c-blue-dim:        #2563eb12;
+  --c-blue-border:     #2563eb40;
+
+  --c-green:           #16a34a;
+  --c-green-dim:       #16a34a12;
+  --c-green-border:    #16a34a40;
+
+  --c-purple:          #7c3aed;
+  --c-purple-dim:      #7c3aed12;
+  --c-purple-border:   #7c3aed40;
+
+  --c-orange:          #ea580c;
+  --c-orange-dim:      #ea580c12;
+  --c-orange-border:   #ea580c40;
+
+  --c-red:             #dc2626;
+  --c-red-dim:         #dc262612;
+  --c-red-border:      #dc262640;
+}
+
+*, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+html, body {
+  background: var(--bg-base);
+  color: var(--text-primary);
+  font-family: var(--font-body);
+  font-size: 14px;
+  line-height: 1.6;
+  min-height: 100vh;
+  -webkit-font-smoothing: antialiased;
+  transition: background .2s ease, color .2s ease;
+}
+</style>
+
+<!-- ============================================================
+     BLOCK 2 — HEADER STYLES  (identical to hub / other apps)
+============================================================ -->
+<style>
+.site-header {
+  position: sticky;
+  top: 0;
+  z-index: 100;
+  height: 62px;
+  background: var(--bg-surface);
+  border-bottom: 1px solid var(--border-subtle);
+  display: flex;
+  align-items: center;
+  padding: 0 36px;
+  justify-content: space-between;
+  gap: 20px;
+  transition: background .2s ease, border-color .2s ease;
+}
+
+.header-logo { display: flex; align-items: center; gap: 14px; text-decoration: none; flex-shrink: 0; }
+.logo-svg-wrap { display: flex; align-items: center; color: var(--accent); }
+.logo-divider { width: 2px; height: 36px; background: rgba(255,255,255,0.5); border-radius: 2px; }
+html[data-theme="light"] .logo-divider { background: rgba(0,0,0,0.25); }
+.logo-tagline { font-size: 16px; font-weight: 600; color: var(--text-secondary); letter-spacing: .04em; }
+
+.header-right { display: flex; align-items: center; gap: 14px; flex-shrink: 0; }
+
+.sys-status { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text-muted); }
+.status-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--c-green); flex-shrink: 0; animation: pulse 2.5s ease-in-out infinite; }
+.status-dot.is-error { background: #f87171; animation: none; }
+@keyframes pulse { 0%,100%{opacity:1} 50%{opacity:.45} }
+
+.theme-toggle {
+  width: 36px; height: 36px; border-radius: 50%;
+  background: var(--bg-raised); border: 1px solid var(--border-default);
+  cursor: pointer; display: flex; align-items: center; justify-content: center;
+  color: var(--text-muted); transition: background .15s, border-color .15s, color .15s;
+  flex-shrink: 0;
+}
+.theme-toggle:hover { border-color: var(--accent); color: var(--accent); }
+.theme-toggle svg { display: block; }
+html:not([data-theme="light"]) .icon-sun  { display: none; }
+html[data-theme="light"]       .icon-moon { display: none; }
+
+.header-user {
+  display: flex; align-items: center; gap: 9px;
+  background: var(--bg-raised); border: 1px solid var(--border-default);
+  border-radius: var(--radius-xl); padding: 6px 14px 6px 6px;
+  cursor: pointer; transition: background .15s, border-color .15s;
+}
+.header-user:hover { border-color: var(--border-default); background: var(--bg-hover); }
+.user-avatar { width: 30px; height: 30px; border-radius: 50%; background: var(--accent); display: flex; align-items: center; justify-content: center; font-size: 10px; font-weight: 800; color: #111; }
+.user-name { font-size: 13px; color: var(--text-secondary); }
+
+@media (max-width: 640px) {
+  .site-header { height: auto; padding: 14px 16px; flex-wrap: wrap; gap: 12px; }
+  .header-logo { gap: 10px; }
+  .logo-svg-wrap svg { height: 32px !important; }
+  .logo-divider { height: 16px; }
+  .logo-tagline { font-size: 11px; }
+  .header-right { gap: 10px; }
+  .sys-status span { display: none; }
+  .status-dot { width: 9px; height: 9px; }
+  .user-name { display: none; }
+  .header-user { padding: 5px; }
+  .theme-toggle { width: 32px; height: 32px; }
+}
+@media (min-width: 641px) and (max-width: 900px) {
+  .site-header { padding: 0 20px; height: 54px; }
+  .logo-svg-wrap svg { height: 40px !important; }
+  .sys-status { font-size: 11px; }
+}
+</style>
+
+<!-- ============================================================
+     BLOCK 3 — BODY LAYOUT + HERO
+============================================================ -->
+<style>
+.site-body { max-width: 1240px; margin: 0 auto; padding: 0 28px 48px; }
+
+.hero-section {
+  padding: 24px 0; border-bottom: 1px solid var(--border-subtle); margin-bottom: 28px;
+  display: flex; align-items: center; justify-content: space-between; gap: 24px; flex-wrap: wrap;
+}
+.hero-headline {
+  font-family: var(--font-slab); font-weight: 700; font-size: 27px;
+  color: var(--text-primary); letter-spacing: -.01em; line-height: 1.15;
+  display: flex; align-items: center; gap: 14px; flex-wrap: wrap;
+}
+.hero-headline em { font-style: normal; color: var(--accent); }
+
+/* — Flow signature: G4 -> E3 warehouse diagram, the page's one visual signature —
+   Compact inline treatment sitting beside the title, not stacked below it. */
+.flow-signature {
+  display: flex; align-items: center; gap: 8px;
+  flex-shrink: 0;
+}
+.flow-node {
+  display: flex; align-items: center; gap: 7px;
+  padding: 6px 12px; border-radius: var(--radius-xl);
+  border: 1px solid var(--border-default); background: var(--bg-surface);
+}
+.flow-node.g4 { color: var(--accent); }
+.flow-node.e3 { color: var(--c-green); }
+.warehouse-icon {
+  width: 26px; height: 15px;
+  animation: icon-float 2.8s ease-in-out infinite;
+}
+.flow-node.e3 .warehouse-icon { animation-delay: 1.4s; }
+@keyframes icon-float {
+  0%, 100% { transform: translateY(0); }
+  50%      { transform: translateY(-4px); }
+}
+.flow-label {
+  font-size: 11px; font-weight: 700; color: var(--text-secondary);
+  white-space: nowrap;
+}
+.flow-track {
+  position: relative; width: 40px; height: 2px;
+  background: repeating-linear-gradient(90deg, var(--border-strong) 0 5px, transparent 5px 10px);
+  flex-shrink: 0;
+}
+.flow-track::after {
+  content: ''; position: absolute; top: -3px; right: -2px;
+  width: 0; height: 0;
+  border-top: 4px solid transparent; border-bottom: 4px solid transparent;
+  border-left: 6px solid var(--border-strong);
+}
+.flow-track .flow-dot {
+  position: absolute; top: -2px; width: 6px; height: 6px; border-radius: 50%;
+  background: var(--accent);
+  animation: flow-move 2.4s linear infinite;
+}
+@keyframes flow-move {
+  0%   { left: 0;   opacity: 0; }
+  10%  { opacity: 1; }
+  90%  { opacity: 1; }
+  100% { left: 40px; opacity: 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .flow-track .flow-dot { animation: none; opacity: .6; left: 18px; }
+  .warehouse-icon { animation: none; }
+}
+
+@media (max-width: 640px) {
+  .site-body { padding: 0 16px 32px; }
+  .hero-section { padding: 22px 0 20px; margin-bottom: 22px; }
+  .hero-headline { font-size: 21px; }
+}
+</style>
+
+<!-- ============================================================
+     BLOCK 4 — STAT CARDS
+============================================================ -->
+<style>
+.stats-row { display: grid; grid-template-columns: repeat(5, 1fr); gap: 12px; margin-bottom: 24px; }
+.stat-card {
+  background: var(--bg-surface); border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg); padding: 16px 18px;
+  display: flex; flex-direction: column; gap: 6px;
+  cursor: pointer; transition: border-color .15s ease, background .15s ease, transform .1s ease;
+}
+.stat-card:hover { border-color: var(--accent-border); background: var(--bg-raised); }
+.stat-card:active { transform: scale(0.99); }
+.stat-card.no-click { cursor: default; }
+.stat-card.no-click:hover { border-color: var(--border-subtle); background: var(--bg-surface); }
+.stat-card.no-click:active { transform: none; }
+.stat-card.is-accent { border-color: var(--accent-border); }
+.stat-label { font-size: 10px; letter-spacing: .12em; text-transform: uppercase; color: var(--text-secondary); font-weight: 600; }
+.stat-value { font-family: var(--font-display); font-weight: 800; font-size: 26px; color: var(--text-primary); }
+.stat-value.accent { color: var(--accent); }
+.stat-sub { font-size: 11px; color: var(--text-secondary); }
+
+@media (max-width: 1000px) { .stats-row { grid-template-columns: repeat(3, 1fr); } }
+@media (max-width: 900px) { .stats-row { grid-template-columns: repeat(2, 1fr); } }
+@media (max-width: 480px) { .stats-row { grid-template-columns: 1fr 1fr; gap: 8px; } .stat-value { font-size: 21px; } }
+
+/* ---- Skeleton loader: grey shimmer blocks shown until live data arrives.
+   body.sa-loading is set on first load and removed when loadData() settles. */
+@keyframes sk-shimmer { 0% { background-position: -400px 0; } 100% { background-position: 400px 0; } }
+.sk-block {
+  display: inline-block; height: 12px; border-radius: 4px; vertical-align: middle;
+  background: linear-gradient(90deg, var(--bg-raised) 0%, var(--bg-hover) 50%, var(--bg-raised) 100%);
+  background-size: 800px 100%; animation: sk-shimmer 1.2s linear infinite;
+}
+body.sa-loading .stat-value { color: transparent !important; position: relative; }
+body.sa-loading .stat-value::after {
+  content: ''; position: absolute; left: 0; top: 50%; transform: translateY(-50%);
+  width: 56px; height: 24px; border-radius: 6px;
+  background: linear-gradient(90deg, var(--bg-raised) 0%, var(--bg-hover) 50%, var(--bg-raised) 100%);
+  background-size: 800px 100%; animation: sk-shimmer 1.2s linear infinite;
+}
+.sk-row td { padding: 16px 14px !important; }
+.sk-row:hover { background: transparent !important; }
+@media (prefers-reduced-motion: reduce) { .sk-block, body.sa-loading .stat-value::after { animation: none; } }
+</style>
+<!-- ============================================================
+     BLOCK 6 — ACTION BAR + MODAL
+============================================================ -->
+<style>
+.btn-primary {
+  background: var(--accent); color: #171200; border: none;
+  border-radius: var(--radius-md); padding: 10px 20px; font-size: 13px; font-weight: 700;
+  cursor: pointer; font-family: var(--font-body); transition: filter .15s;
+}
+.btn-primary:hover { filter: brightness(1.08); }
+.btn-primary:disabled { opacity: .5; cursor: not-allowed; }
+.btn-ghost {
+  background: transparent; color: var(--text-secondary); border: 1px solid var(--border-default);
+  border-radius: var(--radius-md); padding: 10px 16px; font-size: 12px; font-weight: 600;
+  cursor: pointer; font-family: var(--font-body); transition: border-color .15s, color .15s;
+}
+.btn-ghost:hover { border-color: var(--accent); color: var(--accent); }
+
+.modal-overlay {
+  position: fixed; inset: 0; background: rgba(0,0,0,.55);
+  display: flex; align-items: center; justify-content: center; z-index: 200;
+  padding: 20px;
+}
+.modal-box {
+  background: var(--bg-surface); border: 1px solid var(--border-default);
+  border-radius: var(--radius-lg); padding: 26px; width: 100%; max-width: 420px;
+}
+.modal-title { font-family: var(--font-display); font-weight: 800; font-size: 18px; margin-bottom: 6px; }
+.modal-sub { font-size: 12px; color: var(--text-secondary); margin-bottom: 18px; }
+.modal-label { font-size: 11px; color: var(--text-muted); font-weight: 600; margin-bottom: 6px; display: block; }
+.modal-input {
+  width: 100%; background: var(--bg-raised); border: 1px solid var(--border-default);
+  border-radius: var(--radius-md); padding: 10px 12px; color: var(--text-primary);
+  font-family: var(--font-body); font-size: 14px; margin-bottom: 6px;
+}
+.modal-input:focus { outline: none; border-color: var(--accent); }
+.modal-hint { font-size: 11px; color: var(--text-secondary); margin-bottom: 18px; }
+.modal-actions { display: flex; justify-content: flex-end; gap: 10px; }
+</style>
+
+<style>
+/* — Auth gate + header auth controls — shared pattern across all Tomahawk apps — */
+.auth-gate{position:fixed;inset:0;z-index:500;background:var(--bg-base);display:flex;align-items:center;justify-content:center;padding:20px}
+.auth-gate[hidden]{display:none}
+.auth-card{width:100%;max-width:340px;background:var(--bg-surface);border:1px solid var(--border-subtle);border-radius:14px;padding:32px 28px 28px}
+.auth-logo-row{display:flex;align-items:center;gap:10px;margin-bottom:22px}
+.auth-logo-mark{width:34px;height:34px;border-radius:8px;background:var(--accent);color:#111;display:flex;align-items:center;justify-content:center;font-family:'Syne',sans-serif;font-weight:800;font-size:16px;flex-shrink:0}
+.auth-title{font-weight:700;font-size:16px;color:var(--text-primary)}
+.auth-sub{font-size:11px;color:var(--text-muted);margin-top:1px}
+.header-logout-btn{width:34px;height:34px;border-radius:50%;background:var(--bg-raised);border:1px solid var(--border-default);color:var(--text-muted);cursor:pointer;display:flex;align-items:center;justify-content:center;transition:border-color .15s,color .15s;flex-shrink:0}
+.header-logout-btn:hover{border-color:#f87171;color:#f87171}
+.header-logout-btn[hidden]{display:none}
+.header-user[hidden]{display:none}
+.role-badge{font-size:9px;font-weight:700;text-transform:uppercase;letter-spacing:.05em;padding:2px 7px;border-radius:20px;background:var(--accent-dim);color:var(--accent);border:1px solid var(--accent-border);margin-left:2px}
+.access-denied-screen{min-height:100vh;display:flex;align-items:center;justify-content:center;flex-direction:column;gap:14px;font-family:'DM Sans',sans-serif;color:var(--text-primary);background:var(--bg-base);text-align:center;padding:20px}
+</style>
+<style id="tm-std-header">
+/* ═══════════════════════════════════════════════════════════════════
+   TOMAHAWK STANDARD HEADER — v1
+   Identical copy in every team app so they all look like one product.
+   If you change anything here, change it in EVERY app (search the repo
+   for "TOMAHAWK STANDARD HEADER"). Colours are private --tmh-* tokens so
+   the header looks the same whatever variable names the page uses.
+   ═══════════════════════════════════════════════════════════════════ */
+:root {
+  --tmh-bg: #13131e; --tmh-raised: #1a1a28; --tmh-hover: #1f1f30;
+  --tmh-border: #1f1f2e; --tmh-border2: #2a2a38;
+  --tmh-text2: #888899; --tmh-muted: #6b6b82;
+  --tmh-logo: #F5A800; --tmh-accent: #F5A800; --tmh-accent-dim: #F5A80018; --tmh-accent-border: #F5A80044;
+  --tmh-green: #4ade80; --tmh-red: #f87171; --tmh-divider: rgba(255,255,255,.5);
+}
+html[data-theme="light"] {
+  --tmh-bg: #ffffff; --tmh-raised: #ededf3; --tmh-hover: #e4e4ee;
+  --tmh-border: #e0e0ea; --tmh-border2: #d0d0dd;
+  --tmh-text2: #555566; --tmh-muted: #888899;
+  --tmh-logo: #c98a00; --tmh-accent: #c98a00; --tmh-accent-dim: #F5A80014; --tmh-accent-border: #F5A80055;
+  --tmh-green: #16a34a; --tmh-red: #dc2626; --tmh-divider: rgba(0,0,0,.25);
+}
+html .site-header {
+  position: sticky !important; top: 0 !important; z-index: 100 !important;
+  box-sizing: border-box !important; width: 100% !important; max-width: none !important;
+  height: 62px !important; min-height: 62px !important; margin: 0 !important;
+  padding: 0 36px !important; display: flex !important; flex-wrap: nowrap !important;
+  align-items: center !important; justify-content: space-between !important; gap: 20px !important;
+  background: var(--tmh-bg) !important; border: 0 !important; border-bottom: 1px solid var(--tmh-border) !important;
+  border-radius: 0 !important; box-shadow: none !important;
+  font-family: 'DM Sans', system-ui, sans-serif !important; line-height: 1.4 !important;
+  transition: background .2s ease, border-color .2s ease;
+}
+html .site-header * { box-sizing: border-box; }
+html .site-header .header-logo {
+  display: flex !important; align-items: center !important; gap: 14px !important;
+  min-width: 0; flex-shrink: 0; text-decoration: none !important; margin: 0 !important; padding: 0 !important;
+}
+html .site-header .logo-svg-wrap {
+  display: flex !important; align-items: center !important; color: var(--tmh-logo) !important;
+  text-decoration: none !important; margin: 0 !important; padding: 0 !important; flex-shrink: 0;
+}
+html .site-header .logo-svg-wrap svg {
+  height: 54px !important; width: auto !important; display: block !important; fill: currentColor !important;
+}
+html .site-header .logo-divider {
+  display: block !important; width: 2px !important; height: 36px !important; flex-shrink: 0; margin: 0 !important;
+  background: var(--tmh-divider) !important; border-radius: 2px !important;
+}
+html .site-header .logo-tagline {
+  font-family: 'DM Sans', system-ui, sans-serif !important; font-size: 16px !important; font-weight: 600 !important;
+  letter-spacing: .04em !important; color: var(--tmh-text2) !important; white-space: nowrap;
+  display: block !important; min-width: 0; overflow: hidden; text-overflow: ellipsis; margin: 0 !important; text-transform: none !important;
+}
+html .site-header .tmh-crumb { color: inherit !important; text-decoration: none !important; }
+html .site-header .tmh-crumb:hover { color: var(--tmh-accent) !important; }
+html .site-header .tmh-sep { margin: 0 8px; opacity: .6; }
+
+html .site-header .header-right {
+  display: flex !important; align-items: center !important; gap: 14px !important;
+  flex-shrink: 0; margin: 0 0 0 auto !important; padding: 0 !important;
+}
+html .site-header .sys-status {
+  display: flex !important; align-items: center !important; gap: 6px !important;
+  font-size: 12px !important; color: var(--tmh-muted) !important; white-space: nowrap;
+}
+html .site-header .status-dot {
+  width: 8px !important; height: 8px !important; border-radius: 50% !important; flex-shrink: 0;
+  background: var(--tmh-green); animation: tmh-pulse 2.5s ease-in-out infinite;
+}
+html .site-header .status-dot.is-error { background: var(--tmh-red); animation: none; }
+@keyframes tmh-pulse { 0%,100% { opacity: 1 } 50% { opacity: .45 } }
+
+/* Theme toggle — pages use one of three class names for the same button */
+html .site-header .theme-toggle,
+html .site-header .header-theme-toggle,
+html .site-header .hdr-theme-toggle {
+  width: 36px !important; height: 36px !important; padding: 0 !important; margin: 0 !important;
+  border-radius: 50% !important; background: var(--tmh-raised) !important; border: 1px solid var(--tmh-border2) !important;
+  color: var(--tmh-muted) !important; cursor: pointer; flex-shrink: 0;
+  display: flex !important; align-items: center !important; justify-content: center !important;
+  transition: border-color .15s, color .15s;
+}
+html .site-header .theme-toggle:hover,
+html .site-header .header-theme-toggle:hover,
+html .site-header .hdr-theme-toggle:hover { border-color: var(--tmh-accent) !important; color: var(--tmh-accent) !important; }
+html .site-header .icon-moon, html .site-header .icon-sun { width: 18px; height: 18px; }
+html:not([data-theme="light"]) .site-header .icon-sun  { display: none !important; }
+html:not([data-theme="light"]) .site-header .icon-moon { display: block !important; }
+html[data-theme="light"]       .site-header .icon-moon { display: none !important; }
+html[data-theme="light"]       .site-header .icon-sun  { display: block !important; }
+
+/* User pill — avatar, name, role badge */
+html .site-header .header-user, html .site-header .hdr-user {
+  display: flex !important; align-items: center !important; gap: 9px !important;
+  background: var(--tmh-raised) !important; border: 1px solid var(--tmh-border2) !important;
+  border-radius: 20px !important; padding: 6px 14px 6px 6px !important; margin: 0 !important; flex-shrink: 0;
+}
+html .site-header .user-avatar, html .site-header .hdr-user-avatar {
+  width: 30px !important; height: 30px !important; border-radius: 50% !important; flex-shrink: 0;
+  background: #F5A800 !important; color: #111 !important; font-size: 10px !important; font-weight: 800 !important;
+  display: flex !important; align-items: center !important; justify-content: center !important;
+}
+html .site-header .user-name, html .site-header .hdr-user-name {
+  font-size: 13px !important; color: var(--tmh-text2) !important; white-space: nowrap;
+}
+html .site-header .role-badge, html .site-header .hdr-role-badge {
+  font-size: 9px !important; font-weight: 700 !important; text-transform: uppercase !important; letter-spacing: .05em !important;
+  padding: 2px 7px !important; border-radius: 20px !important; margin-left: 2px !important; white-space: nowrap;
+  background: var(--tmh-accent-dim) !important; color: var(--tmh-accent) !important; border: 1px solid var(--tmh-accent-border) !important;
+}
+/* Log out */
+html .site-header .header-logout-btn, html .site-header .hdr-logout-btn {
+  width: 34px !important; height: 34px !important; padding: 0 !important; margin: 0 !important;
+  border-radius: 50% !important; background: var(--tmh-raised) !important; border: 1px solid var(--tmh-border2) !important;
+  color: var(--tmh-muted) !important; cursor: pointer; flex-shrink: 0;
+  display: flex !important; align-items: center !important; justify-content: center !important;
+  transition: border-color .15s, color .15s;
+}
+html .site-header .header-logout-btn:hover, html .site-header .hdr-logout-btn:hover { border-color: var(--tmh-red) !important; color: var(--tmh-red) !important; }
+/* Small page-specific header actions (Sync, Export, Refresh…) */
+html .site-header .tmh-action {
+  display: flex !important; align-items: center !important; gap: 6px; height: 34px !important;
+  padding: 0 13px !important; margin: 0 !important; border-radius: 20px !important; white-space: nowrap;
+  background: var(--tmh-raised) !important; border: 1px solid var(--tmh-border2) !important; color: var(--tmh-text2) !important;
+  font: 600 12px 'DM Sans', system-ui, sans-serif !important; cursor: pointer; text-decoration: none !important;
+}
+html .site-header .tmh-action:hover { border-color: var(--tmh-accent) !important; color: var(--tmh-accent) !important; }
+
+/* JS shows/hides these with the hidden attribute — keep that working */
+html .site-header [hidden] { display: none !important; }
+
+/* Tablet */
+@media (min-width: 641px) and (max-width: 900px) {
+  html .site-header { padding: 0 20px !important; height: 54px !important; min-height: 54px !important; }
+  html .site-header .logo-svg-wrap svg { height: 40px !important; }
+  html .site-header .sys-status { font-size: 11px !important; }
+  html .site-header .user-name, html .site-header .hdr-user-name { display: none !important; }
+}
+/* Phone */
+@media (max-width: 640px) {
+  html .site-header { height: auto !important; min-height: 0 !important; padding: 12px 16px !important; flex-wrap: wrap !important; gap: 12px !important; }
+  html .site-header .header-logo { gap: 10px !important; flex-shrink: 1 !important; max-width: 100%; }
+  html .site-header .logo-svg-wrap svg { height: 32px !important; }
+  html .site-header .logo-divider { height: 16px !important; }
+  html .site-header .logo-tagline { font-size: 11px !important; }
+  html .site-header .header-right { gap: 10px !important; }
+  html .site-header .sys-status span { display: none !important; }
+  html .site-header .user-name, html .site-header .hdr-user-name { display: none !important; }
+  html .site-header .header-user, html .site-header .hdr-user { padding: 5px !important; }
+  html .site-header .theme-toggle, html .site-header .header-theme-toggle, html .site-header .hdr-theme-toggle { width: 32px !important; height: 32px !important; }
+  html .site-header .tmh-action .tmh-action-label { display: none; }
+}
+@media print { html .site-header { display: none !important; } }
+</style>
+<!-- ============================================================
+     BLOCK 7 — SHARED: TABS, PANELS, FIELDS, TABLES, TOAST (same as G4 Stock)
+============================================================ -->
+<style>
+.stats-row.g4-stats { grid-template-columns: repeat(3, 1fr); }
+@media (max-width: 800px) { .stats-row.g4-stats { grid-template-columns: 1fr; } }
+
+.tabs { display: flex; gap: 6px; border-bottom: 1px solid var(--border-subtle); margin-bottom: 20px; }
+.tab-btn {
+  background: none; border: none; border-bottom: 2px solid transparent; margin-bottom: -1px;
+  padding: 10px 16px; font: 600 13px var(--font-body); color: var(--text-secondary); cursor: pointer;
+  display: flex; align-items: center; gap: 8px;
+}
+.tab-btn:hover { color: var(--text-primary); }
+.tab-btn.active { color: var(--accent); border-bottom-color: var(--accent); }
+.tab-count { font-size: 10.5px; font-weight: 700; padding: 1px 7px; border-radius: 20px; background: var(--bg-raised); color: var(--text-secondary); }
+.tab-panel[hidden] { display: none; }
+
+.panel {
+  background: var(--bg-surface); border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg); padding: 18px 20px; margin-bottom: 16px;
+}
+.panel-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 14px; flex-wrap: wrap; }
+.panel-title { font-family: var(--font-display); font-weight: 800; font-size: 15px; display: flex; align-items: center; gap: 10px; }
+.gp-code-pill { font: 700 11px var(--font-body); padding: 3px 10px; border-radius: 20px; background: var(--accent-dim); color: var(--accent); border: 1px solid var(--accent-border); }
+
+.form-grid { display: grid; grid-template-columns: 1.3fr 1fr 1fr 1.4fr; gap: 12px; }
+.form-grid .span-2 { grid-column: span 2; }
+@media (max-width: 900px) { .form-grid { grid-template-columns: 1fr 1fr; } }
+@media (max-width: 520px) { .form-grid { grid-template-columns: 1fr; } .form-grid .span-2 { grid-column: auto; } }
+.field-label { display: block; font-size: 10.5px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--text-secondary); margin-bottom: 6px; }
+.field, .field-select {
+  width: 100%; background: var(--bg-raised); border: 1px solid var(--border-default);
+  border-radius: var(--radius-md); padding: 9px 12px; color: var(--text-primary);
+  font: 500 13.5px var(--font-body); height: 40px;
+}
+.field:focus, .field-select:focus { outline: none; border-color: var(--accent); }
+.field:disabled, .field-select:disabled { opacity: .6; cursor: not-allowed; }
+
+/* Add-line bar: SKU · unit · qty · Add */
+.add-bar { display: grid; grid-template-columns: 1fr 150px 120px auto; gap: 10px; align-items: end; }
+@media (max-width: 720px) { .add-bar { grid-template-columns: 1fr 1fr; } }
+.unit-toggle { display: flex; height: 40px; border: 1px solid var(--border-default); border-radius: var(--radius-md); overflow: hidden; background: var(--bg-raised); }
+.unit-toggle button { flex: 1; border: none; background: transparent; color: var(--text-secondary); font: 600 12.5px var(--font-body); cursor: pointer; }
+.unit-toggle button.active { background: var(--accent); color: #171200; }
+.add-hint { font-size: 11.5px; color: var(--text-secondary); margin-top: 8px; min-height: 18px; }
+.add-hint b { color: var(--text-primary); }
+
+/* Items table */
+.tbl-wrap { overflow-x: auto; border: 1px solid var(--border-subtle); border-radius: var(--radius-md); }
+table.gp-tbl { width: 100%; border-collapse: collapse; font-size: 13px; }
+.gp-tbl th {
+  text-align: left; font-size: 10.5px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase;
+  color: var(--text-secondary); background: var(--bg-raised); padding: 9px 12px; white-space: nowrap;
+}
+.gp-tbl td { padding: 9px 12px; border-top: 1px solid var(--border-subtle); vertical-align: middle; }
+.gp-tbl tr:hover td { background: var(--bg-hover); }
+.gp-tbl .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.sku-code { font-weight: 600; color: var(--text-primary); word-break: break-all; }
+.sku-name { display: block; font-size: 11.5px; color: var(--text-secondary); max-width: 360px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.from-bundle { display: inline-block; font-size: 10.5px; color: var(--c-purple); margin-top: 2px; }
+.qty-input {
+  width: 78px; height: 32px; text-align: right; background: var(--bg-raised); border: 1px solid var(--border-default);
+  border-radius: var(--radius-sm); color: var(--text-primary); font: 600 13px var(--font-body); padding: 0 8px;
+}
+.qty-input:focus { outline: none; border-color: var(--accent); }
+.row-del { background: none; border: none; color: var(--text-muted); cursor: pointer; font-size: 16px; padding: 2px 6px; border-radius: 4px; }
+.row-del:hover { color: var(--c-red); background: var(--c-red-dim); }
+.flag { display: inline-flex; align-items: center; gap: 4px; font-size: 11.5px; font-weight: 600; padding: 2px 8px; border-radius: 20px; border: 1px solid; white-space: nowrap; }
+.flag.ok   { color: var(--c-green);  background: var(--c-green-dim);  border-color: var(--c-green-border); }
+.flag.warn { color: var(--c-orange); background: var(--c-orange-dim); border-color: var(--c-orange-border); }
+.flag.bad  { color: var(--c-red);    background: var(--c-red-dim);    border-color: var(--c-red-border); }
+.flag + .flag { margin-left: 4px; }
+.after-neg { color: var(--c-red); font-weight: 700; }
+.muted { color: var(--text-muted); }
+.empty-row td { text-align: center; color: var(--text-muted); padding: 34px 12px; font-style: italic; }
+
+/* Summary + actions */
+.summary-bar { display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap; margin-top: 14px; }
+.summary-stats { display: flex; gap: 18px; flex-wrap: wrap; font-size: 12.5px; color: var(--text-secondary); }
+.summary-stats b { color: var(--text-primary); font-size: 14px; }
+.summary-stats .bad b { color: var(--c-red); }
+.summary-stats .warn b { color: var(--c-orange); }
+.actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.btn-push { background: var(--c-green); color: #06200f; }
+.btn-push:disabled { background: var(--bg-raised); color: var(--text-muted); border: 1px solid var(--border-default); opacity: 1; }
+.btn-danger:hover { border-color: var(--c-red) !important; color: var(--c-red) !important; }
+.push-note { font-size: 11.5px; color: var(--text-secondary); margin-top: 10px; text-align: right; }
+.err-box { margin-top: 12px; font-size: 12px; color: var(--c-red); background: var(--c-red-dim); border: 1px solid var(--c-red-border); border-radius: var(--radius-sm); padding: 8px 12px; }
+.err-box[hidden] { display: none; }
+/* Create stock transfer (30-Nov-2026) */
+#ct-panel { position: relative; }
+/* SKU search dropdown (30-Nov-2026) — replaces the browser's datalist */
+.ct-combo { position: relative; }
+.ct-pop { position: absolute; left: 0; right: 0; top: calc(100% + 6px); z-index: 20; max-height: 360px; overflow-y: auto;
+  background: var(--bg-raised); border: 1px solid var(--border-default); border-radius: var(--radius-md); box-shadow: 0 12px 32px rgba(0,0,0,.35); padding: 4px; }
+.ct-pop[hidden] { display: none; }
+.ct-opt { display: grid; grid-template-columns: 1fr auto; gap: 2px 14px; align-items: center; padding: 8px 10px; border-radius: var(--radius-sm); cursor: pointer; }
+.ct-opt.on, .ct-opt:hover { background: var(--bg-hover); }
+.ct-opt.on { box-shadow: inset 3px 0 0 var(--accent); }
+.ct-opt .o-sku { font-weight: 700; color: var(--text-primary); font-size: 13.5px; }
+.ct-opt .o-name { grid-column: 1; font-size: 12px; color: var(--text-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ct-opt .o-free { grid-row: 1 / span 2; grid-column: 2; text-align: right; font-size: 13px; font-weight: 700; color: var(--text-primary); white-space: nowrap; }
+.ct-opt .o-free small { display: block; font-size: 11px; font-weight: 500; color: var(--text-muted); }
+.ct-opt mark { background: var(--accent-dim); color: inherit; border-radius: 3px; padding: 0 1px; }
+.ct-pop .o-empty, .ct-pop .o-more { padding: 10px; font-size: 12px; color: var(--text-muted); text-align: center; }
+.ct-busy { position: absolute; inset: 0; z-index: 5; border-radius: inherit; display: flex; flex-direction: column; gap: 10px; align-items: center; justify-content: center;
+  background: rgba(24,24,24,.2); -webkit-backdrop-filter: blur(2px); backdrop-filter: blur(2px); opacity: 0; pointer-events: none; transition: opacity .15s; }
+.ct-busy.on { opacity: 1; pointer-events: all; cursor: progress; }
+.ct-busy .ring { width: 40px; height: 40px; border-radius: 50%; border: 4px solid rgba(247,166,0,.25); border-top-color: #F7A600;
+  animation: ct-spin .8s linear infinite; background: var(--surface, #fff); box-shadow: 0 2px 12px rgba(0,0,0,.15); }
+@keyframes ct-spin { to { transform: rotate(360deg); } }
+/* No up/down arrows on number boxes, anywhere on the page (30-Nov-2026) */
+input[type="number"]::-webkit-inner-spin-button, input[type="number"]::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
+input[type="number"] { -moz-appearance: textfield; appearance: textfield; }
+.ct-total td { border-top: 2px solid var(--border-strong); padding-top: 12px; font-size: 13.5px; color: var(--text-primary); }
+.ct-stock { font-weight: 700; cursor: default; background: var(--bg-surface); }
+.ct-bx { display: inline-flex; gap: 6px; align-items: center; justify-content: flex-end; }
+.ct-busy .msg { padding: 6px 14px; border-radius: 999px; font-size: 13px; font-weight: 600; color: var(--text, #1a1a1a);
+  background: var(--surface, #fff); box-shadow: 0 2px 12px rgba(0,0,0,.15); }
+.ct-hint { font-size: 12px; margin-top: 8px; min-height: 16px; }
+.ct-num { width: 80px; height: 34px; text-align: right; }
+.ct-over td { background: var(--c-red-dim); }
+.ct-loose-link { background: none; border: 0; padding: 0; color: var(--text-muted, inherit); font-size: 12px; text-decoration: underline; cursor: pointer; }
+.ct-x { background: none; border: 0; color: var(--c-red); font-size: 18px; cursor: pointer; line-height: 1; }
+
+/* Register */
+.reg-toolbar { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-bottom: 12px; }
+.chip-filter { border: 1px solid var(--border-default); background: var(--bg-surface); color: var(--text-secondary); font: 600 12px var(--font-body); padding: 6px 12px; border-radius: 20px; cursor: pointer; }
+.chip-filter.active { border-color: var(--accent); color: var(--accent); background: var(--accent-dim); }
+.reg-search { max-width: 260px; height: 34px; margin-left: auto; }
+.st { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; padding: 2px 9px; border-radius: 20px; border: 1px solid; white-space: nowrap; }
+.st-draft     { color: var(--accent);    background: var(--accent-dim);   border-color: var(--accent-border); }
+.st-pushing   { color: var(--c-blue);    background: var(--c-blue-dim);   border-color: var(--c-blue-border); }
+.st-pushed    { color: var(--c-green);   background: var(--c-green-dim);  border-color: var(--c-green-border); }
+.st-discarded { color: var(--text-muted); background: var(--bg-raised);   border-color: var(--border-default); }
+.uc-st { font-size: 11.5px; font-weight: 600; color: var(--text-secondary); }
+.uc-st.CLOSED { color: var(--c-green); }
+.uc-st.CREATED { color: var(--c-blue); }
+.link-btn { background: none; border: none; color: var(--accent); font: 600 12px var(--font-body); cursor: pointer; padding: 2px 6px; }
+.link-btn:hover { text-decoration: underline; }
+.link-btn.danger { color: var(--c-red); }
+
+/* Toast */
+.toast { position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%) translateY(20px); opacity: 0;
+  background: var(--bg-surface); border: 1px solid var(--border-default); color: var(--text-primary);
+  padding: 10px 18px; border-radius: var(--radius-md); font-size: 13px; font-weight: 600; z-index: 400;
+  transition: opacity .2s, transform .2s; pointer-events: none; box-shadow: 0 8px 30px rgba(0,0,0,.35); }
+.toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+.toast.ok { border-color: var(--c-green-border); color: var(--c-green); }
+.toast.err { border-color: var(--c-red-border); color: var(--c-red); }
+
+.modal-overlay[hidden] { display: none; }
+body.g4-loading .needs-data { pointer-events: none; opacity: .55; }
+.sk-row td { padding: 12px; }
+</style>
+<style id="control-room">
+/* ═══ CONTROL ROOM theme — same as Customer Care / website (Manrope, #F7A600, light default) ═══ */
+@font-face { font-family: 'Manrope'; src: url('/Tomahawk/assets/fonts/Manrope-var.woff2') format('woff2'); font-weight: 200 800; font-display: swap; }
+
+/* ── Tokens: dark (toggle) ── */
+:root {
+  --bg-base: #141412; --bg-surface: #1C1C1A; --bg-raised: #232320; --bg-hover: #2A2A27;
+  --border-subtle: #2C2C28; --border-default: #36362F; --border-strong: #55554C;
+  --text-primary: #F0EFEA; --text-secondary: #9A9A90; --text-muted: #7A7A72; --text-faint: #3A3A35;
+  --accent: #F7A600; --accent-dim: rgba(247,166,0,.14); --accent-border: rgba(247,166,0,.4);
+  --hero: #F7A600; --hero-hover: #E89C00; --hero-deep: #F7A600; --hero-soft: rgba(247,166,0,.14);
+  --coal: #F0EFEA; --on-coal: #141412;
+  --c-green: #57C58C; --c-green-dim: rgba(87,197,140,.14); --c-green-border: rgba(87,197,140,.35);
+  --c-red: #F0664A;   --c-red-dim: rgba(240,102,74,.14);  --c-red-border: rgba(240,102,74,.35);
+  --c-orange: #E0A64B; --c-orange-dim: rgba(224,166,75,.14); --c-orange-border: rgba(224,166,75,.35);
+  --c-blue: #F0EFEA;  --c-blue-dim: #232320;               --c-blue-border: #36362F;   /* no blue — yellow is the only accent */
+  --c-purple: #9A9A90;
+  --cr-shadow: 0 1px 2px rgba(0,0,0,.25);
+  --font-display: 'Manrope', -apple-system, 'Segoe UI', sans-serif;
+  --font-body: 'Manrope', -apple-system, 'Segoe UI', sans-serif;
+  --font-slab: 'Manrope', -apple-system, 'Segoe UI', sans-serif;
+  --tmh-bg: #1C1C1A; --tmh-raised: #232320; --tmh-hover: #2A2A27;
+  --tmh-border: #2C2C28; --tmh-border2: #36362F;
+  --tmh-text2: #9A9A90; --tmh-muted: #7A7A72;
+  --tmh-logo: #F7A600; --tmh-accent: #F7A600; --tmh-accent-dim: rgba(247,166,0,.14); --tmh-accent-border: rgba(247,166,0,.4);
+  --tmh-green: #57C58C; --tmh-red: #F0664A; --tmh-divider: #2C2C28;
+}
+/* ── Tokens: light (default) ── */
+html[data-theme="light"] {
+  --bg-base: #FAFAF7; --bg-surface: #FFFFFF; --bg-raised: #F3F3EE; --bg-hover: #ECECE6;
+  --border-subtle: #E4E4DE; --border-default: #D6D6CF; --border-strong: #A8A8A0;
+  --text-primary: #181818; --text-secondary: #6E6E68; --text-muted: #8A8A83; --text-faint: #D6D6CF;
+  --accent: #8A5F00; --accent-dim: #FCEFCF; --accent-border: #F7A600;
+  --hero: #F7A600; --hero-hover: #E89C00; --hero-deep: #8A5F00; --hero-soft: #FCEFCF;
+  --coal: #181818; --on-coal: #FFFFFF;
+  --c-green: #188A54; --c-green-dim: #E2F3EA; --c-green-border: #B9E0CB;
+  --c-red: #D93A1B;   --c-red-dim: #FCE6E1;   --c-red-border: #F2BFB3;
+  --c-orange: #B26A00; --c-orange-dim: #FBEFD6; --c-orange-border: #EED3A0;
+  --c-blue: #181818;  --c-blue-dim: #F3F3EE;  --c-blue-border: #E4E4DE;
+  --c-purple: #6E6E68;
+  --cr-shadow: 0 1px 2px rgba(24,24,24,.05);
+  --tmh-bg: #FFFFFF; --tmh-raised: #F3F3EE; --tmh-hover: #ECECE6;
+  --tmh-border: #E4E4DE; --tmh-border2: #D6D6CF;
+  --tmh-text2: #6E6E68; --tmh-muted: #8A8A83;
+  --tmh-logo: #181818; --tmh-accent: #8A5F00; --tmh-accent-dim: #FCEFCF; --tmh-accent-border: #F7A600;
+  --tmh-green: #188A54; --tmh-red: #D93A1B; --tmh-divider: #E4E4DE;
+}
+
+/* ── Type ── */
+html, body, button, input, select, textarea { font-family: var(--font-body); }
+body { font-size: 14.5px; }
+html .site-header, html .site-header * { font-family: var(--font-body) !important; }
+table, .stat-value, .num { font-variant-numeric: tabular-nums; }
+.hero-headline { font-family: var(--font-display); font-weight: 800; letter-spacing: -.01em; }
+.hero-headline em { color: var(--hero-deep); }
+.stat-value { font-family: var(--font-display); font-weight: 800; letter-spacing: 0; }
+.stat-value.accent { color: var(--hero-deep); }
+.stat-label, .field-label, .gp-tbl th { letter-spacing: .06em; }
+.panel-title, .modal-title { font-family: var(--font-display); font-weight: 700; letter-spacing: 0; }
+/* Section titles + page title get the yellow "axe-blade slash" */
+.panel-title::before, .hero-headline > span::before { content: ''; display: inline-block; width: 5px; height: .95em; margin-right: 8px; vertical-align: -0.1em;
+  background: var(--hero); transform: skewX(-18deg); border-radius: 1px; }
+.hero-headline > span::before { width: 7px; margin-right: 12px; }
+
+/* ── Surfaces: 12px cards, light shadow ── */
+.panel, .stat-card, .modal-box, .tbl-wrap { border-radius: 12px; box-shadow: var(--cr-shadow); }
+.stat-card:hover { border-color: var(--hero); }
+.flow-node { background: var(--bg-surface); }
+.flow-node.g4, .flow-node.e3 { color: var(--text-primary); }
+.flow-track .flow-dot { background: var(--hero); }
+
+/* ── Buttons: 44px · yellow = main · charcoal = confirm · outline = rest · red outline = danger ── */
+.btn-primary, .btn-ghost { min-height: 44px; padding: 0 18px; border-radius: 10px; font-size: 14px; font-weight: 700;
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
+.btn-primary { background: var(--hero); color: #181818; border: 1px solid var(--hero); }
+.btn-primary:hover { background: var(--hero-hover); border-color: var(--hero-hover); filter: none; }
+.btn-ghost { background: var(--bg-surface); color: var(--text-primary); border: 1px solid var(--border-subtle); }
+.btn-ghost:hover { background: var(--bg-raised); color: var(--text-primary); border-color: var(--text-secondary); }
+.btn-ghost:disabled, .btn-primary:disabled { opacity: .45; cursor: not-allowed; }
+.btn-push { background: var(--coal); color: var(--on-coal); border-color: var(--coal); }
+.btn-push:hover { background: var(--coal); border-color: var(--coal); opacity: .9; }
+.btn-push:disabled { background: var(--bg-raised); color: var(--text-muted); border-color: var(--border-subtle); opacity: 1; }
+.btn-danger { color: var(--c-red) !important; border-color: var(--c-red) !important; }
+.btn-danger:hover { background: var(--c-red-dim) !important; }
+#btn-add { min-height: 44px; height: 44px; }
+#btn-new { min-height: 36px; height: 36px; }
+
+/* ── Inputs: 10px corners, yellow focus ring ── */
+.field, .field-select, .qty-input, .modal-input { border-radius: 10px; background: var(--bg-surface); border-color: var(--border-default); }
+.field, .field-select { height: 44px; }
+.field:focus, .field-select:focus, .qty-input:focus, .modal-input:focus { border-color: var(--hero); outline: none; box-shadow: 0 0 0 3px var(--hero-soft); }
+.field:disabled, .field-select:disabled { background: var(--bg-raised); }
+.unit-toggle { height: 44px; border-radius: 10px; background: var(--bg-surface); }
+.unit-toggle button.active { background: var(--hero); color: #181818; }
+
+/* ── Tabs ── */
+.tab-btn { font-size: 14px; font-weight: 700; }
+.tab-btn.active { color: var(--text-primary); border-bottom: 3px solid var(--hero); }
+
+/* ── Pills — website status colours, no blue ── */
+.flag, .st, .gp-code-pill, .tab-count, .chip-filter { border-radius: 999px; }
+.gp-code-pill { background: var(--hero-soft); color: var(--hero-deep); border-color: var(--hero); }
+.st-draft   { background: var(--c-orange-dim); color: var(--c-orange); border-color: transparent; }
+.st-pushing { background: var(--bg-raised); color: var(--text-primary); border-color: var(--border-subtle); }
+.st-pushed  { background: var(--c-green-dim); color: var(--c-green); border-color: transparent; }
+.st-discarded { background: var(--bg-raised); color: var(--text-secondary); border-color: transparent; }
+.flag { border-color: transparent; }
+.chip-filter.active { background: var(--hero-soft); border-color: var(--hero); color: var(--hero-deep); }
+.uc-st.CREATED { color: var(--text-primary); }
+.from-bundle { color: var(--text-secondary); font-style: italic; }
+
+/* ── Links: ink text + yellow underline (no blue links) ── */
+.link-btn { color: var(--text-primary); text-decoration: underline; text-decoration-color: var(--hero); text-decoration-thickness: 2px; text-underline-offset: 3px; }
+.link-btn:hover { text-decoration-color: var(--hero-hover); }
+.gp-tbl tr:hover td { background: var(--bg-raised); }
+button[hidden] { display: none !important; }
+</style>
+<!-- ============================================================
+     BLOCK 8 — LISTING CONTROL: VLDD tracker
+============================================================ -->
+<style>
+.site-body { max-width: 1400px; }
+.stats-row.lc-stats { grid-template-columns: repeat(5, 1fr); }
+@media (max-width: 1000px) { .stats-row.lc-stats { grid-template-columns: repeat(3, 1fr); } }
+@media (max-width: 600px) { .stats-row.lc-stats { grid-template-columns: 1fr 1fr; } }
+.stat-card.is-bad .stat-value { color: var(--c-red); }
+.stat-card.is-good .stat-value { color: var(--c-green); }
+.stat-card.on { border-color: var(--hero); box-shadow: inset 0 -3px 0 var(--hero), var(--cr-shadow); }
+
+.flow-node.vldd, .flow-node.xdqp { font-weight: 700; }
+.node-code { font-size: 12px; font-weight: 800; letter-spacing: .06em; }
+
+.toolbar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 12px; }
+.chip-filter { border: 1px solid var(--border-default); background: var(--bg-surface); color: var(--text-secondary);
+  font: 600 12.5px var(--font-body); padding: 6px 12px; cursor: pointer; display: inline-flex; gap: 6px; align-items: center; }
+.chip-filter b { color: var(--text-primary); font-weight: 800; }
+.chip-filter:hover { border-color: var(--text-secondary); }
+.toolbar .field { max-width: 260px; height: 36px; margin-left: auto; }
+
+.lc-tbl { width: 100%; border-collapse: collapse; font-size: 13px; }
+.lc-tbl th { text-align: left; font-size: 10.5px; font-weight: 700; text-transform: uppercase; letter-spacing: .06em;
+  color: var(--text-secondary); padding: 9px 8px; background: var(--bg-raised); white-space: nowrap; position: sticky; top: 0; }
+.lc-tbl td { padding: 9px 8px; border-top: 1px solid var(--border-subtle); vertical-align: top; }
+.lc-tbl tr:hover td { background: var(--bg-raised); }
+.lc-tbl .num { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.lc-tbl .sku-code { font-weight: 700; word-break: break-all; }
+.lc-tbl .sku-name { display: block; font-size: 11.5px; color: var(--text-secondary); max-width: 230px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lc-tbl .sub { display: block; font-size: 11px; color: var(--text-muted); }
+.lc-tbl select, .lc-tbl input[type=text] { width: 100%; min-width: 120px; height: 34px; border: 1px solid var(--border-default);
+  border-radius: 8px; background: var(--bg-surface); color: var(--text-primary); font: 500 12.5px var(--font-body); padding: 0 8px; }
+.lc-tbl input[type=text] { min-width: 140px; }
+.lc-tbl select:focus, .lc-tbl input:focus { outline: none; border-color: var(--hero); box-shadow: 0 0 0 3px var(--hero-soft); }
+.lc-tbl select:disabled, .lc-tbl input:disabled { background: var(--bg-raised); color: var(--text-secondary); }
+.fix-toggle { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600; color: var(--text-secondary); cursor: pointer; white-space: nowrap; margin-top: 6px; }
+.fix-toggle input { accent-color: #188A54; width: 15px; height: 15px; }
+.saved-mark { font-size: 11px; color: var(--c-green); margin-left: 4px; }
+.o-hot { color: var(--c-red); font-weight: 800; }
+
+.st { display: inline-block; font-size: 11.5px; font-weight: 700; padding: 3px 10px; white-space: nowrap; }
+.st-untagged { background: var(--c-red-dim); color: var(--c-red); }
+.st-open     { background: var(--c-orange-dim); color: var(--c-orange); }
+.st-fixed    { background: var(--hero-soft); color: var(--hero-deep); }
+.st-closed   { background: var(--c-green-dim); color: var(--c-green); }
+.flag { display: inline-flex; font-size: 11px; font-weight: 700; padding: 2px 8px; white-space: nowrap; margin: 0 4px 4px 0; }
+.flag.ok   { color: var(--c-green);  background: var(--c-green-dim); }
+.flag.warn { color: var(--c-orange); background: var(--c-orange-dim); }
+.flag.bad  { color: var(--c-red);    background: var(--c-red-dim); }
+.flag.info { color: var(--text-secondary); background: var(--bg-raised); }
+
+.tbl-wrap { max-height: 640px; overflow: auto; border: 1px solid var(--border-subtle); background: var(--bg-surface); }
+.more-row td { text-align: center; color: var(--text-secondary); padding: 12px; }
+
+/* Gatepass panel */
+.gp-days { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; }
+.gp-day { border: 1px solid var(--border-subtle); border-radius: 10px; padding: 10px 12px; cursor: pointer; background: var(--bg-surface);
+  display: flex; flex-direction: column; gap: 2px; position: relative; user-select: none; }
+.gp-day:hover { border-color: var(--text-secondary); }
+.gp-day.sel { border-color: var(--hero); box-shadow: inset 0 0 0 1px var(--hero); background: var(--hero-soft); }
+.gp-day.done { cursor: default; background: var(--bg-raised); }
+.gp-day .d { font-weight: 800; font-size: 13px; }
+.gp-day .u { font-size: 12px; color: var(--text-secondary); }
+.gp-day .s { font-size: 11px; font-weight: 700; color: var(--c-orange); }
+.gp-day.done .s { color: var(--c-green); }
+.gp-day .undo { position: absolute; right: 8px; top: 8px; font-size: 11px; }
+.gp-foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-top: 14px; }
+.gp-foot .hint { font-size: 12px; color: var(--text-secondary); }
+
+.modal-overlay { position: fixed; inset: 0; z-index: 300; background: rgba(0,0,0,.45); display: flex; align-items: flex-start; justify-content: center; padding: 40px 16px; overflow: auto; }
+.modal-box.wide { width: 100%; max-width: 880px; background: var(--bg-surface); border: 1px solid var(--border-subtle); padding: 22px 24px; }
+.gp-sum { display: flex; gap: 18px; flex-wrap: wrap; font-size: 12.5px; color: var(--text-secondary); margin: 10px 0 12px; }
+.gp-sum b { color: var(--text-primary); font-size: 14px; }
+.gp-sum .bad b { color: var(--c-red); }
+.gp-sum .warn b { color: var(--c-orange); }
+.from-list { font-size: 11px; color: var(--text-muted); display: block; }
+.note-box { font-size: 12px; color: var(--text-secondary); background: var(--bg-raised); border-radius: 10px; padding: 10px 12px; margin-top: 12px; }
+</style>
+
+</head>
+<body>
+
+<div class="auth-gate" id="auth-gate">
+  <div class="auth-card">
+    <div class="auth-logo-row">
+      <div class="auth-logo-mark">T</div>
+      <div>
+        <div class="auth-title">Tomahawk Operations</div>
+        <div class="auth-sub">Sign in to continue</div>
+      </div>
+    </div>
+    <div style="font-size:11.5px;color:var(--text-secondary);margin-bottom:14px;">
+      Login now happens once on the <a href="../index.html" style="color:var(--accent)">Tomahawk hub</a>. Redirecting you there&#8230;
+    </div>
+  </div>
+</div>
+
+<!-- ============================================================
+     HEADER  (identical component to other Tomahawk apps)
+============================================================ -->
+<header class="site-header">
+  <div class="header-logo">
+    <a href="/Tomahawk/" class="logo-svg-wrap" title="Tomahawk Operations — home"><svg xmlns="http://www.w3.org/2000/svg" viewBox="474 509 6803 1270" style="height:54px;width:auto;display:block;fill:currentColor;" role="img" aria-label="Tomahawk">
+        <path d="M796.6 803.57l625.42 0c4.17,0.55 6.71,2.65 7.48,6.14l-84.8 151.21 -181.47 0c-16.1,25.18 -100.16,178.13 -252.2,458.77l-203.52 0 -0.67 -3.08c109.72,-202.64 190.86,-354.55 243.59,-455.69l-240.46 0 -0.77 -3.7c47.6,-91.52 76.61,-142.78 87.4,-153.65zm-14.19 821.74l-287.36 153.05 187.35 -278.86 1362.49 0 -8.53 5.99 -1253.95 119.82zm6102.31 -1005.2l131.69 -113.42 0 215.51 -960.53 0 8.48 -6 820.36 -96.09zm-574.92 183.46l298.9 0 1.32 6.14c-45.66,84.33 -70.46,131.58 -74.1,141.4 160.29,-96.44 243.35,-144.55 249.31,-144.55l224.51 0 1.32 6.11c-3.09,0.39 -163.87,96.95 -482.4,289.8l215.31 314.14 -5.44 3.08 -212.81 0c-5.17,-3.62 -50.38,-70.48 -135.48,-200.49l-3.14 0c-57.01,115.32 -92.82,182.15 -107.4,200.49l-203.49 0 -0.68 -3.08 273.91 -514.68c2.57,-7.53 2.7,-15.77 0.77,-24.7l-1.96 -9.09c-2.91,-13.47 -17.46,-33.95 -43.92,-61.58l5.47 -2.99zm-900.24 0.38l295.21 0 0.67 3.13 -177.4 332.67 0.7 3.15 3.15 0 281.78 -191.3c5.47,6.84 8.72,12.09 9.42,15.42l50.56 191.26 2.97 0c-0.06,-5.07 62.84,-123.21 188.62,-354.33l199.85 0 7 3.13c-2.97,8.9 -110.79,213.14 -323.65,612.64l-212.28 0c-4.01,0 -6.55,-2.09 -7.43,-6.09l-8.67 -40.1c-6.4,-29.71 -17.38,-75.75 -32.99,-138.44l-289.68 184.63 -221.52 0 -0.69 -3.12 276.81 -529.56 -3.98 -18.37c-2.88,-13.46 -17.46,-33.93 -43.89,-61.59l5.44 -3.13zm-792.78 -0.38l758.24 0 0.66 2.99c-195.43,377.28 -303.39,581.65 -323.9,613.13l-197.37 0c-4.22,0 -6.58,-2.06 -7.45,-6.06 5.76,-4.89 46.12,-79.83 121.01,-225.06l-249.55 0c-5.54,7.52 -48.45,84.55 -128.62,231.12l-203.51 0 -0.67 -3.08c178.19,-329 269.43,-500.66 273.89,-514.68 2.75,-6.83 3.49,-17.15 2.64,-30.81 -2.41,-11.19 -17.16,-31.67 -44.05,-61.41l-1.32 -6.14zm185.18 228.04l249.02 0c5.96,-4.03 19.59,-27.63 40.74,-70.69l-249.73 0c-2.8,0 -16.07,23.62 -40.03,70.69zm-991.54 -228.04l298.86 0 1.32 6.14 -118.16 221.9 0.69 3.15 249.5 0c81.88,-151.73 124.55,-228.88 128.62,-231.19l191.28 0c4.13,0.55 6.7,2.65 7.45,6.14 -213.25,402.5 -322.44,606 -327.72,609.98l-196.86 0 -0.67 -3.08 112.7 -218.93 -252.85 0c-6.07,5.96 -41.47,70.68 -105.58,194.4 -11.11,18.37 -17.29,27.61 -18.72,27.61l-203.49 0 -0.68 -3.08 273.91 -514.68c2.57,-7.53 2.7,-15.77 0.79,-24.7l-1.98 -9.09c-2.9,-13.47 -17.45,-33.95 -43.92,-61.58l5.51 -2.99zm-792.75 0l758.27 0 0.64 2.99c-195.44,377.28 -303.38,581.65 -323.89,613.13l-197.37 0c-4.24,0 -6.6,-2.06 -7.45,-6.06 5.75,-4.89 46.12,-79.83 120.97,-225.06l-249.51 0c-5.56,7.52 -48.47,84.55 -128.62,231.12l-203.49 0 -0.69 -3.08c178.16,-329 269.38,-500.66 273.91,-514.68 2.71,-6.83 3.45,-17.15 2.6,-30.81 -2.39,-11.19 -17.15,-31.67 -44.05,-61.41l-1.32 -6.14zm185.2 228.04l249 0c5.96,-4.03 19.59,-27.63 40.74,-70.69l-249.72 0c-2.81,0 -16.06,23.62 -40.02,70.69zm-1103.91 -228.04l298.89 0c4.16,0.55 6.74,2.81 7.57,6.66l9.27 43.04c6.44,29.76 17.44,75.82 32.88,138.45 190.96,-123.03 291.13,-185.84 300.97,-188.15l206.5 0c4.3,0.55 6.73,2.81 7.55,6.66 -212.8,402.15 -321.84,605.48 -327.27,609.46l-203.52 0 -0.69 -3.08 175.45 -329.54 -0.68 -3.15 -2.97 0 -282.28 191.28c-5.52,-6.84 -8.76,-12.07 -9.47,-15.4l-50.55 -191.26 -2.98 0c-112.09,216.6 -175.21,333.7 -189.29,351.15l-202.99 0 -0.71 -3.08 274.04 -514.16c2.58,-7.52 2.71,-15.74 0.78,-24.65l-1.95 -9.11c-2.91,-13.47 -17.46,-33.95 -43.93,-61.59l5.38 -3.53zm-496.95 0l400.37 0c23.26,0 40.99,20.47 53.34,61.46 5.96,27.63 -9.61,69.81 -46.53,126.69 -44.77,80.33 -115.53,214.7 -211.82,403.33 -9.73,16.45 -24.43,24.64 -43.84,24.64l-517.82 0c-14.01,-8.19 -22.34,-17.45 -24.49,-27.61 -6.2,-28.7 27.81,-103.76 102.25,-225.02 91.52,-179.21 152.8,-290.15 184.01,-332.87 24.3,-20.48 59.21,-30.62 104.53,-30.62zm-137.63 461.82l203.51 0c1.89,-7.52 54.92,-107.99 159.41,-301.53l-0.63 -2.94 -196.86 0c-5.24,4 -60.32,105.51 -165.43,304.47z"/>
+        <path d="M7160.73 529.99c52.95,0 95.89,42.94 95.89,95.95 0,52.95 -42.94,95.89 -95.89,95.89 -53,0 -95.97,-42.94 -95.97,-95.89 0,-53.01 42.97,-95.95 95.97,-95.95zm-42.35 149.95l0 -110.28 46.91 0c11.77,0 20.35,1.01 25.65,3.01 5.34,1.97 9.65,5.52 12.86,10.57 3.22,5.05 4.8,10.81 4.8,17.39 0,8.2 -2.44,15.09 -7.3,20.45 -4.85,5.38 -12.16,8.8 -21.83,10.2 4.84,2.81 8.84,5.9 11.95,9.27 3.13,3.36 7.34,9.3 12.66,17.89l13.46 21.5 -26.6 0 -16.09 -23.99c-5.74,-8.56 -9.67,-13.99 -11.76,-16.2 -2.1,-2.26 -4.33,-3.73 -6.7,-4.58 -2.37,-0.83 -6.08,-1.25 -11.2,-1.25l-4.5 0 0 46.02 -22.31 0zm22.31 -63.65l16.45 0c10.69,0 17.35,-0.44 20.02,-1.32 2.65,-0.87 4.74,-2.48 6.23,-4.68 1.53,-2.18 2.3,-4.96 2.3,-8.25 0,-3.76 -1.01,-6.69 -3,-8.99 -1.97,-2.32 -4.75,-3.73 -8.39,-4.34 -1.8,-0.25 -7.21,-0.37 -16.25,-0.37l-17.36 0 0 27.95zm20.04 -72.89c45.53,0 82.45,36.94 82.45,82.54 0,45.52 -36.92,82.49 -82.45,82.49 -45.59,0 -82.53,-36.97 -82.53,-82.49 0,-45.6 36.94,-82.54 82.53,-82.54z"/>
+      </svg></a>
+    <div class="logo-divider"></div>
+    <span class="logo-tagline">Listing Control</span>
+  </div>
+
+  <div class="header-right">
+    <div class="sys-status">
+      <div class="status-dot" id="status-dot"></div>
+      <span id="status-text">Loading…</span>
+    </div>
+    <button class="theme-toggle" id="theme-toggle" aria-label="Toggle light/dark mode">
+      <svg class="icon-moon" width="18" height="18" viewBox="0 0 18 18" fill="none"> <path d="M15.5 10.5A7 7 0 017.5 2.5a7 7 0 000 13 7 7 0 008-5z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/> </svg>
+      <svg class="icon-sun" width="18" height="18" viewBox="0 0 18 18" fill="none"> <circle cx="9" cy="9" r="3.5" stroke="currentColor" stroke-width="1.4"/> <path d="M9 1v2M9 15v2M1 9h2M15 9h2M3.22 3.22l1.42 1.42M13.36 13.36l1.42 1.42M3.22 14.78l1.42-1.42M13.36 4.64l1.42-1.42" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/> </svg>
+    </button>
+    <div class="header-user" id="header-user" hidden>
+      <div class="user-avatar" id="user-avatar">--</div>
+      <span class="user-name" id="user-name-display">&#8212;</span>
+      <span class="role-badge" id="user-role-badge">&#8212;</span>
+    </div>
+    <button class="header-logout-btn" id="header-logout-btn" hidden title="Log out"><svg width="15" height="15" viewBox="0 0 20 20" fill="none"><path d="M8 17H4.5a1.5 1.5 0 01-1.5-1.5v-11A1.5 1.5 0 014.5 3H8M13.5 14l3.5-4-3.5-4M17 10H8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+  </div>
+</header>
+
+<script>
+// ══════════════════════════════════════════════════════════════════
+// AUTH — session comes from the Tomahawk hub. Admin/manager get full
+// edit access; viewer gets view-only. picker_packer has no access at
+// all. Writes are guarded at their two real chokepoints further down
+// (the table's delegated click handler, and the settings-modal
+// buttons/list) plus a global fetch guard as a backstop.
+// ══════════════════════════════════════════════════════════════════
+(function () {
+  var TM_SESSION_KEY = 'tm_session_v1';
+  var TM_WORKER = 'https://tomahawk-returns.naimuddin.workers.dev';
+
+  function getSession() { try { return JSON.parse(localStorage.getItem(TM_SESSION_KEY) || 'null'); } catch (e) { return null; } }
+  function clearSession() { localStorage.removeItem(TM_SESSION_KEY); }
+  function goToHub() { window.location.href = '../index.html'; }
+
+  window.TM_ROLE = null;
+
+  var ACTION_ROLE_MIN = { lcVlddTag: 'manager', lcVlddGpMark: 'manager' };
+  function actionAllowed(action, role) {
+    var min = ACTION_ROLE_MIN[action];
+    if (!min) return true;
+    return role === 'admin' || role === 'manager';
+  }
+
+  var _origFetch = window.fetch.bind(window);
+  window.fetch = function (url, opts) {
+    try {
+      var urlStr = typeof url === 'string' ? url : (url && url.url) || '';
+      if (urlStr.indexOf('tomahawk-returns.naimuddin.workers.dev') !== -1) {
+        var m = urlStr.match(/[?&]action=([a-zA-Z_]+)/);
+        var action = m ? m[1] : null;
+        if (!action && opts && opts.body) { try { action = JSON.parse(opts.body).action; } catch (e) {} }
+        if (action && !actionAllowed(action, window.TM_ROLE)) {
+          if (typeof toast === 'function') toast("View only \u2014 you don't have edit access", 'err');
+          return Promise.resolve(new Response(JSON.stringify({ ok: false, error: 'View-only access' }), { status: 403, headers: { 'Content-Type': 'application/json' } }));
+        }
+        var session = getSession();
+        opts = opts || {};
+        opts.headers = Object.assign({}, opts.headers || {}, (session && session.token) ? { 'X-Tomahawk-Session': session.token } : {});
+      }
+    } catch (e) {}
+    return _origFetch(url, opts);
+  };
+
+  function applyRoleUI(role) {
+    window.TM_ROLE = role;
+    // Viewers see everything read-only; the page re-renders its buttons on role change.
+    if (typeof window.LC_onRole === 'function') window.LC_onRole(role);
+  }
+
+  function showApp(user) {
+    document.getElementById('auth-gate').hidden = true;
+    document.getElementById('header-user').hidden = false;
+    document.getElementById('header-logout-btn').hidden = false;
+    var label = user.display_name || user.username;
+    document.getElementById('user-avatar').textContent = label.slice(0, 2).toUpperCase();
+    document.getElementById('user-name-display').textContent = label;
+    var roleLabels = { admin: 'Admin', manager: 'Manager', viewer: 'Viewer', picker_packer: 'Picker & Packer' };
+    document.getElementById('user-role-badge').textContent = roleLabels[user.role] || user.role;
+    applyRoleUI(user.role);
+  }
+
+  function showAccessDenied() {
+    document.body.innerHTML =
+      '<div class="access-denied-screen">' +
+      '<div style="font-size:15px;font-weight:700;">You don\'t have access to this app</div>' +
+      '<div style="font-size:13px;color:var(--text-muted);max-width:320px;">Picker &amp; Packer accounts only have access to the Scanner App.</div>' +
+      '<a href="../index.html" style="margin-top:8px;color:var(--accent);font-size:13px;text-decoration:none;">&#8592; Back to Tomahawk Operations</a>' +
+      '</div>';
+  }
+
+  document.getElementById('header-logout-btn').addEventListener('click', async function () {
+    var session = getSession();
+    if (session && session.token) {
+      try {
+        await _origFetch(TM_WORKER + '?action=logout', {
+          method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Tomahawk-Session': session.token },
+          body: JSON.stringify({ action: 'logout' })
+        });
+      } catch (e) {}
+    }
+    clearSession();
+    goToHub();
+  });
+
+  (async function initAuth() {
+    var session = getSession();
+    if (!session || !session.token) { goToHub(); return; }
+    if (session.role !== 'admin' && session.role !== 'manager' && session.role !== 'viewer') {
+      showAccessDenied(); return;
+    }
+
+    showApp(session);
+
+    try {
+      var res = await _origFetch(TM_WORKER + '?action=validateSession', { headers: { 'X-Tomahawk-Session': session.token } }).then(function (r) { return r.json(); });
+      if (!res.ok || !res.user) { clearSession(); goToHub(); return; }
+      if (res.user.role !== 'admin' && res.user.role !== 'manager' && res.user.role !== 'viewer') { showAccessDenied(); return; }
+      localStorage.setItem(TM_SESSION_KEY, JSON.stringify({ token: session.token, username: res.user.username, role: res.user.role, display_name: res.user.display_name }));
+      showApp(res.user);
+    } catch (e) { /* network hiccup — keep the optimistic render */ }
+  })();
+})();
+</script>
+<div class="site-body">
+
+  <div class="hero-section">
+    <h1 class="hero-headline"><span>Every Amazon order <em>live on XDQP</em></span></h1>
+    <div class="flow-signature" title="Parked on VLDD until fixed, then live on XDQP">
+      <div class="flow-node vldd"><span class="node-code">VLDD</span><span class="flow-label">parking · not in UC</span></div>
+      <div class="flow-track"><div class="flow-dot"></div></div>
+      <div class="flow-node xdqp"><span class="node-code">XDQP</span><span class="flow-label">live · linked to UC</span></div>
+    </div>
+  </div>
+
+  <!-- Module tabs — more Listing Control functions get their own tab here -->
+  <div class="tabs" role="tablist">
+    <button class="tab-btn active" data-tab="vldd">VLDD tracker <span class="tab-count" id="tab-vldd-count">–</span></button>
+  </div>
+
+  <section class="tab-panel" id="tab-vldd">
+
+    <div class="stats-row lc-stats">
+      <div class="stat-card no-click" id="card-o1">
+        <div class="stat-label">VLDD orders · last 3 days</div>
+        <div class="stat-value" id="stat-o1">0</div>
+        <div class="stat-sub">Target 0 · ledger runs 1–2 days behind</div>
+      </div>
+      <div class="stat-card no-click" id="card-o7">
+        <div class="stat-label">VLDD orders · 7 days</div>
+        <div class="stat-value" id="stat-o7">0</div>
+        <div class="stat-sub" id="stat-o7-sub">&nbsp;</div>
+      </div>
+      <div class="stat-card no-click" id="card-o30">
+        <div class="stat-label">VLDD orders · 30 days</div>
+        <div class="stat-value" id="stat-o30">0</div>
+        <div class="stat-sub" id="stat-o30-sub">&nbsp;</div>
+      </div>
+      <div class="stat-card" data-filter="untagged">
+        <div class="stat-label">Open SKUs</div>
+        <div class="stat-value accent" id="stat-open">0</div>
+        <div class="stat-sub" id="stat-open-sub">&nbsp;</div>
+      </div>
+      <div class="stat-card" data-filter="fixed">
+        <div class="stat-label">Est. units on VLDD</div>
+        <div class="stat-value" id="stat-units">0</div>
+        <div class="stat-sub" id="stat-units-sub">&nbsp;</div>
+      </div>
+    </div>
+
+    <!-- ── SKUs on VLDD ── -->
+    <div class="panel">
+      <div class="panel-head">
+        <div class="panel-title">SKUs on VLDD</div>
+        <button class="btn-ghost" id="btn-refresh" style="min-height:36px;height:36px">Refresh</button>
+      </div>
+      <div class="toolbar" id="chips">
+        <button class="chip-filter" data-f="action">Needs action <b id="c-action">0</b></button>
+        <button class="chip-filter" data-f="untagged">Untagged <b id="c-untagged">0</b></button>
+        <button class="chip-filter" data-f="issue">Issue open <b id="c-issue">0</b></button>
+        <button class="chip-filter" data-f="fixed">Fixed – remove stock <b id="c-fixed">0</b></button>
+        <button class="chip-filter" data-f="after">Orders after removal <b id="c-after">0</b></button>
+        <button class="chip-filter" data-f="closed">Closed <b id="c-closed">0</b></button>
+        <button class="chip-filter" data-f="all">All <b id="c-all">0</b></button>
+        <input class="field" id="q" type="search" placeholder="Search SKU, ASIN, name, note…">
+      </div>
+      <div class="tbl-wrap">
+        <table class="lc-tbl">
+          <thead><tr>
+            <th>Seller SKU</th><th>XDQP / UC</th><th class="num">Orders<br>7d</th><th class="num">Orders<br>30d</th>
+            <th class="num">Est. VLDD<br>stock</th><th>Last order</th><th>Reason</th><th>Note</th><th>Status</th>
+          </tr></thead>
+          <tbody id="tbody">
+            <tr class="sk-row"><td colspan="9"><span class="sk-block" style="width:100%"></span></td></tr>
+            <tr class="sk-row"><td colspan="9"><span class="sk-block" style="width:100%"></span></td></tr>
+            <tr class="sk-row"><td colspan="9"><span class="sk-block" style="width:100%"></span></td></tr>
+            <tr class="sk-row"><td colspan="9"><span class="sk-block" style="width:100%"></span></td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="note-box">
+        <b>How a SKU moves:</b> it appears here on its own once it has VLDD stock or orders → pick the <b>reason</b> →
+        tick <b>Fixed</b> when it works on XDQP → remove the VLDD stock in Seller Central → it closes by itself when the ledger shows the removal.
+        <b>Est. VLDD stock</b> is worked out from the ledger (no per-node stock API) — check Seller Central before acting on it.
+      </div>
+    </div>
+
+    <!-- ── UC gatepass for VLDD orders ── -->
+    <div class="panel">
+      <div class="panel-head">
+        <div class="panel-title">UC gatepass for VLDD orders <span class="gp-code-pill">E3</span></div>
+        <span class="muted" style="font-size:12px">UC never sees VLDD orders — reduce E3 stock with a gatepass, one or more days at a time</span>
+      </div>
+      <div class="gp-days" id="gp-days"><span class="sk-block" style="width:150px;height:60px"></span></div>
+      <div class="gp-foot">
+        <span class="hint" id="gp-hint">Pick the pending days to include.</span>
+        <button class="btn-primary needs-edit" id="btn-gp" disabled>Build gatepass CSV</button>
+      </div>
+    </div>
+  </section>
+</div>
+
+<!-- Gatepass preview modal -->
+<div class="modal-overlay" id="gp-modal" hidden>
+  <div class="modal-box wide">
+    <div class="modal-title">VLDD gatepass</div>
+    <div class="modal-sub" id="gp-sub"></div>
+    <label class="modal-label" for="gp-code">Gatepass code (same for all rows)</label>
+    <input class="modal-input field" id="gp-code" placeholder="e.g. GP12345" style="max-width:260px">
+    <div class="gp-sum" id="gp-sum"></div>
+    <div class="tbl-wrap" style="max-height:380px">
+      <table class="lc-tbl">
+        <thead><tr><th>UC SKU (E3)</th><th class="num">Qty</th><th class="num">E3 stock</th><th>From VLDD SKU</th><th>Check</th></tr></thead>
+        <tbody id="gp-tbody"></tbody>
+      </table>
+    </div>
+    <div class="modal-actions" style="margin-top:16px">
+      <button class="btn-ghost" id="gp-cancel">Close</button>
+      <button class="btn-ghost" id="gp-csv">Download CSV</button>
+      <button class="btn-primary btn-push needs-edit" id="gp-done">Mark days done</button>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+// ══════════════════════════════════════════════════════════════════
+// LISTING CONTROL — VLDD tracker (30-Nov-2026)
+// VLDD = Amazon Seller Flex node NOT linked to UC. SKUs with a problem on
+// XDQP get "parking" stock there; orders are packed from E3 and UC is
+// reduced by hand with a gatepass. Goal: zero VLDD orders.
+// Data: lcVlddLoad (Amazon inventory ledger from the Supabase mirror +
+// our reason/note/fixed tags in D1). Writes: lcVlddTag, lcVlddGpMark.
+// ══════════════════════════════════════════════════════════════════
+(function () {
+  var WORKER_URL = 'https://tomahawk-returns.naimuddin.workers.dev';
+
+  // ---- Theme (shared tm_theme key, light by default) ----
+  var html = document.documentElement;
+  if (localStorage.getItem('tm_theme') !== 'dark') html.setAttribute('data-theme', 'light');
+  document.getElementById('theme-toggle').addEventListener('click', function () {
+    var isLight = html.getAttribute('data-theme') === 'light';
+    if (isLight) { html.removeAttribute('data-theme'); localStorage.setItem('tm_theme', 'dark'); }
+    else { html.setAttribute('data-theme', 'light'); localStorage.setItem('tm_theme', 'light'); }
+  });
+
+  var REASONS = [
+    ['', '— pick reason —'],
+    ['uc_mapping', 'UC mapping issue'],
+    ['listing', 'Listing problem on XDQP'],
+    ['inbound', 'Inbound / shipment issue'],
+    ['not_on_xdqp', 'Not listed on XDQP']
+  ];
+
+  // ── Standing VLDD SKU overrides (team's VLDD gatepass rules) ──
+  // Seller SKU → UC SKU. simple: never explode. parts: fixed components.
+  // replace: swap a component after exploding the bundle.
+  var OVERRIDES = {
+    'TIS-699-Impact-Wrench-Set-CL-B': { uc: 'TIS-699-Impact-Wrench-Set-CL', simple: true },
+    'TIS-699-Impact-Wrench-Set-CL-C': { uc: 'TIS-699-Impact-Wrench-Set-CL', simple: true },
+    'T7384-Drill-CL': { uc: 'T7384-Drill-CL', simple: true },
+    'Chainsaw-Pruner-Extension-Pole-2.9m-B': { uc: 'Chainsaw-Pruner-Extension-Pole-2.9m-CL', simple: true },
+    'ARC-2001-Welding-Machine-B': { uc: 'ARC-2001-Welding-Machine', simple: true },
+    'CHT-20_Cordless-Hedge-Trimmer': { uc: 'TCHT-20B_Bare-Tool', simple: true },
+    'TLL-C-02-2-Line-Level-LT': { uc: 'TLL-C-02-Combo', replace: { 'TLL-2C': 'TLL-C-02-2-Line-Level-LT' } },
+    'TCB40-Blower-CL': { uc: 'TCB40-Blower-CL', simple: true },
+    'T7400-Screwdriver-CL': { uc: 'T7400-Screwdriver-CL', simple: true },
+    'TLL-16-Battery-3.7V': { uc: 'TLL-16-Power-Point' },
+    'GCGT-20': { uc: 'GCGT-20-Grass-Trimmer-CL', simple: true },
+    'TCD-12D-D': { uc: 'TCD-12D_1BT', parts: [['TBA-1500-Battery-12V-1.5Ah', 1], ['TCD-12D_Bare-Tool', 1], ['CHA-500-Charger-12V', 1]] },
+    'CSD-1333_1B-Set': { uc: 'CSD-1333', simple: true },
+    'TCD-20K-DBK': { uc: 'TCD-21K-DBK' }
+  };
+  // Unlinked on purpose — use the seller SKU as the UC SKU, as-is.
+  var KEEP_AS_IS = ['CTP-1-Cup-Brush', 'SOC-1-Snap-Off-Cutter', 'GCD-12B-GBD', 'CPS-20C_3Ah-2B', 'SDR-432-Step-Drill', 'OIW-3220-W', 'NR-14-Riveter-Nut'];
+
+  var D = null, bySku = {}, bundleOf = {}, ucItem = {};
+  var filter = 'action', query = '', showAll = false, selDays = {};
+  var PAGE = 150;
+
+  function $(id) { return document.getElementById(id); }
+  function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
+  function fmt(n) { return Number(n || 0).toLocaleString('en-IN'); }
+  var toastTimer;
+  window.toast = function (msg, kind) {
+    var t = $('toast'); t.textContent = msg; t.className = 'toast show ' + (kind || '');
+    clearTimeout(toastTimer); toastTimer = setTimeout(function () { t.className = 'toast'; }, 3200);
+  };
+  function api(action, payload) {
+    var opts = payload ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(Object.assign({ action: action }, payload)) } : undefined;
+    return fetch(WORKER_URL + '?action=' + action, opts).then(function (r) { return r.json(); });
+  }
+  function setStatus(text, isErr) { $('status-text').textContent = text; $('status-dot').classList.toggle('is-error', !!isErr); }
+  function canEdit() { return window.TM_ROLE === 'admin' || window.TM_ROLE === 'manager'; }
+  function shortDate(v) {
+    if (!v) return '—';
+    var d = new Date(String(v).length === 10 ? v + 'T00:00:00+05:30' : v);
+    return d.toLocaleDateString('en-IN', { day: '2-digit', month: 'short', timeZone: 'Asia/Kolkata' });
+  }
+  function timeAgo(iso) {
+    var m = Math.round((Date.now() - new Date(iso).getTime()) / 60000);
+    if (m < 1) return 'just now'; if (m < 60) return m + ' min ago';
+    var h = Math.round(m / 60); return h < 24 ? h + ' h ago' : Math.round(h / 24) + ' d ago';
+  }
+  function isPlaceholder(sku) { return /^(block|unlinked)/i.test(sku || ''); }
+
+  // ════════════ STATUS ════════════
+  // untagged → issue (reason set) → fixed (ticked) → closed (ledger shows removal)
+  function statusOf(s) {
+    if (!s.open) return 'closed';
+    if (s.fixed_at) return 'fixed';
+    return s.reason ? 'issue' : 'untagged';
+  }
+  var ST_LABEL = { untagged: 'Untagged', issue: 'Issue open', fixed: 'Fixed – remove stock', closed: 'Closed' };
+  function matches(s, f) {
+    var st = statusOf(s);
+    if (f === 'all') return true;
+    if (f === 'action') return st === 'untagged' || st === 'fixed' || s.orders_after_removal;
+    if (f === 'after') return s.orders_after_removal;
+    return st === f;
+  }
+
+  // ════════════ LOAD ════════════
+  function load() {
+    document.body.classList.add('sa-loading');
+    setStatus('Loading VLDD data…');
+    return api('lcVlddLoad').then(function (res) {
+      if (!res || res.ok === false) throw new Error((res && res.error) || 'Load failed');
+      D = res; bySku = {}; bundleOf = {}; ucItem = {};
+      D.skus.forEach(function (s) { bySku[s.msku] = s; });
+      (D.bundles || []).forEach(function (b) { (bundleOf[b.parent_sku] = bundleOf[b.parent_sku] || []).push({ sku: b.child_sku, qty: Number(b.quantity_per_unit) || 1 }); });
+      (D.ucItems || []).forEach(function (i) { ucItem[i[0]] = i[1]; });
+      document.body.classList.remove('sa-loading');
+      setStatus(D.syncedAt ? 'Amazon ledger synced ' + timeAgo(D.syncedAt) : 'Live · Supabase mirror');
+      render();
+    }).catch(function (e) {
+      document.body.classList.remove('sa-loading');
+      setStatus('Could not load — ' + e.message, true);
+      $('tbody').innerHTML = '<tr class="empty-row"><td colspan="9">Could not load VLDD data — ' + esc(e.message) + '</td></tr>';
+    });
+  }
+
+  function render() { renderCards(); renderTable(); renderDays(); }
+
+  function renderCards() {
+    var o1 = 0, o7 = 0, o30 = 0, s7 = 0, s30 = 0, open = 0, untagged = 0, units = 0, unitSkus = 0, fixedUnits = 0;
+    D.skus.forEach(function (s) {
+      o1 += s.o1; o7 += s.o7; o30 += s.o30;
+      if (s.o7) s7++; if (s.o30) s30++;
+      if (s.open) { open++; if (statusOf(s) === 'untagged') untagged++; }
+      if (s.open && s.est_stock > 0) { units += s.est_stock; unitSkus++; if (s.fixed_at) fixedUnits += s.est_stock; }
+    });
+    $('stat-o1').textContent = fmt(o1); $('stat-o7').textContent = fmt(o7); $('stat-o30').textContent = fmt(o30);
+    $('card-o1').className = 'stat-card no-click ' + (o1 ? 'is-bad' : 'is-good');
+    $('card-o7').className = 'stat-card no-click ' + (o7 ? 'is-bad' : 'is-good');
+    $('stat-o7-sub').textContent = s7 + ' SKU' + (s7 === 1 ? '' : 's');
+    $('stat-o30-sub').textContent = s30 + ' SKU' + (s30 === 1 ? '' : 's');
+    $('stat-open').textContent = fmt(open);
+    $('stat-open-sub').textContent = untagged ? untagged + ' untagged' : 'all tagged';
+    $('stat-units').textContent = fmt(units);
+    $('stat-units-sub').textContent = unitSkus + ' SKUs · ' + fmt(fixedUnits) + ' to remove';
+    $('tab-vldd-count').textContent = open;
+    ['action', 'untagged', 'issue', 'fixed', 'after', 'closed', 'all'].forEach(function (f) {
+      $('c-' + f).textContent = D.skus.filter(function (s) { return matches(s, f); }).length;
+    });
+    document.querySelectorAll('.chip-filter').forEach(function (c) { c.classList.toggle('active', c.dataset.f === filter); });
+    document.querySelectorAll('.stat-card[data-filter]').forEach(function (c) { c.classList.toggle('on', c.dataset.filter === filter); });
+  }
+
+  function xdqpFlag(s) {
+    var uc = s.uc_sku ? '<span class="sub">UC: ' + esc(s.uc_sku) + '</span>' : '<span class="sub">UC: —</span>';
+    var f = { linked: '<span class="flag ok">Linked</span>', unlinked: '<span class="flag bad">Unlinked</span>',
+      placeholder: '<span class="flag bad">Placeholder</span>', none: '<span class="flag warn">Not on XDQP</span>' }[s.xdqp] || '';
+    var l = s.listing && s.listing !== 'Active' ? '<span class="flag warn">' + esc(s.listing) + '</span>' : '';
+    return f + l + uc;
+  }
+
+  function rowHtml(s) {
+    var st = statusOf(s), dis = canEdit() ? '' : ' disabled';
+    var opts = REASONS.map(function (r) { return '<option value="' + r[0] + '"' + (r[0] === s.reason ? ' selected' : '') + '>' + r[1] + '</option>'; }).join('');
+    var after = s.orders_after_removal ? '<span class="flag bad" title="Orders came in after the last removal">Orders after removal</span>' : '';
+    return '<tr data-sku="' + esc(s.msku) + '">' +
+      '<td><span class="sku-code">' + esc(s.msku) + '</span><span class="sku-name" title="' + esc(s.title) + '">' + esc(s.title || '') + '</span>' +
+        '<span class="sub">' + esc(s.asin || '') + '</span></td>' +
+      '<td style="max-width:150px">' + xdqpFlag(s) + '</td>' +
+      '<td class="num' + (s.o7 ? ' o-hot' : '') + '">' + (s.o7 || '–') + '</td>' +
+      '<td class="num">' + (s.o30 || '–') + '</td>' +
+      '<td class="num">' + (s.open ? fmt(s.est_stock) : '–') + '</td>' +
+      '<td>' + shortDate(s.last_order) + '<span class="sub">put up ' + shortDate(s.last_receipt) + '</span></td>' +
+      '<td><select class="in-reason"' + dis + '>' + opts + '</select>' +
+        (s.open && s.reason ? '<label class="fix-toggle"><input type="checkbox" class="in-fixed"' + (s.fixed_at ? ' checked' : '') + dis + '> Fixed on XDQP</label>' : '') + '</td>' +
+      '<td><input type="text" class="in-note" value="' + esc(s.note) + '" placeholder="What is the problem / who is on it"' + dis + '>' +
+        (s.updated_by ? '<span class="sub">' + esc(s.updated_by) + ' · ' + shortDate(s.updated_at && s.updated_at.replace(' ', 'T') + 'Z') + '</span>' : '') + '</td>' +
+      '<td><span class="st st-' + (st === 'issue' ? 'open' : st) + '">' + ST_LABEL[st] + '</span><br>' + after + '</td>' +
+    '</tr>';
+  }
+
+  function renderTable() {
+    var q = query.toLowerCase();
+    var list = D.skus.filter(function (s) {
+      if (!matches(s, filter)) return false;
+      if (!q) return true;
+      return (s.msku + ' ' + s.asin + ' ' + s.title + ' ' + s.note + ' ' + s.uc_sku).toLowerCase().indexOf(q) !== -1;
+    });
+    // Busiest first: recent orders, then stock still up
+    list.sort(function (a, b) { return (b.o7 - a.o7) || (b.o30 - a.o30) || (b.est_stock - a.est_stock) || a.msku.localeCompare(b.msku); });
+    var shown = showAll ? list : list.slice(0, PAGE);
+    $('tbody').innerHTML = shown.length ? shown.map(rowHtml).join('') +
+      (list.length > shown.length ? '<tr class="more-row"><td colspan="9"><button class="link-btn" id="show-all">Show all ' + list.length + '</button></td></tr>' : '')
+      : '<tr class="empty-row"><td colspan="9">' + (filter === 'action' ? 'Nothing needs action 🎉' : 'No SKUs here') + '</td></tr>';
+  }
+
+  // ════════════ SAVE TAGS (400 ms debounce per row) ════════════
+  var saveTimers = {};
+  function scheduleSave(tr) {
+    var sku = tr.dataset.sku, s = bySku[sku]; if (!s) return;
+    s.reason = tr.querySelector('.in-reason').value;
+    s.note = tr.querySelector('.in-note').value;
+    var fx = tr.querySelector('.in-fixed');
+    if (!s.reason) s.fixed_at = null;
+    else if (fx) s.fixed_at = fx.checked ? (s.fixed_at || new Date().toISOString()) : null;
+    clearTimeout(saveTimers[sku]);
+    saveTimers[sku] = setTimeout(function () {
+      api('lcVlddTag', { msku: sku, reason: s.reason, note: s.note, fixed: !!s.fixed_at }).then(function (r) {
+        if (!r || !r.ok) throw new Error((r && r.error) || 'Save failed');
+        s.updated_by = (function () { try { var x = JSON.parse(localStorage.getItem('tm_session_v1') || 'null'); return x && (x.display_name || x.username); } catch (e) { return ''; } })();
+        s.updated_at = new Date().toISOString().slice(0, 19).replace('T', ' ');
+        toast('✓ Saved ' + sku, 'ok');
+        renderCards();
+      }).catch(function (e) { toast('Could not save ' + sku + ' — ' + e.message, 'err'); });
+    }, 400);
+  }
+  $('tbody').addEventListener('change', function (e) {
+    var tr = e.target.closest('tr[data-sku]'); if (!tr || !canEdit()) return;
+    scheduleSave(tr);
+    // Reason or fixed changed → redraw that row (shows/hides the Fixed tick, status pill)
+    if (e.target.classList.contains('in-reason') || e.target.classList.contains('in-fixed')) {
+      tr.outerHTML = rowHtml(bySku[tr.dataset.sku]);
+    }
+  });
+  $('tbody').addEventListener('input', function (e) {
+    if (!e.target.classList.contains('in-note')) return;
+    var tr = e.target.closest('tr[data-sku]'); if (tr && canEdit()) scheduleSave(tr);
+  });
+  $('tbody').addEventListener('click', function (e) {
+    if (e.target.id === 'show-all') { showAll = true; renderTable(); }
+  });
+
+  document.querySelectorAll('.chip-filter').forEach(function (c) {
+    c.addEventListener('click', function () { filter = c.dataset.f; showAll = false; renderCards(); renderTable(); });
+  });
+  document.querySelectorAll('.stat-card[data-filter]').forEach(function (c) {
+    c.addEventListener('click', function () { filter = c.dataset.filter; showAll = false; renderCards(); renderTable(); });
+  });
+  var qTimer;
+  $('q').addEventListener('input', function () { clearTimeout(qTimer); qTimer = setTimeout(function () { query = $('q').value.trim(); renderTable(); }, 200); });
+  $('btn-refresh').addEventListener('click', load);
+
+  // ════════════ GATEPASS DAYS ════════════
+  function daysList() {
+    var done = {}; (D.gpDone || []).forEach(function (g) { done[g.event_date] = g; });
+    var by = {};
+    D.orderLines.forEach(function (o) {
+      var d = by[o.date] = by[o.date] || { date: o.date, units: 0, skus: 0 };
+      d.units += o.qty; d.skus++;
+    });
+    return Object.keys(by).sort().reverse().slice(0, 30).map(function (k) { by[k].done = done[k] || null; return by[k]; });
+  }
+  function renderDays() {
+    var days = daysList();
+    $('gp-days').innerHTML = days.length ? days.map(function (d) {
+      return '<div class="gp-day' + (d.done ? ' done' : '') + (selDays[d.date] ? ' sel' : '') + '" data-date="' + d.date + '">' +
+        '<span class="d">' + shortDate(d.date) + '</span>' +
+        '<span class="u">' + fmt(d.units) + ' units · ' + d.skus + ' SKU' + (d.skus === 1 ? '' : 's') + '</span>' +
+        '<span class="s">' + (d.done ? '✓ ' + esc(d.done.gatepass_code) : 'Pending') + '</span>' +
+        (d.done && canEdit() ? '<button class="link-btn undo" data-undo="' + d.date + '" title="Mark as not done">Undo</button>' : '') +
+      '</div>';
+    }).join('') : '<span class="muted">No VLDD orders in the last 60 days 🎉</span>';
+    var sel = Object.keys(selDays).filter(function (k) { return selDays[k]; });
+    var units = days.filter(function (d) { return selDays[d.date]; }).reduce(function (a, d) { return a + d.units; }, 0);
+    var pending = days.filter(function (d) { return !d.done; }).length;
+    $('gp-hint').textContent = sel.length ? sel.length + ' day(s) picked · ' + fmt(units) + ' units'
+      : pending ? pending + ' pending day(s) — tap to pick' : 'All days have a gatepass ✓';
+    $('btn-gp').disabled = !sel.length || !canEdit();
+  }
+  $('gp-days').addEventListener('click', function (e) {
+    var u = e.target.closest('[data-undo]');
+    if (u) {
+      if (!confirm('Mark ' + shortDate(u.dataset.undo) + ' as NOT done? (Use only if the gatepass was not made in UC.)')) return;
+      api('lcVlddGpMark', { dates: [u.dataset.undo], undo: true }).then(function (r) {
+        if (!r || !r.ok) throw new Error((r && r.error) || 'Failed');
+        D.gpDone = D.gpDone.filter(function (g) { return g.event_date !== u.dataset.undo; }); renderDays();
+      }).catch(function (err) { toast(err.message, 'err'); });
+      return;
+    }
+    var c = e.target.closest('.gp-day'); if (!c || c.classList.contains('done')) return;
+    selDays[c.dataset.date] = !selDays[c.dataset.date]; renderDays();
+  });
+
+  // ── Seller SKU → UC lines, with the VLDD rules ──
+  // Returns [{ sku, qty, note, level }] — level: ok | warn | bad
+  function resolve(msku, qty) {
+    var o = OVERRIDES[msku];
+    if (o && o.parts) return o.parts.map(function (p) { return { sku: p[0], qty: p[1] * qty, note: 'Override → ' + o.uc + ' (bundle)', level: 'warn' }; });
+    var uc, note = '';
+    if (o) { uc = o.uc; note = 'Override'; }
+    else if (KEEP_AS_IS.indexOf(msku) !== -1) { return [{ sku: msku, qty: qty, note: 'Kept as-is (unlinked by choice)', level: 'warn' }]; }
+    else {
+      uc = (bySku[msku] && bySku[msku].uc_sku) || '';
+      if (!uc) return [{ sku: msku, qty: qty, note: 'No UC SKU found — check', level: 'bad' }];
+      if (isPlaceholder(uc)) {
+        // Block-*/Unlinked-*: use the seller SKU itself if it is a real UC item
+        if (ucItem[msku] === 1) { note = 'Was ' + uc + ' → seller SKU used (it is a UC item)'; uc = msku; }
+        else return [{ sku: uc, qty: qty, note: 'Placeholder ' + uc + ' — fix before upload', level: 'bad' }];
+      }
+    }
+    if (!(o && o.simple) && bundleOf[uc]) {
+      return bundleOf[uc].map(function (c) {
+        var sku = (o && o.replace && o.replace[c.sku]) || c.sku;
+        return { sku: sku, qty: c.qty * qty, note: (note ? note + ' · ' : '') + 'From bundle ' + uc, level: 'warn' };
+      });
+    }
+    var lv = note ? 'warn' : 'ok';
+    if (/^bundle-/i.test(uc)) { note = (note ? note + ' · ' : '') + 'Bundle-* SKU'; lv = 'warn'; }
+    if (ucItem[uc] === 0) { note = (note ? note + ' · ' : '') + 'Disabled in UC'; lv = 'bad'; }
+    else if (!(uc in ucItem)) { note = (note ? note + ' · ' : '') + 'Not in UC item master'; lv = 'bad'; }
+    return [{ sku: uc, qty: qty, note: note, level: lv }];
+  }
+
+  var GP = null; // current preview
+  function buildGp() {
+    var dates = Object.keys(selDays).filter(function (k) { return selDays[k]; }).sort();
+    var agg = {}, order = [];
+    D.orderLines.filter(function (o) { return selDays[o.date]; }).forEach(function (o) {
+      resolve(o.msku, o.qty).forEach(function (l) {
+        var a = agg[l.sku];
+        if (!a) { a = agg[l.sku] = { sku: l.sku, qty: 0, from: {}, notes: {}, level: 'ok' }; order.push(l.sku); }
+        a.qty += l.qty; a.from[o.msku] = (a.from[o.msku] || 0) + o.qty;
+        if (l.note) a.notes[l.note] = 1;
+        if (l.level === 'bad' || (l.level === 'warn' && a.level === 'ok')) a.level = l.level;
+      });
+    });
+    var lines = order.map(function (k) {
+      var a = agg[k], e3 = D.e3 && k in D.e3 ? D.e3[k] : null;
+      if (e3 != null && e3 < a.qty) { a.notes['E3 short by ' + (a.qty - e3)] = 1; a.level = 'bad'; }
+      a.e3 = e3; return a;
+    }).sort(function (x, y) { return ({ bad: 0, warn: 1, ok: 2 }[x.level] - { bad: 0, warn: 1, ok: 2 }[y.level]) || x.sku.localeCompare(y.sku); });
+    var units = {}; D.orderLines.forEach(function (o) { if (selDays[o.date]) units[o.date] = (units[o.date] || 0) + o.qty; });
+    GP = { dates: dates, lines: lines, units: units };
+  }
+  function openGp() {
+    buildGp();
+    var bad = GP.lines.filter(function (l) { return l.level === 'bad'; }).length;
+    var warn = GP.lines.filter(function (l) { return l.level === 'warn'; }).length;
+    var total = GP.lines.reduce(function (a, l) { return a + l.qty; }, 0);
+    $('gp-sub').textContent = 'VLDD orders of ' + GP.dates.map(shortDate).join(', ') + ' · deduct from E3 (industrialtoolsandhardware)';
+    $('gp-sum').innerHTML = '<span><b>' + GP.lines.length + '</b> UC SKUs</span><span><b>' + fmt(total) + '</b> units</span>' +
+      '<span class="' + (bad ? 'bad' : '') + '"><b>' + bad + '</b> to fix</span><span class="' + (warn ? 'warn' : '') + '"><b>' + warn + '</b> check (override / bundle)</span>';
+    $('gp-tbody').innerHTML = GP.lines.map(function (l) {
+      return '<tr><td><span class="sku-code">' + esc(l.sku) + '</span></td><td class="num"><b>' + l.qty + '</b></td>' +
+        '<td class="num">' + (l.e3 == null ? '–' : fmt(l.e3)) + '</td>' +
+        '<td>' + Object.keys(l.from).map(function (m) { return '<span class="from-list">' + esc(m) + ' × ' + l.from[m] + '</span>'; }).join('') + '</td>' +
+        '<td>' + (Object.keys(l.notes).length ? Object.keys(l.notes).map(function (n) { return '<span class="flag ' + (l.level === 'bad' ? 'bad' : 'warn') + '">' + esc(n) + '</span>'; }).join('') : '<span class="flag ok">OK</span>') + '</td></tr>';
+    }).join('');
+    $('gp-modal').hidden = false;
+    $('gp-code').focus();
+  }
+  function csv() {
+    var code = $('gp-code').value.trim();
+    if (!code) { toast('Enter the gatepass code first', 'err'); $('gp-code').focus(); return null; }
+    var rows = [['Gatepass Code', 'Item Or Sku Code', 'Qty', 'Inventory Type', 'Unit Price', 'Shelf Code', 'Batch Code', 'Force Allocate']];
+    GP.lines.forEach(function (l) { rows.push([code, l.sku, l.qty, 'GOOD_INVENTORY', 100, '', '', '']); });
+    return rows.map(function (r) { return r.map(function (v) { v = String(v); return /[",\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; }).join(','); }).join('\n');
+  }
+  $('btn-gp').addEventListener('click', openGp);
+  $('gp-cancel').addEventListener('click', function () { $('gp-modal').hidden = true; });
+  $('gp-csv').addEventListener('click', function () {
+    var c = csv(); if (!c) return;
+    var a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([c], { type: 'text/csv' }));
+    a.download = 'VLDD-gatepass-' + $('gp-code').value.trim() + '-' + GP.dates[0] + (GP.dates.length > 1 ? '_to_' + GP.dates[GP.dates.length - 1] : '') + '.csv';
+    a.click(); setTimeout(function () { URL.revokeObjectURL(a.href); }, 2000);
+  });
+  $('gp-done').addEventListener('click', function () {
+    var code = $('gp-code').value.trim();
+    if (!code) { toast('Enter the gatepass code first', 'err'); $('gp-code').focus(); return; }
+    if (!confirm('Mark ' + GP.dates.length + ' day(s) as done with gatepass ' + code + '?\nDo this only after the gatepass is created in UC.')) return;
+    $('gp-done').disabled = true;
+    api('lcVlddGpMark', { dates: GP.dates, gatepass_code: code, units: GP.units }).then(function (r) {
+      if (!r || !r.ok) throw new Error((r && r.error) || 'Failed');
+      GP.dates.forEach(function (d) {
+        D.gpDone = D.gpDone.filter(function (g) { return g.event_date !== d; });
+        D.gpDone.push({ event_date: d, gatepass_code: code, units: GP.units[d] });
+      });
+      selDays = {}; $('gp-modal').hidden = true; renderDays(); toast('✓ Marked done · ' + code, 'ok');
+    }).catch(function (e) { toast(e.message, 'err'); }).then(function () { $('gp-done').disabled = false; });
+  });
+
+  // Role arrives from the auth block — re-render so viewers get read-only controls
+  window.LC_onRole = function () {
+    document.querySelectorAll('.needs-edit').forEach(function (b) { b.hidden = !canEdit(); });
+    if (D) render();
+  };
+  window.LC_onRole();
+
+  load();
+})();
+</script>
+</body>
+</html>
