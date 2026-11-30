@@ -611,6 +611,12 @@ table.gp-tbl { width: 100%; border-collapse: collapse; font-size: 13px; }
 .push-note { font-size: 11.5px; color: var(--text-secondary); margin-top: 10px; text-align: right; }
 .err-box { margin-top: 12px; font-size: 12px; color: var(--c-red); background: var(--c-red-dim); border: 1px solid var(--c-red-border); border-radius: var(--radius-sm); padding: 8px 12px; }
 .err-box[hidden] { display: none; }
+/* Create stock transfer (30-Nov-2026) */
+.ct-hint { font-size: 12px; margin-top: 8px; min-height: 16px; }
+.ct-num { width: 80px; height: 34px; text-align: right; }
+.ct-over td { background: var(--c-red-dim); }
+.ct-loose-link { background: none; border: 0; padding: 0; color: var(--text-muted, inherit); font-size: 12px; text-decoration: underline; cursor: pointer; }
+.ct-x { background: none; border: 0; color: var(--c-red); font-size: 18px; cursor: pointer; line-height: 1; }
 
 /* Register */
 .reg-toolbar { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-bottom: 12px; }
@@ -1014,6 +1020,42 @@ button[hidden] { display: none !important; }
       </table>
     </div>
   </div>
+  <!-- Create stock transfer in UC (30-Nov-2026): pick SKU + boxes → STOCK_TRANSFER G4 → E3 via SK's UC API -->
+  <div class="panel" id="ct-panel">
+    <div class="panel-head">
+      <div class="panel-title">Create stock transfer <span class="muted" style="font-size:12px;font-weight:500">G4 → E3 · full boxes (loose pcs only as an exception)</span></div>
+    </div>
+    <div class="add-bar" style="grid-template-columns: 1fr 120px auto">
+      <div>
+        <label class="field-label" for="ct-sku">SKU</label>
+        <input class="field" id="ct-sku" list="ct-skus" placeholder="Type UC SKU or product name" autocomplete="off">
+        <datalist id="ct-skus"></datalist>
+      </div>
+      <div>
+        <label class="field-label" for="ct-boxes">Boxes</label>
+        <input class="field" id="ct-boxes" type="number" min="1" step="1" inputmode="numeric" placeholder="0">
+      </div>
+      <button class="btn-ghost" id="ct-add">Add</button>
+    </div>
+    <div class="ct-hint muted" id="ct-hint"></div>
+    <div id="ct-lines-box" hidden>
+      <div class="tbl-wrap" style="margin-top:14px">
+        <table class="gp-tbl">
+          <thead><tr><th>#</th><th>UC SKU</th><th class="num">Qty/box</th><th class="num">Boxes</th><th class="num">Loose pcs</th><th class="num">Qty (pcs)</th><th class="num">Free in G4</th><th></th></tr></thead>
+          <tbody id="ct-lines"></tbody>
+        </table>
+      </div>
+      <div class="summary-bar">
+        <div class="summary-stats" id="ct-sum"></div>
+        <div class="actions">
+          <button class="btn-ghost" id="ct-clear">Clear</button>
+          <button class="btn-primary" id="ct-create" disabled>Create gatepass in UC</button>
+        </div>
+      </div>
+    </div>
+    <div class="err-box" id="ct-err" hidden></div>
+  </div>
+
   <div class="panel">
     <div class="panel-head">
       <div class="panel-title">Print UC gatepass</div>
@@ -1193,6 +1235,7 @@ button[hidden] { display: none !important; }
           (D.inward.oldest ? ' · oldest ' + new Date(D.inward.oldest).toLocaleDateString('en-IN', { day: '2-digit', month: 'short' }) : '');
       } else { $('stat-pos').textContent = '—'; $('stat-pos-sub').textContent = 'PO data not available'; }
       setStatus('UC synced ' + (D.syncedAt ? timeAgo(D.syncedAt) : '—'));
+      ctRefresh();               // Create stock transfer: SKU list + free stock
       if (cur) renderGatepass(); // refresh Qty/box once stock arrives
       renderSection();
     }).catch(function (e) { setStatus('Could not load — ' + e.message, true); });
@@ -1206,9 +1249,11 @@ button[hidden] { display: none !important; }
   document.querySelector('.g4-stats').addEventListener('click', function (e) {
     var c = e.target.closest('.sec-card'); if (!c) return;
     sec = c.getAttribute('data-sec');
-    var tag = e.target.closest('[data-f]');
-    if (tag) {
-      g4NoPpcOnly = tag.getAttribute('data-f') === 'noppc'; g4LooseOnly = tag.getAttribute('data-f') === 'loose';
+    // A tag (⚠ without Qty/box · with loose qty) opens G4 stock filtered to it; a click anywhere
+    // else on the card opens the full list (clears those filters) — 30-Nov-2026
+    var tag = e.target.closest('[data-f]'), f = tag ? tag.getAttribute('data-f') : '';
+    if (sec === 'g4') {
+      g4NoPpcOnly = f === 'noppc'; g4LooseOnly = f === 'loose';
       $('g4-noppc').classList.toggle('active', g4NoPpcOnly); $('g4-loose').classList.toggle('active', g4LooseOnly);
     }
     renderSection();
@@ -1394,6 +1439,138 @@ button[hidden] { display: none !important; }
     }).join('');
     $('gp-sum').innerHTML = '<span>Lines <b>' + g.items.length + '</b></span><span>Boxes <b>' + fmt(totalBoxes) + (loose ? ' + ' + loose + ' loose' : '') +
       '</b></span><span>Total qty <b>' + fmt(totalQty) + '</b></span>';
+  }
+
+  // ════════════ CREATE STOCK TRANSFER (30-Nov-2026) ════════════
+  // Team picks SKU + boxes; qty = boxes × Qty/box (+ loose pcs only as an exception).
+  // Saved as our draft (g4gpSave, dest E3 = STOCK_TRANSFER to industrialtoolsandhardware),
+  // then pushed to UC through SK's API (g4gpPush). The UC code comes back at once and
+  // opens below with the usual Print PDF / Labels.
+  // "Free in G4" = the page's G4 figure (already minus open gatepasses), same as the G4 card.
+  var ct = { lines: [], draftId: 0, armed: null };
+  function ctFree(sku) { var s = bySku[sku]; return s ? s.g4 : 0; }
+  function ctQty(l) { return (l.ppc ? l.boxes * l.ppc : 0) + (l.loose || 0); }
+  function ctRefresh() {
+    // G4 SKUs with stock, enabled, not bundles — biggest first
+    var list = D.stock.filter(function (s) { return s.g4 > 0 && s.enabled && !(D.bundles && D.bundles[s.sku]); })
+      .sort(function (a, b) { return b.g4 - a.g4; });
+    $('ct-skus').innerHTML = list.map(function (s) {
+      return '<option value="' + esc(s.sku) + '">' + esc((s.name && s.name !== s.sku ? s.name + ' · ' : '') + boxesText(s.g4, s.ppc) + ' free') + '</option>';
+    }).join('');
+    ctRender();
+  }
+  function ctPickSku() {
+    var v = $('ct-sku').value.trim(), s = bySku[v];
+    if (!s) { $('ct-hint').textContent = v ? 'Pick a SKU from the list' : ''; return null; }
+    $('ct-hint').innerHTML = s.ppc
+      ? 'Qty/box <b>' + s.ppc + '</b> · free in G4 <b>' + boxesText(s.g4, s.ppc) + '</b> (' + fmt(s.g4) + ' pcs)'
+      : '<span class="flag warn">No Qty/box</span> enter pcs as loose · free in G4 <b>' + fmt(s.g4) + ' pcs</b>';
+    return s;
+  }
+  $('ct-sku').addEventListener('input', ctPickSku);
+  $('ct-sku').addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); $('ct-boxes').focus(); } });
+  $('ct-boxes').addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); ctAdd(); } });
+  $('ct-add').addEventListener('click', ctAdd);
+  function ctAdd() {
+    var s = ctPickSku(); if (!s) { toast('Pick a SKU from the list', 'err'); return; }
+    var boxes = Math.floor(Number($('ct-boxes').value) || 0);
+    if (s.ppc && boxes <= 0) { toast('Enter the number of boxes', 'err'); $('ct-boxes').focus(); return; }
+    var l = ct.lines.filter(function (x) { return x.sku === s.sku; })[0];
+    if (l) l.boxes += s.ppc ? boxes : 0;
+    else ct.lines.push({ sku: s.sku, ppc: s.ppc || null, boxes: s.ppc ? boxes : 0, loose: 0, showLoose: !s.ppc });
+    $('ct-sku').value = ''; $('ct-boxes').value = ''; $('ct-hint').textContent = '';
+    ctDisarm(); ctRender(); $('ct-sku').focus();
+  }
+  function ctRender() {
+    $('ct-lines-box').hidden = !ct.lines.length;
+    var boxes = 0, qty = 0, loose = 0, over = false;
+    $('ct-lines').innerHTML = ct.lines.map(function (l, n) {
+      var q = ctQty(l), free = ctFree(l.sku), bad = q > free, s = bySku[l.sku] || {};
+      boxes += l.boxes; qty += q; loose += l.loose || 0; if (bad || q <= 0) over = true;
+      return '<tr' + (bad ? ' class="ct-over"' : '') + '><td class="muted">' + (n + 1) + '</td>' +
+        '<td><span class="sku-code">' + esc(l.sku) + '</span>' + (s.name && s.name !== l.sku ? '<span class="sku-name">' + esc(s.name) + '</span>' : '') + '</td>' +
+        '<td class="num">' + (l.ppc || '<span class="flag warn">No Qty/box</span>') + '</td>' +
+        '<td class="num">' + (l.ppc ? '<input class="field ct-num" type="number" min="0" step="1" data-ct="boxes" data-i="' + n + '" value="' + l.boxes + '">' : '<span class="muted">—</span>') + '</td>' +
+        '<td class="num">' + (l.showLoose
+          ? '<input class="field ct-num" type="number" min="0" step="1" data-ct="loose" data-i="' + n + '" value="' + (l.loose || 0) + '">'
+          : '<button type="button" class="ct-loose-link" data-ctl="' + n + '" title="Only as an exception">+ loose</button>') + '</td>' +
+        '<td class="num"><b>' + fmt(q) + '</b></td>' +
+        '<td class="num">' + (bad ? '<span class="flag bad">only ' + fmt(free) + '</span>' : fmt(free)) + '</td>' +
+        '<td><button type="button" class="ct-x" data-ctx="' + n + '" title="Remove">×</button></td></tr>';
+    }).join('');
+    $('ct-sum').innerHTML = '<span>Lines <b>' + ct.lines.length + '</b></span><span>Boxes <b>' + fmt(boxes) + (loose ? ' + ' + loose + ' loose' : '') +
+      '</b></span><span>Total qty <b>' + fmt(qty) + '</b></span>';
+    $('ct-create').disabled = !ct.lines.length || over;
+  }
+  $('ct-lines').addEventListener('input', function (e) {
+    var k = e.target.getAttribute('data-ct'); if (!k) return;
+    var l = ct.lines[+e.target.getAttribute('data-i')]; if (!l) return;
+    l[k] = Math.max(0, Math.floor(Number(e.target.value) || 0));
+    ctDisarm();
+    // keep focus while typing: update totals/flags without rebuilding inputs
+    var row = e.target.closest('tr'), q = ctQty(l), free = ctFree(l.sku);
+    row.classList.toggle('ct-over', q > free);
+    row.children[5].innerHTML = '<b>' + fmt(q) + '</b>';
+    row.children[6].innerHTML = q > free ? '<span class="flag bad">only ' + fmt(free) + '</span>' : fmt(free);
+    var boxes = 0, qty = 0, loose = 0, bad = false;
+    ct.lines.forEach(function (x) { var xq = ctQty(x); boxes += x.boxes; qty += xq; loose += x.loose || 0; if (xq > ctFree(x.sku) || xq <= 0) bad = true; });
+    $('ct-sum').innerHTML = '<span>Lines <b>' + ct.lines.length + '</b></span><span>Boxes <b>' + fmt(boxes) + (loose ? ' + ' + loose + ' loose' : '') +
+      '</b></span><span>Total qty <b>' + fmt(qty) + '</b></span>';
+    $('ct-create').disabled = bad;
+  });
+  $('ct-lines').addEventListener('click', function (e) {
+    var x = e.target.getAttribute('data-ctx'), lz = e.target.getAttribute('data-ctl');
+    if (x != null) { ct.lines.splice(+x, 1); ctDisarm(); ctRender(); }
+    if (lz != null) { ct.lines[+lz].showLoose = true; ctRender(); var i = document.querySelector('[data-ct="loose"][data-i="' + lz + '"]'); if (i) { i.focus(); i.select(); } }
+  });
+  $('ct-clear').addEventListener('click', function () {
+    // A failed attempt leaves our draft holding stock — drop it so it doesn't block the next one
+    if (ct.draftId) api('g4gpDiscard', { id: ct.draftId }).catch(function () {});
+    ct.lines = []; ct.draftId = 0; ctDisarm(); $('ct-err').hidden = true; ctRender(); });
+  // Two-step button: first click arms it (shows the total), second click creates in UC.
+  function ctDisarm() {
+    if (ct.armed) { clearTimeout(ct.armed); ct.armed = null; }
+    $('ct-create').textContent = 'Create gatepass in UC';
+  }
+  $('ct-create').addEventListener('click', function () {
+    var b = this;
+    if (!ct.armed) {
+      var q = ct.lines.reduce(function (a, l) { return a + ctQty(l); }, 0);
+      b.textContent = 'Confirm — create in UC (' + ct.lines.length + ' SKU' + (ct.lines.length === 1 ? '' : 's') + ', ' + fmt(q) + ' pcs)';
+      ct.armed = setTimeout(ctDisarm, 5000);
+      return;
+    }
+    ctDisarm(); ctCreate(b);
+  });
+  function ctCreate(b) {
+    var items = ct.lines.map(function (l) { return { sku: l.sku, qty: ctQty(l), ppc: l.ppc }; });
+    b.disabled = true; b.textContent = 'Creating in UC…'; $('ct-err').hidden = true;
+    // Re-saving the same draft on a retry, so a failed push never leaves a second draft behind
+    api('g4gpSave', { id: ct.draftId || undefined, destKey: 'E3', reference: '', purpose: 'Stock transfer G4 → E3', items: items })
+      .then(function (res) {
+        if (!res.ok) throw new Error(res.error);
+        ct.draftId = res.gatepass.id;
+        return api('g4gpPush', { id: ct.draftId });
+      })
+      .then(function (res) {
+        if (!res.ok) {
+          var msg = res.error + (res.blockers ? ' — ' + res.blockers.join(' · ') : '');
+          throw new Error(msg);
+        }
+        toast('Created in UC: ' + res.ucCode, 'ok');
+        // Open it straight away with Print / Labels — from our own lines (the UC sync takes ~15 min)
+        showGatepass({ code: res.ucCode, status: 'CREATED', type: 'STOCK_TRANSFER', to_party: 'E3 · industrialtoolsandhardware',
+          to_party_code: 'industrialtoolsandhardware', created: new Date().toISOString(), reference: '', source: 'uc-live',
+          username: ($('user-name-display').textContent || '').trim(),
+          items: items.map(function (i) { return { sku: i.sku, qty: i.qty, hsn: '', received: null }; }) }, false);
+        ct.lines = []; ct.draftId = 0; ctRender();
+        loadCards();   // Pending transfers + G4 free stock
+      })
+      .catch(function (e) {
+        $('ct-err').textContent = "Couldn't create the gatepass: " + e.message + (ct.draftId ? ' — nothing was created in UC; press Create again to retry.' : '');
+        $('ct-err').hidden = false;
+      })
+      .then(function () { b.disabled = !ct.lines.length; if (ct.lines.length) b.textContent = 'Create gatepass in UC'; });
   }
 
   // ════════════ PDF — our gatepass format (A4) ════════════
