@@ -613,6 +613,20 @@ table.gp-tbl { width: 100%; border-collapse: collapse; font-size: 13px; }
 .err-box[hidden] { display: none; }
 /* Create stock transfer (30-Nov-2026) */
 #ct-panel { position: relative; }
+/* SKU search dropdown (30-Nov-2026) — replaces the browser's datalist */
+.ct-combo { position: relative; }
+.ct-pop { position: absolute; left: 0; right: 0; top: calc(100% + 6px); z-index: 20; max-height: 360px; overflow-y: auto;
+  background: var(--bg-raised); border: 1px solid var(--border-default); border-radius: var(--radius-md); box-shadow: 0 12px 32px rgba(0,0,0,.35); padding: 4px; }
+.ct-pop[hidden] { display: none; }
+.ct-opt { display: grid; grid-template-columns: 1fr auto; gap: 2px 14px; align-items: center; padding: 8px 10px; border-radius: var(--radius-sm); cursor: pointer; }
+.ct-opt.on, .ct-opt:hover { background: var(--bg-hover); }
+.ct-opt.on { box-shadow: inset 3px 0 0 var(--accent); }
+.ct-opt .o-sku { font-weight: 700; color: var(--text-primary); font-size: 13.5px; }
+.ct-opt .o-name { grid-column: 1; font-size: 12px; color: var(--text-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ct-opt .o-free { grid-row: 1 / span 2; grid-column: 2; text-align: right; font-size: 13px; font-weight: 700; color: var(--text-primary); white-space: nowrap; }
+.ct-opt .o-free small { display: block; font-size: 11px; font-weight: 500; color: var(--text-muted); }
+.ct-opt mark { background: var(--accent-dim); color: inherit; border-radius: 3px; padding: 0 1px; }
+.ct-pop .o-empty, .ct-pop .o-more { padding: 10px; font-size: 12px; color: var(--text-muted); text-align: center; }
 .ct-busy { position: absolute; inset: 0; z-index: 5; border-radius: inherit; display: flex; flex-direction: column; gap: 10px; align-items: center; justify-content: center;
   background: rgba(24,24,24,.2); -webkit-backdrop-filter: blur(2px); backdrop-filter: blur(2px); opacity: 0; pointer-events: none; transition: opacity .15s; }
 .ct-busy.on { opacity: 1; pointer-events: all; cursor: progress; }
@@ -1039,8 +1053,10 @@ button[hidden] { display: none !important; }
     <div class="add-bar" style="grid-template-columns: 1fr 120px auto">
       <div>
         <label class="field-label" for="ct-sku">SKU</label>
-        <input class="field" id="ct-sku" list="ct-skus" placeholder="Type UC SKU or product name" autocomplete="off">
-        <datalist id="ct-skus"></datalist>
+        <div class="ct-combo">
+          <input class="field" id="ct-sku" placeholder="Type UC SKU or product name" autocomplete="off" role="combobox" aria-expanded="false" aria-controls="ct-pop">
+          <div class="ct-pop" id="ct-pop" role="listbox" hidden></div>
+        </div>
       </div>
       <div>
         <label class="field-label" for="ct-boxes">Boxes</label>
@@ -1469,9 +1485,8 @@ button[hidden] { display: none !important; }
     // G4 SKUs with stock, enabled, not bundles — biggest first
     var list = D.stock.filter(function (s) { return s.g4 > 0 && s.enabled && !(D.bundles && D.bundles[s.sku]); })
       .sort(function (a, b) { return b.g4 - a.g4; });
-    $('ct-skus').innerHTML = list.map(function (s) {
-      return '<option value="' + esc(s.sku) + '">' + esc((s.name && s.name !== s.sku ? s.name + ' · ' : '') + boxesText(s.g4, s.ppc) + ' free') + '</option>';
-    }).join('');
+    ct.skuList = list;
+    if (!$('ct-pop').hidden) ctPopRender();
     ctBusy('');   // SKU list ready
     ctRender();
   }
@@ -1483,8 +1498,66 @@ button[hidden] { display: none !important; }
       : '<span class="flag warn">No Qty/box</span> enter pcs as loose · free in G4 <b>' + fmt(s.g4) + ' pcs</b>';
     return s;
   }
-  $('ct-sku').addEventListener('input', ctPickSku);
-  $('ct-sku').addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); $('ct-boxes').focus(); } });
+  // ── SKU search dropdown: matches SKU or name (every typed word must match), best first ──
+  var ctSel = 0, ctHits = [];
+  function ctHl(text, words) {
+    var out = esc(text);
+    words.forEach(function (w) {
+      if (!w) return;
+      out = out.replace(new RegExp('(' + w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + ')', 'ig'), '<mark>$1</mark>');
+    });
+    return out;
+  }
+  function ctPopRender() {
+    var q = $('ct-sku').value.trim().toLowerCase(), words = q.split(/\s+/).filter(Boolean);
+    var list = ct.skuList || [];
+    ctHits = list.filter(function (s) {
+      var hay = (s.sku + ' ' + (s.name || '')).toLowerCase();
+      return words.every(function (w) { return hay.indexOf(w) !== -1; });
+    });
+    if (q) ctHits.sort(function (a, b) {   // SKU starting with the text first, then SKU containing it, then name matches
+      var ra = a.sku.toLowerCase().indexOf(q) === 0 ? 0 : a.sku.toLowerCase().indexOf(q) !== -1 ? 1 : 2;
+      var rb = b.sku.toLowerCase().indexOf(q) === 0 ? 0 : b.sku.toLowerCase().indexOf(q) !== -1 ? 1 : 2;
+      return ra - rb || b.g4 - a.g4;
+    });
+    var shown = ctHits.slice(0, 60);
+    ctSel = Math.min(ctSel, Math.max(shown.length - 1, 0));
+    $('ct-pop').innerHTML = shown.length ? shown.map(function (s, i) {
+      var added = ct.lines.some(function (l) { return l.sku === s.sku; });
+      return '<div class="ct-opt' + (i === ctSel ? ' on' : '') + '" role="option" data-i="' + i + '">' +
+        '<span class="o-sku">' + ctHl(s.sku, words) + (added ? ' <span class="flag ok">added</span>' : '') + (!s.ppc ? ' <span class="flag warn">No Qty/box</span>' : '') + '</span>' +
+        '<span class="o-free">' + (s.ppc ? fmt(Math.floor(s.g4 / s.ppc)) + ' box' + (Math.floor(s.g4 / s.ppc) === 1 ? '' : 'es') + (s.g4 % s.ppc ? ' + ' + (s.g4 % s.ppc) : '') : fmt(s.g4) + ' pcs') +
+          '<small>' + fmt(s.g4) + ' pcs free' + (s.ppc ? ' · ' + s.ppc + '/box' : '') + '</small></span>' +
+        (s.name && s.name !== s.sku ? '<span class="o-name">' + ctHl(s.name, words) + '</span>' : '') + '</div>';
+    }).join('') + (ctHits.length > shown.length ? '<div class="o-more">' + (ctHits.length - shown.length) + ' more — keep typing to narrow</div>' : '')
+      : '<div class="o-empty">' + (list.length ? 'No SKU with G4 stock matches "' + esc(q) + '"' : 'SKU list still loading…') + '</div>';
+    ctPopShow(true);
+  }
+  function ctPopShow(on) { $('ct-pop').hidden = !on; $('ct-sku').setAttribute('aria-expanded', on ? 'true' : 'false'); }
+  function ctChoose(i) {
+    var s = ctHits[i]; if (!s) return;
+    $('ct-sku').value = s.sku; ctPopShow(false); ctPickSku();
+    $('ct-boxes').focus(); $('ct-boxes').select();
+  }
+  $('ct-sku').addEventListener('input', function () { ctSel = 0; ctPopRender(); ctPickSku(); });
+  $('ct-sku').addEventListener('focus', function () { ctPopRender(); });
+  $('ct-sku').addEventListener('blur', function () { setTimeout(function () { ctPopShow(false); }, 150); });
+  $('ct-sku').addEventListener('keydown', function (e) {
+    var open = !$('ct-pop').hidden, n = Math.min(ctHits.length, 60);
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault(); if (!open) { ctPopRender(); return; } if (!n) return;
+      ctSel = (ctSel + (e.key === 'ArrowDown' ? 1 : -1) + n) % n;
+      [].forEach.call(document.querySelectorAll('#ct-pop .ct-opt'), function (el, i) { el.classList.toggle('on', i === ctSel); if (i === ctSel) el.scrollIntoView({ block: 'nearest' }); });
+    } else if (e.key === 'Enter') {
+      e.preventDefault();
+      if (open && n) ctChoose(ctSel); else if (bySku[$('ct-sku').value.trim()]) $('ct-boxes').focus();
+    } else if (e.key === 'Escape') { ctPopShow(false); }
+  });
+  // mousedown (not click) so the pick lands before the input's blur closes the list
+  $('ct-pop').addEventListener('mousedown', function (e) {
+    var o = e.target.closest('.ct-opt'); if (!o) return;
+    e.preventDefault(); ctChoose(+o.getAttribute('data-i'));
+  });
   $('ct-boxes').addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); ctAdd(); } });
   $('ct-add').addEventListener('click', ctAdd);
   function ctAdd() {
