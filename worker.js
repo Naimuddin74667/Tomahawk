@@ -1107,7 +1107,7 @@ async function saveUcSkuSnapshot(DB, skus, piecesPerCarton) {
 // Bundle-* placeholders. Edge-cached 10 min. Throws if Supabase can't be read.
 async function rsvLiveSimpleSkus(env) {
   const cache = caches.default;
-  const key = new Request('https://cache.internal/rsv-live-simple-skus-v2');
+  const key = new Request('https://cache.internal/rsv-live-simple-skus-v3');
   const hit = await cache.match(key);
   if (hit) return hit.json();
   const live = await ucEnabledSkusLive(env);
@@ -1130,7 +1130,23 @@ async function rsvLiveSimpleSkus(env) {
     return true;
   });
   if (!skus.length) throw new Error('No enabled simple SKUs found in Supabase');
-  const out = { skus, bundleSource: useNamingRule ? 'naming-rule' : 'uc_bundle_composition', fetchedAt: new Date().toISOString() };
+  // SKUs E3 holds an inventory record for (30-Nov-2026). A return can only be received
+  // into E3 against one of these — UC rejects the rest ("no inventory record in facility
+  // industrialtoolsandhardware"). null = couldn't read it; the page then skips the check.
+  let e3Skus = null;
+  try {
+    const base = env.SUPABASE_URL.replace(/\/$/, '') + '/rest/v1/uc_inventory_current?select=sku&facility=eq.E3';
+    const set = new Set();
+    for (let from = 0; from < 20000; from += 1000) {
+      const r = await fetch(base + '&limit=1000&offset=' + from, { headers: supabaseHeaders(env) });
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      const page = await r.json();
+      page.forEach(x => { if (x.sku) set.add(String(x.sku).trim()); });
+      if (page.length < 1000) break;
+    }
+    if (set.size) e3Skus = [...set];
+  } catch (e) { e3Skus = null; }
+  const out = { skus, e3Skus, bundleSource: useNamingRule ? 'naming-rule' : 'uc_bundle_composition', fetchedAt: new Date().toISOString() };
   await cache.put(key, new Response(JSON.stringify(out), { headers: { 'Content-Type': 'application/json', 'Cache-Control': 'public, max-age=600' } }));
   return out;
 }
