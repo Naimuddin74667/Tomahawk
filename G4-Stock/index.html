@@ -612,6 +612,15 @@ table.gp-tbl { width: 100%; border-collapse: collapse; font-size: 13px; }
 .err-box { margin-top: 12px; font-size: 12px; color: var(--c-red); background: var(--c-red-dim); border: 1px solid var(--c-red-border); border-radius: var(--radius-sm); padding: 8px 12px; }
 .err-box[hidden] { display: none; }
 /* Create stock transfer (30-Nov-2026) */
+#ct-panel { position: relative; }
+.ct-busy { position: absolute; inset: 0; z-index: 5; border-radius: inherit; display: flex; flex-direction: column; gap: 10px; align-items: center; justify-content: center;
+  background: rgba(24,24,24,.2); -webkit-backdrop-filter: blur(2px); backdrop-filter: blur(2px); opacity: 0; pointer-events: none; transition: opacity .15s; }
+.ct-busy.on { opacity: 1; pointer-events: all; cursor: progress; }
+.ct-busy .ring { width: 40px; height: 40px; border-radius: 50%; border: 4px solid rgba(247,166,0,.25); border-top-color: #F7A600;
+  animation: ct-spin .8s linear infinite; background: var(--surface, #fff); box-shadow: 0 2px 12px rgba(0,0,0,.15); }
+@keyframes ct-spin { to { transform: rotate(360deg); } }
+.ct-busy .msg { padding: 6px 14px; border-radius: 999px; font-size: 13px; font-weight: 600; color: var(--text, #1a1a1a);
+  background: var(--surface, #fff); box-shadow: 0 2px 12px rgba(0,0,0,.15); }
 .ct-hint { font-size: 12px; margin-top: 8px; min-height: 16px; }
 .ct-num { width: 80px; height: 34px; text-align: right; }
 .ct-over td { background: var(--c-red-dim); }
@@ -1022,6 +1031,8 @@ button[hidden] { display: none !important; }
   </div>
   <!-- Create stock transfer in UC (30-Nov-2026): pick SKU + boxes → STOCK_TRANSFER G4 → E3 via SK's UC API -->
   <div class="panel" id="ct-panel">
+    <!-- Busy buffer (same look as the Customer Care overlay): blurred + dimmed with a spinner, while the SKU list loads / a gatepass is being created -->
+    <div class="ct-busy on" id="ct-busy"><div class="ring"></div><div class="msg" id="ct-busy-msg">Loading SKU list…</div></div>
     <div class="panel-head">
       <div class="panel-title">Create stock transfer <span class="muted" style="font-size:12px;font-weight:500">G4 → E3 · full boxes (loose pcs only as an exception)</span></div>
     </div>
@@ -1238,7 +1249,7 @@ button[hidden] { display: none !important; }
       ctRefresh();               // Create stock transfer: SKU list + free stock
       if (cur) renderGatepass(); // refresh Qty/box once stock arrives
       renderSection();
-    }).catch(function (e) { setStatus('Could not load — ' + e.message, true); });
+    }).catch(function (e) { setStatus('Could not load — ' + e.message, true); ctBusy("Couldn't load the SKU list — refresh the page"); });
   }
   // Loose = G4 qty isn't a whole number of boxes
   function isLoose(s) { return !!s.ppc && s.g4 > 0 && s.g4 % s.ppc !== 0; }
@@ -1451,6 +1462,7 @@ button[hidden] { display: none !important; }
   // opens below with the usual Print PDF / Labels.
   // "Free in G4" = the page's G4 figure (already minus open gatepasses), same as the G4 card.
   var ct = { lines: [], draftId: 0, armed: null };
+  function ctBusy(msg) { $('ct-busy').classList.toggle('on', !!msg); if (msg) $('ct-busy-msg').textContent = msg; }
   function ctFree(sku) { var s = bySku[sku]; return s ? s.g4 : 0; }
   function ctQty(l) { return (l.ppc ? l.boxes * l.ppc : 0) + (l.loose || 0); }
   function ctRefresh() {
@@ -1460,6 +1472,7 @@ button[hidden] { display: none !important; }
     $('ct-skus').innerHTML = list.map(function (s) {
       return '<option value="' + esc(s.sku) + '">' + esc((s.name && s.name !== s.sku ? s.name + ' · ' : '') + boxesText(s.g4, s.ppc) + ' free') + '</option>';
     }).join('');
+    ctBusy('');   // SKU list ready
     ctRender();
   }
   function ctPickSku() {
@@ -1548,6 +1561,7 @@ button[hidden] { display: none !important; }
   function ctCreate(b) {
     var items = ct.lines.map(function (l) { return { sku: l.sku, qty: ctQty(l), ppc: l.ppc }; });
     b.disabled = true; b.textContent = 'Creating in UC…'; $('ct-err').hidden = true;
+    ctBusy('Creating gatepass in UC…');
     // Re-saving the same draft on a retry, so a failed push never leaves a second draft behind
     api('g4gpSave', { id: ct.draftId || undefined, destKey: 'E3', reference: '', purpose: 'Stock transfer G4 → E3', items: items })
       .then(function (res) {
@@ -1573,7 +1587,7 @@ button[hidden] { display: none !important; }
         $('ct-err').textContent = "Couldn't create the gatepass: " + e.message + (ct.draftId ? ' — nothing was created in UC; press Create again to retry.' : '');
         $('ct-err').hidden = false;
       })
-      .then(function () { b.disabled = !ct.lines.length; if (ct.lines.length) b.textContent = 'Create gatepass in UC'; });
+      .then(function () { ctBusy(''); b.disabled = !ct.lines.length; if (ct.lines.length) b.textContent = 'Create gatepass in UC'; });
   }
 
   // ════════════ PDF — our gatepass format (A4) ════════════
