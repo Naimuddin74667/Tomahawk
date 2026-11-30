@@ -13685,7 +13685,7 @@ async function g4gpLiveData(env) {
   (todayRows || []).forEach(r => { if (!todayCodes.has(r.gatepass_code) || r.created_at > todayCodes.get(r.gatepass_code)) todayCodes.set(r.gatepass_code, r.created_at); });
   const todayGp = { count: todayCodes.size, last: [...todayCodes.values()].sort().pop() || null };
   const stock = (inv.rows || []).map(r => ({
-    sku: r.skuCode, name: r.name || '', enabled: r.enabled !== false,
+    sku: r.skuCode, name: r.name || '', cat: r.categoryCode || '', enabled: r.enabled !== false,
     g4: Number(r.G4_stock) || 0, e3: Number(r.E3_stock) || 0,
     ppc: r.piecesPerCarton && /^\d+$/.test(String(r.piecesPerCarton)) ? Number(r.piecesPerCarton) : null
   }));
