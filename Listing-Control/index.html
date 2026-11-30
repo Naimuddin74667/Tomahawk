@@ -1085,6 +1085,7 @@ button[hidden] { display: none !important; }
         <div class="panel-title">VLDD orders · <span id="t-date">today</span> <span class="gp-code-pill">E3</span></div>
         <span class="st" id="t-status"></span>
       </div>
+      <div class="note-box" id="t-fresh" style="margin:0 0 12px"></div>
       <div class="toolbar" id="t-days"></div>
       <div class="err-box" id="gp-err" hidden></div>
       <div class="gp-sum" id="t-sum"></div>
@@ -1257,7 +1258,7 @@ button[hidden] { display: none !important; }
 
   // ════════════ LOAD ════════════
   function load() {
-    document.body.classList.add('sa-loading');
+    if (!D) document.body.classList.add('sa-loading'); // skeleton only on first load, not on auto-refresh
     setStatus('Loading VLDD data…');
     return api('lcVlddLoad').then(function (res) {
       if (!res || res.ok === false) throw new Error((res && res.error) || 'Load failed');
@@ -1478,6 +1479,19 @@ button[hidden] { display: none !important; }
     var info = dayInfo(tDay), isToday = tDay === D.today, closed = dayClosed(tDay);
     $('t-date').textContent = (isToday ? 'Today ' : '') + shortDate(tDay);
 
+    // How fresh is Amazon's VLDD data? (ledger sync) — gatepass must use data synced after 2 PM
+    var fr = $('t-fresh'), syncAt = D.syncedAt ? new Date(D.syncedAt) : null;
+    var syncIst = syncAt ? new Date(syncAt.getTime() + 330 * 60000) : null;
+    var afterCut = syncIst && syncIst.toISOString().slice(0, 10) === D.today && syncIst.getUTCHours() >= CUTOFF_HOUR;
+    var syncTxt = syncAt ? syncAt.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Kolkata' }) + ' (' + timeAgo(D.syncedAt) + ')' : 'unknown';
+    if (isToday && dayClosed(tDay) && !afterCut && !info.done) {
+      fr.style.cssText = 'margin:0 0 12px;color:var(--c-red);background:var(--c-red-dim)';
+      fr.innerHTML = '⚠ Amazon VLDD orders last synced at <b>' + esc(syncTxt) + '</b> — before the 2 PM cut-off. Orders after that are not in this list yet. Wait for the next sync (page refreshes itself) before creating the gatepass.';
+    } else {
+      fr.style.cssText = 'margin:0 0 12px';
+      fr.innerHTML = 'Amazon VLDD orders as of <b>' + esc(syncTxt) + '</b> · UC stock &amp; gatepasses every ~15 min · this page refreshes itself every 5 min';
+    }
+
     // Day chips: today + any earlier day still without a gatepass (red)
     var chips = [{ date: D.today, label: 'Today ' + shortDate(D.today) }].concat(missedDays().map(function (d) { return { date: d.date, label: shortDate(d.date) + ' · not done', miss: true }; }));
     $('t-days').innerHTML = chips.length > 1 ? chips.map(function (c) {
@@ -1515,13 +1529,16 @@ button[hidden] { display: none !important; }
 
     // Button
     var b = $('t-create');
-    b.disabled = !!info.done || !GP.lines.length || !!bad || !D.pushReady || !canEdit();
-    b.textContent = info.done ? 'Gatepass created ✓' : bad ? 'Fix ' + bad + ' line(s) first' : !D.pushReady ? 'UC push not connected' : 'Create gatepass';
+    var stale = isToday && dayClosed(tDay) && !afterCut;
+    b.disabled = !!info.done || !GP.lines.length || !!bad || !D.pushReady || !canEdit() || stale;
+    b.textContent = info.done ? 'Gatepass created ✓' : bad ? 'Fix ' + bad + ' line(s) first' : !D.pushReady ? 'UC push not connected'
+      : stale ? 'Waiting for Amazon sync after 2 PM' : 'Create gatepass';
     // Units on the gatepass(es) vs units ordered — flags late orders after the gatepass
     var gpQty = info.done ? (info.done.uc ? (D.gpUc[tDay] || {}).qty : info.done.units) : 0;
     var extra = info.done && gpQty ? orders - gpQty : 0;
     $('t-hint').textContent = info.done ? 'Done for ' + shortDate(tDay) + '.' + (info.done.uc ? '' : ' Created by ' + (info.done.done_by || '—') + '.') +
         (extra > 0 ? ' ⚠ ' + extra + ' more unit(s) ordered than on the gatepass — check in UC.' : '')
+      : stale ? 'Past 2 PM, but Amazon data is from before 2 PM — the button unlocks after the next sync.'
       : closed ? 'Past 2 PM — this day is complete. Create the gatepass now.'
       : 'Cut-off 2 PM — orders after 2 PM go on the next day\'s gatepass.';
   }
@@ -1564,6 +1581,13 @@ button[hidden] { display: none !important; }
   window.LC_onRole();
 
   load();
+  // Keep it live: re-read every 5 min while the page is visible (not while saving a note)
+  setInterval(function () {
+    if (document.hidden) return;
+    if (document.activeElement && /INPUT|SELECT|TEXTAREA/.test(document.activeElement.tagName)) return;
+    load();
+  }, 5 * 60 * 1000);
+  document.addEventListener('visibilitychange', function () { if (!document.hidden) load(); });
 })();
 </script>
 </body>
