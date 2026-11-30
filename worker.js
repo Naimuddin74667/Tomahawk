@@ -1347,7 +1347,7 @@ const ACTION_TIERS = {
   //   copy (fba_tracker) as a side effect.
   fbaTrackerList: 'viewer_read',
   // — Listing Control (/Listing-Control/) — VLDD tracker (30-Nov-2026) —
-  lcVlddLoad: 'viewer_read', lcVlddTag: 'manager_up', lcVlddGpMark: 'manager_up',
+  lcVlddLoad: 'viewer_read', lcVlddTag: 'manager_up', lcVlddGpMark: 'manager_up', lcVlddGpCreate: 'manager_up',
   fbaSetAppt: 'manager_up',
   // — FBA Tracker auto gatepass: plan = read-only preview of the G4/E3/Hold
   //   split; create = pushes the gatepasses into UC via SK's API.
@@ -15940,8 +15940,42 @@ async function ensureLcTables(DB) {
       units         INTEGER,
       done_by       TEXT,
       done_at       TEXT DEFAULT (datetime('now'))
+    )`),
+    // One row per "Create gatepass in UC" click (lock + history).
+    DB.prepare(`CREATE TABLE IF NOT EXISTS lc_vldd_push (
+      ext_ref       TEXT PRIMARY KEY,
+      dates_json    TEXT,
+      lines_json    TEXT,
+      status        TEXT,          -- pushing | done | failed | partial
+      gatepass_code TEXT,
+      error         TEXT,
+      created_by    TEXT,
+      created_at    TEXT DEFAULT (datetime('now')),
+      updated_at    TEXT DEFAULT (datetime('now'))
     )`)
   ]);
+}
+
+// UC party / facility for VLDD gatepasses (same as the team's hand-made ones:
+// toPartyCode VLDD "Amazon VLDD", NON_RETURNABLE, from E3).
+const LC_VLDD_PARTY = 'VLDD';
+const LC_VLDD_FACILITY = 'industrialtoolsandhardware'; // E3
+
+// VLDD gatepasses already in UC (hand-made or ours), grouped by India date
+// they were created. Hand-made ones are made the same day as the orders,
+// so a gatepass on date D covers D's VLDD orders.
+async function lcVlddUcGatepasses(env, since) {
+  const rows = await supabaseGetAll(env, 'uc_gatepass?select=gatepass_code,facility,status,quantity,created_at' +
+    '&to_party=eq.' + encodeURIComponent('Amazon VLDD') + '&created_at=gte.' + since + '&order=created_at.asc,id.asc');
+  const by = {};
+  rows.forEach(r => {
+    if (/^(CANCELLED|DISCARDED)$/i.test(r.status || '')) return;
+    const d = new Date(Date.parse(r.created_at) + 330 * 60000).toISOString().slice(0, 10);
+    const e = by[d] = by[d] || { codes: [], qty: 0 };
+    if (e.codes.indexOf(r.gatepass_code) === -1) e.codes.push(r.gatepass_code);
+    e.qty += Number(r.quantity) || 0;
+  });
+  return by;
 }
 
 // Days between two YYYY-MM-DD strings (b − a).
@@ -16013,7 +16047,7 @@ async function lcVlddLoad(env) {
   const today = new Date(Date.now() + 330 * 60000).toISOString().slice(0, 10); // India date
   const since = new Date(Date.now() - 200 * 86400000).toISOString().slice(0, 10);
 
-  const [ledger, skuMap, xdqp, listings, invData, bundleRows, items, issues, gpDone, lastSync] = await Promise.all([
+  const [ledger, skuMap, xdqp, listings, invData, bundleRows, items, issues, gpDone, lastSync, ucGp, pushes] = await Promise.all([
     supabaseGetAll(env, 'amz_inventory_ledger?select=msku,asin,title,event_type,event_date,event_time,quantity' +
       '&fulfillment_center=eq.VLDD&event_date=gte.' + since + '&order=event_time.asc,id.asc'),
     supabaseGetAll(env, 'rpc/amz_uc_sku_map?select=seller_sku,uniware_sku'),
@@ -16025,7 +16059,10 @@ async function lcVlddLoad(env) {
     env.DB.prepare('SELECT * FROM lc_vldd_issue').all(),
     env.DB.prepare('SELECT * FROM lc_vldd_gp').all(),
     fetch(env.SUPABASE_URL.replace(/\/$/, '') + '/rest/v1/sync_runs?select=finished_at&source=eq.amz_inventory_ledger&status=eq.ok&order=id.desc&limit=1',
-      { headers: supabaseHeaders(env) }).then(r => r.ok ? r.json() : []).catch(() => [])
+      { headers: supabaseHeaders(env) }).then(r => r.ok ? r.json() : []).catch(() => []),
+    lcVlddUcGatepasses(env, new Date(Date.now() - 75 * 86400000).toISOString().slice(0, 10)).catch(() => ({})),
+    env.DB.prepare(`SELECT ext_ref, dates_json, status, gatepass_code, error, created_by, created_at FROM lc_vldd_push
+      WHERE created_at > datetime('now','-75 days') ORDER BY created_at DESC`).all()
   ]);
 
   const { skus, orderLines } = lcVlddSummarise(ledger, today);
@@ -16061,6 +16098,19 @@ async function lcVlddLoad(env) {
     ucItems: items.map(i => [i.sku, i.enabled === false || i.enabled === 'false' ? 0 : 1]),
     e3: Object.fromEntries(e3Of),
     gpDone: gpDone.results || [],
+    // UC gatepasses to VLDD by created date, minus the ones our button made
+    // (those are tied to their order dates in gpDone instead).
+    gpUc: (function () {
+      const ours = new Set((gpDone.results || []).map(g => g.gatepass_code));
+      const out = {};
+      Object.keys(ucGp).forEach(d => {
+        const codes = ucGp[d].codes.filter(c => !ours.has(c));
+        if (codes.length) out[d] = { codes, qty: ucGp[d].qty };
+      });
+      return out;
+    })(),
+    pushes: pushes.results || [],
+    pushReady: !!(skPushUrl(env) && env.SK_UC_API_KEY),
     reasons: LC_VLDD_REASONS,
     syncedAt: (lastSync && lastSync[0] && lastSync[0].finished_at) || null
   };
@@ -16091,6 +16141,69 @@ async function handleListingControl(act, body, url, env, user) {
         updated_by = excluded.updated_by, updated_at = datetime('now')`)
       .bind(msku, reason, note, fixed ? 1 : 0, who, fixed ? 1 : 0).run();
     return json({ ok: true });
+  }
+
+  // ── Create the VLDD gatepass in UC (SK's push API), one click ──
+  // body: { dates:[YYYY-MM-DD], lines:[{ sku, qty }] } — lines are the UC SKUs
+  // the page built with the VLDD rules (overrides, bundles) and showed for review.
+  // SK's side checks live stock (short → nothing created) and de-dupes on
+  // externalRef, so a retry never makes a second gatepass.
+  if (act === 'lcVlddGpCreate') {
+    if (!(skPushUrl(env) && env.SK_UC_API_KEY)) return json({ ok: false, notConfigured: true, error: 'UC push not set up (SK_UC_API_KEY missing)' });
+    const dates = Array.from(new Set(((body && body.dates) || []).map(d => String(d).slice(0, 10)).filter(d => /^\d{4}-\d{2}-\d{2}$/.test(d)))).sort();
+    const lines = ((body && body.lines) || []).map(l => ({ sku: String(l.sku || '').trim(), qty: Math.round(Number(l.qty)) }))
+      .filter(l => l.sku && l.qty > 0);
+    if (!dates.length) return json({ ok: false, error: 'Pick at least one day' }, 400);
+    if (!lines.length || lines.length > 300) return json({ ok: false, error: 'No gatepass lines' }, 400);
+    if (lines.some(l => /^(block|unlinked)/i.test(l.sku))) return json({ ok: false, error: 'Placeholder SKU in the list — fix it first' }, 400);
+
+    // Days already covered by our own pushes → refuse (no double deduction)
+    const already = (await env.DB.prepare(`SELECT event_date, gatepass_code FROM lc_vldd_gp WHERE event_date IN (${dates.map(() => '?').join(',')})`)
+      .bind(...dates).all()).results || [];
+    if (already.length) return json({ ok: false, error: 'Already done: ' + already.map(a => a.event_date + ' (' + a.gatepass_code + ')').join(', ') });
+
+    // Same days + same lines → same externalRef → SK returns the existing gatepass.
+    const extRef = 'LC-VLDD-' + dates[0].replace(/-/g, '') + (dates.length > 1 ? '-' + dates[dates.length - 1].replace(/-/g, '') + '-' + dates.length : '');
+    await env.DB.prepare(`UPDATE lc_vldd_push SET status='failed', error=COALESCE(error,'Interrupted'), updated_at=datetime('now')
+      WHERE status='pushing' AND updated_at < datetime('now','-5 minutes')`).run();
+    const prev = await env.DB.prepare('SELECT status FROM lc_vldd_push WHERE ext_ref = ?').bind(extRef).first();
+    if (prev && prev.status === 'pushing') return json({ ok: false, error: 'Already being created — wait a moment and refresh' });
+    if (prev && prev.status === 'done') return json({ ok: false, error: 'Already created for these days' });
+    await env.DB.prepare(`INSERT INTO lc_vldd_push (ext_ref, dates_json, lines_json, status, created_by) VALUES (?, ?, ?, 'pushing', ?)
+      ON CONFLICT(ext_ref) DO UPDATE SET lines_json=excluded.lines_json, status='pushing', error=NULL, created_by=excluded.created_by, updated_at=datetime('now')`)
+      .bind(extRef, JSON.stringify(dates), JSON.stringify(lines), who).run();
+
+    const label = 'VLDD orders ' + (dates.length > 1 ? dates[0] + ' to ' + dates[dates.length - 1] : dates[0]);
+    let res, data;
+    try {
+      res = await fetch(skPushUrl(env), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + env.SK_UC_API_KEY },
+        body: JSON.stringify({
+          facility: LC_VLDD_FACILITY, type: 'NON_RETURNABLE', toPartyCode: LC_VLDD_PARTY,
+          reference: label, purpose: label, externalRef: extRef,
+          items: lines.map(l => ({ skuCode: l.sku, quantity: l.qty, inventoryType: 'GOOD_INVENTORY', unitPrice: 100 }))
+        })
+      });
+      data = await res.json().catch(() => ({}));
+    } catch (e) { data = { ok: false, error: 'Could not reach SK\'s API: ' + e.message }; }
+
+    const code = data && (data.gatepassCode || data.gatePassCode || data.code);
+    if (res && res.ok && data.ok !== false && code) {
+      const per = (body && body.units) || {};
+      await env.DB.batch([
+        env.DB.prepare(`UPDATE lc_vldd_push SET status='done', gatepass_code=?, error=NULL, updated_at=datetime('now') WHERE ext_ref=?`).bind(String(code), extRef),
+        ...dates.map(d => env.DB.prepare(`INSERT INTO lc_vldd_gp (event_date, gatepass_code, units, done_by, done_at) VALUES (?, ?, ?, ?, datetime('now'))
+          ON CONFLICT(event_date) DO UPDATE SET gatepass_code=excluded.gatepass_code, units=excluded.units, done_by=excluded.done_by, done_at=datetime('now')`)
+          .bind(d, String(code), Number(per[d]) || 0, who))
+      ]);
+      return json({ ok: true, gatepassCode: String(code) });
+    }
+    const err = String((data && (data.error || data.message)) || ('HTTP ' + (res ? res.status : '—'))).slice(0, 500);
+    // A code in a failed reply = gatepass half-filled in UC; pressing Create again adds the missing items.
+    await env.DB.prepare(`UPDATE lc_vldd_push SET status=?, gatepass_code=?, error=?, updated_at=datetime('now') WHERE ext_ref=?`)
+      .bind(code ? 'partial' : 'failed', code ? String(code) : null, err, extRef).run();
+    return json({ ok: false, partial: !!code, error: 'UC push failed: ' + err + (code ? ' (gatepass ' + code + ' is half-filled in UC — press Create again to finish it)' : '') });
   }
 
   // Mark order dates as deducted in UC (gatepass made). undo: true clears them.

@@ -941,7 +941,7 @@ button[hidden] { display: none !important; }
 
   window.TM_ROLE = null;
 
-  var ACTION_ROLE_MIN = { lcVlddTag: 'manager', lcVlddGpMark: 'manager' };
+  var ACTION_ROLE_MIN = { lcVlddTag: 'manager', lcVlddGpMark: 'manager', lcVlddGpCreate: 'manager' };
   function actionAllowed(action, role) {
     var min = ACTION_ROLE_MIN[action];
     if (!min) return true;
@@ -1117,10 +1117,12 @@ button[hidden] { display: none !important; }
         <div class="panel-title">UC gatepass for VLDD orders <span class="gp-code-pill">E3</span></div>
         <span class="muted" style="font-size:12px">UC never sees VLDD orders — reduce E3 stock with a gatepass, one or more days at a time</span>
       </div>
+      <div class="err-box" id="gp-err" hidden></div>
       <div class="gp-days" id="gp-days"><span class="sk-block" style="width:150px;height:60px"></span></div>
+      <div class="muted" style="font-size:12px;margin-top:10px">Cut-off 2 PM: orders after 2 PM ship and go on the next day's gatepass. A day is picked automatically once its 2 PM has passed.</div>
       <div class="gp-foot">
         <span class="hint" id="gp-hint">Pick the pending days to include.</span>
-        <button class="btn-primary needs-edit" id="btn-gp" disabled>Build gatepass CSV</button>
+        <button class="btn-primary needs-edit" id="btn-gp" disabled>Create gatepass in UC</button>
       </div>
     </div>
   </section>
@@ -1131,8 +1133,10 @@ button[hidden] { display: none !important; }
   <div class="modal-box wide">
     <div class="modal-title">VLDD gatepass</div>
     <div class="modal-sub" id="gp-sub"></div>
-    <label class="modal-label" for="gp-code">Gatepass code (same for all rows)</label>
-    <input class="modal-input field" id="gp-code" placeholder="e.g. GP12345" style="max-width:260px">
+    <div id="gp-manual">
+      <label class="modal-label" for="gp-code">Gatepass code (same for all rows)</label>
+      <input class="modal-input field" id="gp-code" placeholder="e.g. GP12345" style="max-width:260px">
+    </div>
     <div class="gp-sum" id="gp-sum"></div>
     <div class="tbl-wrap" style="max-height:380px">
       <table class="lc-tbl">
@@ -1142,8 +1146,9 @@ button[hidden] { display: none !important; }
     </div>
     <div class="modal-actions" style="margin-top:16px">
       <button class="btn-ghost" id="gp-cancel">Close</button>
-      <button class="btn-ghost" id="gp-csv">Download CSV</button>
-      <button class="btn-primary btn-push needs-edit" id="gp-done">Mark days done</button>
+      <button class="btn-ghost gp-manual-btn" id="gp-csv">Download CSV</button>
+      <button class="btn-primary btn-push needs-edit gp-manual-btn" id="gp-done">Mark days done</button>
+      <button class="btn-primary needs-edit" id="gp-create" hidden>Create gatepass in UC</button>
     </div>
   </div>
 </div>
@@ -1229,6 +1234,15 @@ button[hidden] { display: none !important; }
     if (m < 1) return 'just now'; if (m < 60) return m + ' min ago';
     var h = Math.round(m / 60); return h < 24 ? h + ' h ago' : Math.round(h / 24) + ' d ago';
   }
+  // VLDD cut-off: orders up to 2 PM ship (and are gatepassed) that day; after 2 PM
+  // they go to the next day. The ledger's date is the ship date, so a day is
+  // complete once 2 PM India time has passed on it.
+  var CUTOFF_HOUR = 14;
+  function istNow() { return new Date(Date.now() + 330 * 60000); }
+  function dayClosed(date) {
+    var n = istNow(), today = n.toISOString().slice(0, 10);
+    return date < today || (date === today && n.getUTCHours() >= CUTOFF_HOUR);
+  }
   function isPlaceholder(sku) { return /^(block|unlinked)/i.test(sku || ''); }
 
   // ════════════ STATUS ════════════
@@ -1259,6 +1273,9 @@ button[hidden] { display: none !important; }
       (D.ucItems || []).forEach(function (i) { ucItem[i[0]] = i[1]; });
       document.body.classList.remove('sa-loading');
       setStatus(D.syncedAt ? 'Amazon ledger synced ' + timeAgo(D.syncedAt) : 'Live · Supabase mirror');
+      // Pre-pick pending days up to yesterday (today's ledger may be incomplete)
+      selDays = {};
+      daysList().forEach(function (d) { if (!d.done && dayClosed(d.date)) selDays[d.date] = true; });
       render();
     }).catch(function (e) {
       document.body.classList.remove('sa-loading');
@@ -1385,7 +1402,11 @@ button[hidden] { display: none !important; }
 
   // ════════════ GATEPASS DAYS ════════════
   function daysList() {
-    var done = {}; (D.gpDone || []).forEach(function (g) { done[g.event_date] = g; });
+    // Done = our own push / mark (gpDone) or a VLDD gatepass already in UC
+    // created that day (gpUc — how the team has always done it by hand).
+    var done = {};
+    Object.keys(D.gpUc || {}).forEach(function (d) { done[d] = { gatepass_code: D.gpUc[d].codes.join(', '), uc: true }; });
+    (D.gpDone || []).forEach(function (g) { done[g.event_date] = g; });
     var by = {};
     D.orderLines.forEach(function (o) {
       var d = by[o.date] = by[o.date] || { date: o.date, units: 0, skus: 0 };
@@ -1399,16 +1420,24 @@ button[hidden] { display: none !important; }
       return '<div class="gp-day' + (d.done ? ' done' : '') + (selDays[d.date] ? ' sel' : '') + '" data-date="' + d.date + '">' +
         '<span class="d">' + shortDate(d.date) + '</span>' +
         '<span class="u">' + fmt(d.units) + ' units · ' + d.skus + ' SKU' + (d.skus === 1 ? '' : 's') + '</span>' +
-        '<span class="s">' + (d.done ? '✓ ' + esc(d.done.gatepass_code) : 'Pending') + '</span>' +
-        (d.done && canEdit() ? '<button class="link-btn undo" data-undo="' + d.date + '" title="Mark as not done">Undo</button>' : '') +
+        '<span class="s">' + (d.done ? '✓ ' + esc(d.done.gatepass_code) : dayClosed(d.date) ? 'Pending' : 'Open till 2 PM') + '</span>' +
+        (d.done && !d.done.uc && canEdit() ? '<button class="link-btn undo" data-undo="' + d.date + '" title="Mark as not done">Undo</button>' : '') +
       '</div>';
     }).join('') : '<span class="muted">No VLDD orders in the last 60 days 🎉</span>';
     var sel = Object.keys(selDays).filter(function (k) { return selDays[k]; });
     var units = days.filter(function (d) { return selDays[d.date]; }).reduce(function (a, d) { return a + d.units; }, 0);
     var pending = days.filter(function (d) { return !d.done; }).length;
     $('gp-hint').textContent = sel.length ? sel.length + ' day(s) picked · ' + fmt(units) + ' units'
-      : pending ? pending + ' pending day(s) — tap to pick' : 'All days have a gatepass ✓';
+      : pending ? pending + ' pending day(s) — tap to pick' : 'All days have a gatepass in UC ✓';
+    var last = (D.pushes || []).find(function (p) { return p.status === 'failed' || p.status === 'partial'; });
+    var lastOk = (D.pushes || [])[0];
+    var showErr = last && lastOk === last;
+    $('gp-err').hidden = !showErr;
+    if (showErr) $('gp-err').textContent = 'Last UC push failed (' + JSON.parse(last.dates_json || '[]').map(shortDate).join(', ') + '): ' + (last.error || '') +
+      (last.gatepass_code ? ' — gatepass ' + last.gatepass_code + ' is half-filled; pick the same days and press Create again.' : '');
     $('btn-gp').disabled = !sel.length || !canEdit();
+    $('btn-gp').textContent = D.pushReady ? 'Create gatepass in UC' : 'Build gatepass CSV';
+    if (sel.some(function (d) { return !dayClosed(d); })) $('gp-hint').textContent += ' · today is still open till 2 PM — more orders may come';
   }
   $('gp-days').addEventListener('click', function (e) {
     var u = e.target.closest('[data-undo]');
@@ -1489,8 +1518,14 @@ button[hidden] { display: none !important; }
         '<td>' + Object.keys(l.from).map(function (m) { return '<span class="from-list">' + esc(m) + ' × ' + l.from[m] + '</span>'; }).join('') + '</td>' +
         '<td>' + (Object.keys(l.notes).length ? Object.keys(l.notes).map(function (n) { return '<span class="flag ' + (l.level === 'bad' ? 'bad' : 'warn') + '">' + esc(n) + '</span>'; }).join('') : '<span class="flag ok">OK</span>') + '</td></tr>';
     }).join('');
+    var push = !!D.pushReady;
+    $('gp-manual').hidden = push;
+    document.querySelectorAll('.gp-manual-btn').forEach(function (b) { b.hidden = push || !canEdit() && b.id === 'gp-done'; });
+    $('gp-create').hidden = !push || !canEdit();
+    $('gp-create').disabled = !!bad;
+    $('gp-create').textContent = bad ? 'Fix ' + bad + ' line(s) first' : 'Create gatepass in UC';
     $('gp-modal').hidden = false;
-    $('gp-code').focus();
+    if (!push) $('gp-code').focus();
   }
   function csv() {
     var code = $('gp-code').value.trim();
@@ -1521,6 +1556,26 @@ button[hidden] { display: none !important; }
       });
       selDays = {}; $('gp-modal').hidden = true; renderDays(); toast('✓ Marked done · ' + code, 'ok');
     }).catch(function (e) { toast(e.message, 'err'); }).then(function () { $('gp-done').disabled = false; });
+  });
+
+  // ── One click: create the gatepass in UC through SK's API ──
+  $('gp-create').addEventListener('click', function () {
+    var btn = $('gp-create');
+    if (!confirm('Create a UC gatepass from E3 to VLDD for ' + GP.dates.map(shortDate).join(', ') + '?\n' +
+      GP.lines.length + ' SKUs · ' + GP.lines.reduce(function (a, l) { return a + l.qty; }, 0) + ' units')) return;
+    btn.disabled = true; btn.textContent = 'Creating in UC…';
+    api('lcVlddGpCreate', { dates: GP.dates, units: GP.units, lines: GP.lines.map(function (l) { return { sku: l.sku, qty: l.qty }; }) })
+      .then(function (r) {
+        if (!r || !r.ok) throw new Error((r && r.error) || 'Failed');
+        $('gp-modal').hidden = true;
+        toast('✓ Created in UC · ' + r.gatepassCode, 'ok');
+        return load();
+      })
+      .catch(function (e) {
+        toast(e.message, 'err');
+        btn.disabled = false; btn.textContent = 'Create gatepass in UC';
+        load();
+      });
   });
 
   // Role arrives from the auth block — re-render so viewers get read-only controls
