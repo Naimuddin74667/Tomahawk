@@ -636,6 +636,7 @@ table.gp-tbl { width: 100%; border-collapse: collapse; font-size: 13px; }
 /* No up/down arrows on number boxes, anywhere on the page (30-Nov-2026) */
 input[type="number"]::-webkit-inner-spin-button, input[type="number"]::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
 input[type="number"] { -moz-appearance: textfield; appearance: textfield; }
+.ct-total td { border-top: 2px solid var(--border-strong); padding-top: 12px; font-size: 13.5px; color: var(--text-primary); }
 .ct-stock { font-weight: 700; cursor: default; background: var(--bg-surface); }
 .ct-bx { display: inline-flex; gap: 6px; align-items: center; justify-content: flex-end; }
 .ct-busy .msg { padding: 6px 14px; border-radius: 999px; font-size: 13px; font-weight: 600; color: var(--text, #1a1a1a);
@@ -1079,6 +1080,7 @@ button[hidden] { display: none !important; }
         <table class="gp-tbl">
           <thead><tr><th>#</th><th>UC SKU</th><th class="num">Total stock</th><th class="num">Boxes + loose</th><th class="num">Qty/box</th><th class="num">Total qty</th><th class="num">Left qty</th><th></th></tr></thead>
           <tbody id="ct-lines"></tbody>
+          <tfoot id="ct-foot"></tfoot>
         </table>
       </div>
       <div class="summary-bar">
@@ -1585,6 +1587,16 @@ button[hidden] { display: none !important; }
   }
   // Left qty = free G4 stock after this line; below zero = more than G4 has
   function ctLeftHtml(left) { return left < 0 ? '<span class="flag bad">' + fmt(left) + ' short</span>' : fmt(left); }
+  // Totals row under the table: total boxes (+ loose) under Boxes, total qty under Total qty
+  function ctTotals() {
+    var boxes = 0, qty = 0, loose = 0, bad = false;
+    ct.lines.forEach(function (x) { var xq = ctQty(x); boxes += x.boxes; qty += xq; loose += x.loose || 0; if (xq > ctFree(x.sku) || xq <= 0) bad = true; });
+    $('ct-foot').innerHTML = ct.lines.length ? '<tr class="ct-total"><td></td><td>Total · ' + ct.lines.length + ' SKU' + (ct.lines.length === 1 ? '' : 's') + '</td><td></td>' +
+      '<td class="num"><b>' + fmt(boxes) + ' box' + (boxes === 1 ? '' : 'es') + (loose ? ' + ' + fmt(loose) + ' loose' : '') + '</b></td><td></td>' +
+      '<td class="num"><b>' + fmt(qty) + '</b></td><td></td><td></td></tr>' : '';
+    $('ct-sum').innerHTML = '';
+    $('ct-create').disabled = !ct.lines.length || bad;
+  }
   function ctRender() {
     $('ct-lines-box').hidden = !ct.lines.length;
     var boxes = 0, qty = 0, loose = 0, over = false;
@@ -1605,9 +1617,7 @@ button[hidden] { display: none !important; }
         '<td class="num">' + ctLeftHtml(free - q) + '</td>' +
         '<td><button type="button" class="ct-x" data-ctx="' + n + '" title="Remove">×</button></td></tr>';
     }).join('');
-    $('ct-sum').innerHTML = '<span>Lines <b>' + ct.lines.length + '</b></span><span>Boxes <b>' + fmt(boxes) + (loose ? ' + ' + loose + ' loose' : '') +
-      '</b></span><span>Total qty <b>' + fmt(qty) + '</b></span>';
-    $('ct-create').disabled = !ct.lines.length || over;
+    ctTotals();
   }
   $('ct-lines').addEventListener('input', function (e) {
     var k = e.target.getAttribute('data-ct'); if (!k) return;
@@ -1619,11 +1629,7 @@ button[hidden] { display: none !important; }
     row.classList.toggle('ct-over', q > free);
     row.children[5].innerHTML = '<b>' + fmt(q) + '</b>';
     row.children[6].innerHTML = ctLeftHtml(free - q);
-    var boxes = 0, qty = 0, loose = 0, bad = false;
-    ct.lines.forEach(function (x) { var xq = ctQty(x); boxes += x.boxes; qty += xq; loose += x.loose || 0; if (xq > ctFree(x.sku) || xq <= 0) bad = true; });
-    $('ct-sum').innerHTML = '<span>Lines <b>' + ct.lines.length + '</b></span><span>Boxes <b>' + fmt(boxes) + (loose ? ' + ' + loose + ' loose' : '') +
-      '</b></span><span>Total qty <b>' + fmt(qty) + '</b></span>';
-    $('ct-create').disabled = bad;
+    ctTotals();
   });
   $('ct-lines').addEventListener('click', function (e) {
     var x = e.target.getAttribute('data-ctx'), lz = e.target.getAttribute('data-ctl');
