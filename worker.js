@@ -16109,6 +16109,13 @@ async function lcVlddLoad(env) {
     return { seller_sku: x.seller_sku, asin: l.asin || '', title: l.item_name || '', listing: l.status || '',
       vldd_stock: v && v.open ? v.est_stock : 0, o30: v ? v.o30 : 0 };
   }).sort((a, b) => (b.o30 - a.o30) || (b.vldd_stock - a.vldd_stock) || a.seller_sku.localeCompare(b.seller_sku));
+  // amz_listings has no item_name for these — take the title from the Amazon catalog
+  const needAsin = [...new Set(unlinked.filter(u => !u.title && u.asin).map(u => u.asin))];
+  if (needAsin.length) {
+    const cat = await supabaseGetAll(env, 'amz_catalog?select=asin,title&asin=in.(' + needAsin.map(encodeURIComponent).join(',') + ')').catch(() => []);
+    const tOf = new Map(cat.map(c => [c.asin, c.title]));
+    unlinked.forEach(u => { if (!u.title) u.title = tOf.get(u.asin) || ''; });
+  }
 
   return {
     today, skus, unlinked,
