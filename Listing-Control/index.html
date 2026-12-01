@@ -800,6 +800,10 @@ button[hidden] { display: none !important; }
 <style>
 .site-body { max-width: 1400px; }
 .stats-row.lc-stats { grid-template-columns: repeat(5, 1fr); }
+.cp { cursor: pointer; }
+.cp:hover { color: var(--accent); }
+.cp-ico { border: none; background: none; cursor: pointer; color: var(--text-muted); font-size: 13px; padding: 0 4px; vertical-align: middle; }
+.cp-ico:hover { color: var(--accent); }
 .lk-arrow { color: var(--text-muted); font-weight: 700; text-align: center; }
 .bt { display: inline-block; margin-top: 3px; font-size: 11px; font-weight: 700; padding: 1px 7px; border-radius: 999px; background: var(--bg-raised); color: var(--text-secondary); }
 .bt.bad { background: var(--c-red-dim); color: var(--c-red); }
@@ -1103,7 +1107,7 @@ tr.lk-mismatch td { background: var(--c-red-dim); }
         <div class="panel-title">Unlinked SKUs · Amazon XDQP <span class="gp-code-pill">UC Listings</span></div>
         <a class="btn-ghost" href="https://industrialtoolsandhardware.unicommerce.com/channel/productMapping" target="_blank" rel="noopener" style="min-height:36px;height:36px;display:inline-flex;align-items:center;text-decoration:none">Open UC Listings ↗</a>
       </div>
-      <div class="note-box" style="margin:0 0 12px">Listed on XDQP but not linked to a UC SKU — orders and stock won't sync. Press Copy next to a seller SKU, then search it in UC → Listings → Unlinked and press Link. UC listings refresh every ~15 min.</div>
+      <div class="note-box" style="margin:0 0 12px">Listed on XDQP but not linked to a UC SKU — orders and stock won't sync. Click a seller SKU (or ⧉) to copy it, then search it in UC → Listings → Unlinked and press Link. UC listings refresh every ~15 min.</div>
       <div class="tbl-wrap">
         <table class="lc-tbl">
           <thead><tr><th>Seller SKU</th><th>Amazon listing</th><th class="num">Parked on<br>VLDD</th><th class="num">VLDD orders<br>30d</th></tr></thead>
@@ -1314,6 +1318,13 @@ tr.lk-mismatch td { background: var(--c-red-dim); }
     });
   }
 
+  // SKU that copies on click, with a ⧉ copy icon
+  function cpSku(sku) {
+    if (!sku) return '<span class="sku-code">—</span>';
+    return '<span class="sku-code cp" data-copy="' + esc(sku) + '" title="Click to copy">' + esc(sku) + '</span>' +
+      '<button class="cp-ico" data-copy="' + esc(sku) + '" title="Copy SKU">⧉</button>';
+  }
+
   var view = 'today'; // 'today' | 'unlinked' | 'links' | 'vldd'
 
   // ════════════ LINKINGS REVIEW ════════════
@@ -1354,10 +1365,10 @@ tr.lk-mismatch td { background: var(--c-red-dim); }
       var bad = l.verdict === 'mismatch', at = battTxt(l.a_count, l.a_ah), ut = battTxt(l.u_count, l.u_ah), v = LK_LABEL[l.verdict];
       var parts = l.parts ? '<span class="lk-parts">Bundle: ' + l.parts.map(function (p) { return esc(p.sku) + ' × ' + p.qty; }).join(' + ') + '</span>' : '';
       return '<tr class="' + (bad && !l.confirmed_by ? 'lk-mismatch' : '') + '" data-sku="' + esc(l.seller_sku) + '">' +
-        '<td><span class="sku-code">' + esc(l.seller_sku) + '</span><span class="sku-name" title="' + esc(l.title) + '">' + esc(l.title || '—') + '</span>' +
+        '<td>' + cpSku(l.seller_sku) + '<span class="sku-name" title="' + esc(l.title) + '">' + esc(l.title || '—') + '</span>' +
           (at ? '<span class="bt' + (bad ? ' bad' : '') + '">🔋 ' + esc(at) + '</span>' : '') + '</td>' +
         '<td class="lk-arrow">→</td>' +
-        '<td><span class="sku-code">' + esc(l.uc_sku) + '</span><span class="sku-name" title="' + esc(l.uc_name) + '">' + esc(l.uc_name || '—') + '</span>' + parts +
+        '<td>' + cpSku(l.uc_sku) + '<span class="sku-name" title="' + esc(l.uc_name) + '">' + esc(l.uc_name || '—') + '</span>' + parts +
           (ut ? '<span class="bt' + (bad ? ' bad' : '') + '">🔋 ' + esc(ut) + '</span>' : '') +
           (l.shared > 1 ? '<span class="sub">' + l.shared + ' Amazon SKUs linked to this</span>' : '') + '</td>' +
         '<td><span class="flag ' + v[0] + '">' + v[1] + '</span></td>' +
@@ -1376,7 +1387,7 @@ tr.lk-mismatch td { background: var(--c-red-dim); }
     $('stat-unl').textContent = fmt(list.length);
     $('card-unl').className = 'stat-card ' + (list.length ? 'is-bad' : 'is-good');
     $('u-tbody').innerHTML = list.length ? list.map(function (u) {
-      return '<tr><td><span class="sku-code">' + esc(u.seller_sku) + '</span> <button class="btn-ghost u-copy" data-sku="' + esc(u.seller_sku) + '" title="Copy seller SKU">⧉ Copy</button>' +
+      return '<tr><td>' + cpSku(u.seller_sku) +
         '<span class="sku-name" title="' + esc(u.title) + '">' + esc(u.title || '—') + '</span><span class="sub">' + esc(u.asin) + '</span></td>' +
         '<td>' + (u.listing ? '<span class="flag ' + (u.listing === 'Active' ? 'ok' : 'warn') + '">' + esc(u.listing) + '</span>' : '<span class="flag warn">Not found</span>') + '</td>' +
         '<td class="num">' + (u.vldd_stock || '–') + '</td><td class="num' + (u.o30 ? ' o-hot' : '') + '">' + (u.o30 || '–') + '</td></tr>';
@@ -1531,9 +1542,11 @@ tr.lk-mismatch td { background: var(--c-red-dim); }
       renderLinks();
     }).catch(function (err) { e.target.disabled = false; toast(err.message, 'err'); });
   });
-  $('u-tbody').addEventListener('click', function (e) {
-    var b = e.target.closest('.u-copy'); if (!b) return;
-    var sku = b.dataset.sku;
+  // Copy a SKU: click the SKU text or the ⧉ icon next to it (any list on the page)
+  document.addEventListener('click', function (e) {
+    var b = e.target.closest('[data-copy]'); if (!b) return;
+    e.stopPropagation();
+    var sku = b.getAttribute('data-copy');
     (navigator.clipboard ? navigator.clipboard.writeText(sku) : Promise.reject()).then(function () { toast('Copied ' + sku, 'ok'); }, function () { toast(sku, 'ok'); });
   });
   document.querySelectorAll('.stat-card[data-filter]').forEach(function (c) {
