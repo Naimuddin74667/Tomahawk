@@ -1050,33 +1050,30 @@ button[hidden] { display: none !important; }
         <div class="stat-value" id="stat-units">0</div>
         <div class="stat-sub" id="stat-units-sub">&nbsp;</div>
       </div>
-      <div class="stat-card no-click" id="card-o1">
+      <div class="stat-card" id="card-o1" data-filter="o1" title="Show SKUs with VLDD orders in the last 3 days">
         <div class="stat-label">VLDD orders · last 3 days</div>
         <div class="stat-value" id="stat-o1">0</div>
         <div class="stat-sub">Target 0 · ledger runs 1–2 days behind</div>
       </div>
-      <div class="stat-card no-click" id="card-o7">
+      <div class="stat-card" id="card-o7" data-filter="o7" title="Show SKUs with VLDD orders in the last 7 days">
         <div class="stat-label">VLDD orders · 7 days</div>
         <div class="stat-value" id="stat-o7">0</div>
         <div class="stat-sub" id="stat-o7-sub">&nbsp;</div>
       </div>
-      <div class="stat-card no-click" id="card-o30">
+      <div class="stat-card" id="card-o30" data-filter="o30" title="Show SKUs with VLDD orders in the last 30 days">
         <div class="stat-label">VLDD orders · 30 days</div>
         <div class="stat-value" id="stat-o30">0</div>
         <div class="stat-sub" id="stat-o30-sub">&nbsp;</div>
       </div>
-      <div class="stat-card" data-filter="untagged">
+      <div class="stat-card" data-filter="untagged" title="Show open SKUs not tagged yet">
         <div class="stat-label">Open SKUs</div>
         <div class="stat-value accent" id="stat-open">0</div>
         <div class="stat-sub" id="stat-open-sub">&nbsp;</div>
       </div>
     </div>
 
-  <!-- Module tabs — more Listing Control functions get their own tab here -->
-  <div class="tabs" role="tablist">
-    <button class="tab-btn active" data-tab="today">Today's VLDD gatepass <span class="tab-count" id="tab-today-count">–</span></button>
-    <button class="tab-btn" data-tab="vldd">VLDD tracker <span class="tab-count" id="tab-vldd-count">–</span></button>
-  </div>
+  <!-- No tab bar: the stat cards above switch the view (VLDD Gatepass card → today's
+       gatepass; every other card → the VLDD tracker with that card's filter). -->
 
   <!-- ── TAB 1: today's VLDD orders → one UC gatepass ── -->
   <section class="tab-panel" id="tab-today">
@@ -1253,6 +1250,7 @@ button[hidden] { display: none !important; }
     if (f === 'action') return st === 'untagged' || st === 'fixed' || s.orders_after_removal;
     if (f === 'after') return s.orders_after_removal;
     if (f === 'stock') return s.open && s.est_stock > 0;
+    if (f === 'o1' || f === 'o7' || f === 'o30') return s[f] > 0; // order cards
     return st === f;
   }
 
@@ -1276,6 +1274,7 @@ button[hidden] { display: none !important; }
     });
   }
 
+  var view = 'today'; // 'today' (gatepass) | 'vldd' (tracker)
   function render() { renderCards(); renderTable(); renderToday(); }
 
   function renderCards() {
@@ -1287,8 +1286,8 @@ button[hidden] { display: none !important; }
       if (s.open && s.est_stock > 0) { units += s.est_stock; unitSkus++; if (s.fixed_at) fixedUnits += s.est_stock; }
     });
     $('stat-o1').textContent = fmt(o1); $('stat-o7').textContent = fmt(o7); $('stat-o30').textContent = fmt(o30);
-    $('card-o1').className = 'stat-card no-click ' + (o1 ? 'is-bad' : 'is-good');
-    $('card-o7').className = 'stat-card no-click ' + (o7 ? 'is-bad' : 'is-good');
+    $('card-o1').className = 'stat-card ' + (o1 ? 'is-bad' : 'is-good');
+    $('card-o7').className = 'stat-card ' + (o7 ? 'is-bad' : 'is-good');
     $('stat-o7-sub').textContent = s7 + ' SKU' + (s7 === 1 ? '' : 's');
     $('stat-o30-sub').textContent = s30 + ' SKU' + (s30 === 1 ? '' : 's');
     $('stat-open').textContent = fmt(open);
@@ -1303,13 +1302,17 @@ button[hidden] { display: none !important; }
     $('card-gp').className = 'stat-card ' + (pend.length ? 'is-bad' : 'is-good');
     $('stat-gp-sub').textContent = pend.length ? 'units pending · ' + pend.length + ' day' + (pend.length === 1 ? '' : 's')
       : (lastDone ? 'All done · last ' + shortDate(lastDone.date) + ' ' + String(lastDone.done.gatepass_code).split(',')[0] : 'All done');
-    $('tab-vldd-count').textContent = open;
-    $('tab-today-count').textContent = fmt(D.orderLines.filter(function (o) { return o.date === D.today; }).reduce(function (a, o) { return a + o.qty; }, 0));
     ['action', 'untagged', 'issue', 'fixed', 'stock', 'after', 'closed', 'all'].forEach(function (f) {
       $('c-' + f).textContent = D.skus.filter(function (s) { return matches(s, f); }).length;
     });
     document.querySelectorAll('.chip-filter').forEach(function (c) { c.classList.toggle('active', c.dataset.f === filter); });
-    document.querySelectorAll('.stat-card[data-filter]').forEach(function (c) { c.classList.toggle('on', c.dataset.filter === filter); });
+    markCards();
+  }
+
+  // Highlight the card that matches what is on screen (replaces the old tab bar)
+  function markCards() {
+    $('card-gp').classList.toggle('on', view === 'today');
+    document.querySelectorAll('.stat-card[data-filter]').forEach(function (c) { c.classList.toggle('on', view === 'vldd' && c.dataset.filter === filter); });
   }
 
   function xdqpFlag(s) {
@@ -1564,13 +1567,11 @@ button[hidden] { display: none !important; }
       .catch(function (e) { toast(e.message, 'err'); load(); });
   });
 
-  // ── Tabs ──
-  document.querySelectorAll('.tab-btn[data-tab]').forEach(function (t) {
-    t.addEventListener('click', function () { showTab(t.dataset.tab); });
-  });
+  // ── Views (switched by the stat cards) ──
   function showTab(name) {
-    document.querySelectorAll('.tab-btn[data-tab]').forEach(function (t) { t.classList.toggle('active', t.dataset.tab === name); });
+    view = name;
     document.querySelectorAll('.tab-panel').forEach(function (p) { p.hidden = p.id !== 'tab-' + name; });
+    markCards();
   }
 
   // Role arrives from the auth block — re-render so viewers get read-only controls
