@@ -799,8 +799,8 @@ button[hidden] { display: none !important; }
 ============================================================ -->
 <style>
 .site-body { max-width: 1400px; }
-.stats-row.lc-stats { grid-template-columns: repeat(3, 1fr); }
-@media (max-width: 1000px) { .stats-row.lc-stats { grid-template-columns: repeat(3, 1fr); } }
+.stats-row.lc-stats { grid-template-columns: repeat(4, 1fr); }
+@media (max-width: 1000px) { .stats-row.lc-stats { grid-template-columns: repeat(2, 1fr); } }
 @media (max-width: 600px) { .stats-row.lc-stats { grid-template-columns: 1fr 1fr; } }
 .stat-card.is-bad .stat-value { color: var(--c-red); }
 .stat-card.is-good .stat-value { color: var(--c-green); }
@@ -1040,6 +1040,11 @@ button[hidden] { display: none !important; }
         <div class="stat-value" id="stat-gp">0</div>
         <div class="stat-sub" id="stat-gp-sub">&nbsp;</div>
       </div>
+      <div class="stat-card" id="card-unl" title="SKUs unlinked on Amazon XDQP in UC — link them in UC">
+        <div class="stat-label">Unlinked SKUs · XDQP</div>
+        <div class="stat-value" id="stat-unl">0</div>
+        <div class="stat-sub">Link in UC</div>
+      </div>
       <div class="stat-card" data-filter="stock" title="Show SKUs with stock on VLDD">
         <div class="stat-label">Parked stock · VLDD</div>
         <div class="stat-value" id="stat-units">0</div>
@@ -1076,6 +1081,23 @@ button[hidden] { display: none !important; }
       <div class="gp-foot">
         <span class="hint" id="t-hint">Cut-off 2 PM — orders after 2 PM go on the next day's gatepass.</span>
         <button class="btn-primary needs-edit" id="t-create" disabled>Create gatepass</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- ── Unlinked SKUs on Amazon XDQP (UC → Listings → Unlinked) ── -->
+  <section class="tab-panel" id="tab-unlinked" hidden>
+    <div class="panel">
+      <div class="panel-head">
+        <div class="panel-title">Unlinked SKUs · Amazon XDQP <span class="gp-code-pill">UC Listings</span></div>
+        <a class="btn-ghost" href="https://industrialtoolsandhardware.unicommerce.com/channel/productMapping" target="_blank" rel="noopener" style="min-height:36px;height:36px;display:inline-flex;align-items:center;text-decoration:none">Open UC Listings ↗</a>
+      </div>
+      <div class="note-box" style="margin:0 0 12px">Listed on XDQP but not linked to a UC SKU — orders and stock won't sync. Click a seller SKU to copy it, then search it in UC → Listings → Unlinked and press Link. UC listings refresh every ~15 min.</div>
+      <div class="tbl-wrap">
+        <table class="lc-tbl">
+          <thead><tr><th>Seller SKU</th><th>Amazon listing</th><th class="num">Parked on<br>VLDD</th><th class="num">VLDD orders<br>30d</th></tr></thead>
+          <tbody id="u-tbody"><tr class="sk-row"><td colspan="4"><span class="sk-block" style="width:100%"></span></td></tr></tbody>
+        </table>
       </div>
     </div>
   </section>
@@ -1255,7 +1277,21 @@ button[hidden] { display: none !important; }
   }
 
   var view = 'today'; // 'today' (gatepass) | 'vldd' (tracker)
-  function render() { renderCards(); renderTable(); renderToday(); }
+  function render() { renderCards(); renderTable(); renderToday(); renderUnlinked(); }
+
+  // Unlinked SKUs on XDQP — click a SKU to copy it for UC search
+  function renderUnlinked() {
+    var list = D.unlinked || [];
+    $('stat-unl').textContent = fmt(list.length);
+    $('card-unl').className = 'stat-card ' + (list.length ? 'is-bad' : 'is-good');
+    $('u-tbody').innerHTML = list.length ? list.map(function (u) {
+      return '<tr><td><button class="link-btn sku-code u-copy" data-sku="' + esc(u.seller_sku) + '" title="Copy SKU" style="padding:0">' + esc(u.seller_sku) + '</button>' +
+        '<span class="sku-name" title="' + esc(u.title) + '">' + esc(u.title || '—') + '</span><span class="sub">' + esc(u.asin) + '</span></td>' +
+        '<td>' + (u.listing ? '<span class="flag ' + (u.listing === 'Active' ? 'ok' : 'warn') + '">' + esc(u.listing) + '</span>' : '<span class="flag warn">Not found</span>') + '</td>' +
+        '<td class="num">' + (u.vldd_stock || '–') + '</td><td class="num' + (u.o30 ? ' o-hot' : '') + '">' + (u.o30 || '–') + '</td></tr>';
+    }).join('') : '<tr class="empty-row"><td colspan="4">All XDQP listings are linked 🎉</td></tr>';
+    markCards();
+  }
 
   function renderCards() {
     var o1 = 0, o7 = 0, o30 = 0, s7 = 0, s30 = 0, open = 0, untagged = 0, units = 0, unitSkus = 0, fixedUnits = 0;
@@ -1294,6 +1330,7 @@ button[hidden] { display: none !important; }
   // Highlight the card that matches what is on screen (replaces the old tab bar)
   function markCards() {
     $('card-gp').classList.toggle('on', view === 'today');
+    $('card-unl').classList.toggle('on', view === 'unlinked');
     document.querySelectorAll('.stat-card[data-filter]').forEach(function (c) { c.classList.toggle('on', view === 'vldd' && c.dataset.filter === filter); });
   }
 
@@ -1380,6 +1417,12 @@ button[hidden] { display: none !important; }
     c.addEventListener('click', function () { filter = c.dataset.f; showAll = false; renderCards(); renderTable(); });
   });
   $('card-gp').addEventListener('click', function () { showTab('today'); });
+  $('card-unl').addEventListener('click', function () { showTab('unlinked'); });
+  $('u-tbody').addEventListener('click', function (e) {
+    var b = e.target.closest('.u-copy'); if (!b) return;
+    var sku = b.dataset.sku;
+    (navigator.clipboard ? navigator.clipboard.writeText(sku) : Promise.reject()).then(function () { toast('Copied ' + sku, 'ok'); }, function () { toast(sku, 'ok'); });
+  });
   document.querySelectorAll('.stat-card[data-filter]').forEach(function (c) {
     c.addEventListener('click', function () { filter = c.dataset.filter; showAll = false; renderCards(); renderTable(); showTab('vldd'); });
   });

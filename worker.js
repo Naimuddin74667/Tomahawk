@@ -16062,7 +16062,7 @@ async function lcVlddLoad(env) {
       '&fulfillment_center=eq.VLDD&event_date=gte.' + since + '&order=event_time.asc,id.asc'),
     supabaseGetAll(env, 'rpc/amz_uc_sku_map?select=seller_sku,uniware_sku'),
     supabaseGetAll(env, 'uc_channel_listings?select=seller_sku,uniware_sku,status_code&channel_name=eq.AMAZON_FLEX_API_XDQP'),
-    supabaseGetAll(env, 'amz_listings?select=seller_sku,status'),
+    supabaseGetAll(env, 'amz_listings?select=seller_sku,asin,item_name,status'),
     supabaseRpcJson(env, 'stock_alert_inventory'),
     supabaseGetAll(env, 'uc_bundle_composition?select=parent_sku,child_sku,quantity_per_unit'),
     supabaseGetAll(env, 'uc_item_types?select=sku,enabled'),
@@ -16100,8 +16100,18 @@ async function lcVlddLoad(env) {
     if (s.fixed_at && s.last_receipt && s.last_receipt > s.fixed_at.replace(' ', 'T') + 'Z') s.fixed_at = null;
   });
 
+  // Unlinked SKUs on XDQP (UC → Listings → Unlinked, channel AMAZON_FLEX_API_XDQP).
+  // Name/ASIN from Amazon listings; VLDD est. stock if the SKU is parked there.
+  const vlddOf = new Map(skus.map(s => [s.msku, s]));
+  const lsFull = new Map(listings.map(l => [l.seller_sku, l]));
+  const unlinked = xdqp.filter(x => x.status_code === 'UNLINKED').map(x => {
+    const l = lsFull.get(x.seller_sku) || {}, v = vlddOf.get(x.seller_sku);
+    return { seller_sku: x.seller_sku, asin: l.asin || '', title: l.item_name || '', listing: l.status || '',
+      vldd_stock: v && v.open ? v.est_stock : 0, o30: v ? v.o30 : 0 };
+  }).sort((a, b) => (b.o30 - a.o30) || (b.vldd_stock - a.vldd_stock) || a.seller_sku.localeCompare(b.seller_sku));
+
   return {
-    today, skus,
+    today, skus, unlinked,
     orderLines: orderLines.filter(o => lcDays(o.date, today) <= 60),
     bundles: bundleRows,
     // For the gatepass builder: every UC SKU (enabled flag) + E3 free stock
