@@ -1371,6 +1371,34 @@ tr.lk-mismatch td { background: var(--c-red-dim); }
       }).join('') + '</table></td></tr>';
   }
 
+  // Confirmed view: one block per UC SKU, its confirmed Amazon SKUs listed inside
+  function renderConfirmedGroups(list) {
+    var dis = canEdit() ? '' : ' disabled', by = {}, order = [];
+    list.forEach(function (l) { if (!by[l.uc_sku]) { by[l.uc_sku] = []; order.push(l.uc_sku); } by[l.uc_sku].push(l); });
+    order.sort(function (a, b) {
+      var sa = by[a].reduce(function (x, l) { return x + l.o30; }, 0), sb = by[b].reduce(function (x, l) { return x + l.o30; }, 0);
+      return (sb - sa) || a.localeCompare(b);
+    });
+    $('lk-tbody').innerHTML = order.length ? order.map(function (uc) {
+      var g = by[uc], h = g[0], ut = battTxt(h.u_count, h.u_ah), total = lkShared(uc);
+      var parts = h.parts ? '<span class="lk-parts">Bundle: ' + h.parts.map(function (p) { return esc(p.sku) + ' × ' + p.qty; }).join(' + ') + '</span>' : '';
+      return '<tr class="lk-group"><td colspan="6">' +
+        '<div style="display:flex;gap:14px;align-items:flex-start;flex-wrap:wrap">' +
+          '<div style="min-width:260px">' + cpSku(uc) + '<span class="sku-name" title="' + esc(h.uc_name) + '">' + esc(h.uc_name || '—') + '</span>' + parts +
+            (ut ? '<span class="bt">🔋 ' + esc(ut) + '</span>' : '') + '</div>' +
+          '<div class="lk-sub-head" style="margin-left:auto">' + g.length + ' of ' + total + ' Amazon SKUs confirmed' + (g.length < total ? ' · <span style="color:var(--c-orange)">' + (total - g.length) + ' still to check</span>' : ' ✓') + '</div>' +
+        '</div><table class="lk-sub">' +
+        g.map(function (x) {
+          var at = battTxt(x.a_count, x.a_ah), v = LK_LABEL[x.verdict];
+          return '<tr data-sku="' + esc(x.seller_sku) + '"><td>' + cpSku(x.seller_sku) + '<span class="sku-name" title="' + esc(x.title) + '">' + esc(x.title || '—') + '</span></td>' +
+            '<td>' + (at ? '<span class="bt">🔋 ' + esc(at) + '</span>' : '–') + '</td>' +
+            '<td><span class="flag ' + v[0] + '">' + v[1] + '</span></td>' +
+            '<td class="num' + (x.o30 ? ' o-hot' : '') + '">' + (x.o30 || '–') + '</td>' +
+            '<td><span class="flag ok">✓ ' + esc(x.confirmed_by) + '</span> <span class="sub" style="display:inline">' + shortDate(String(x.confirmed_at).replace(' ', 'T') + 'Z') + '</span> <button class="link-btn lk-undo"' + dis + '>Undo</button></td></tr>';
+        }).join('') + '</table></td></tr>';
+    }).join('') : '<tr class="empty-row"><td colspan="6">Nothing confirmed yet</td></tr>';
+  }
+
   function lkShared(uc) { return LK.filter(function (x) { return x.uc_sku === uc; }).length; }
 
   function renderLinks() {
@@ -1388,6 +1416,7 @@ tr.lk-mismatch td { background: var(--c-red-dim); }
       return lkMatch(l, lkFilter) && (!q || (l.seller_sku + ' ' + l.uc_sku + ' ' + l.title + ' ' + l.uc_name + ' ' + l.asin).toLowerCase().indexOf(q) !== -1);
     });
     list.sort(function (a, b) { return (b.o30 - a.o30) || a.seller_sku.localeCompare(b.seller_sku); });
+    if (lkFilter === 'confirmed') { renderConfirmedGroups(list); return; }
     var shown = lkAll ? list : list.slice(0, 100), dis = canEdit() ? '' : ' disabled';
     $('lk-tbody').innerHTML = shown.length ? shown.map(function (l) {
       var bad = l.verdict === 'mismatch', at = battTxt(l.a_count, l.a_ah), ut = battTxt(l.u_count, l.u_ah), v = LK_LABEL[l.verdict];
