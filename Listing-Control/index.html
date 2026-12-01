@@ -286,9 +286,6 @@ html[data-theme="light"]       .icon-moon { display: none; }
 .stat-value { font-family: var(--font-display); font-weight: 800; font-size: 26px; color: var(--text-primary); }
 .stat-value.accent { color: var(--accent); }
 .stat-sub { font-size: 11px; color: var(--text-secondary); }
-/* Button inside a stat card (VLDD Orders → Create gatepass) */
-.stat-card .card-btn { margin-top: auto; align-self: flex-start; min-height: 34px; height: 34px; padding: 0 14px; font-size: 13px; }
-.stat-card .card-btn[hidden] { display: none; }
 
 @media (max-width: 1000px) { .stats-row { grid-template-columns: repeat(3, 1fr); } }
 @media (max-width: 900px) { .stats-row { grid-template-columns: repeat(2, 1fr); } }
@@ -1042,7 +1039,6 @@ button[hidden] { display: none !important; }
         <div class="stat-label">VLDD Orders · today</div>
         <div class="stat-value" id="stat-gp">0</div>
         <div class="stat-sub" id="stat-gp-sub">&nbsp;</div>
-        <button class="btn-primary needs-edit card-btn" id="card-create" disabled>Create gatepass</button>
       </div>
       <div class="stat-card" data-filter="stock" title="Show SKUs with stock on VLDD">
         <div class="stat-label">Parked stock · VLDD</div>
@@ -1272,7 +1268,7 @@ button[hidden] { display: none !important; }
     $('stat-open').textContent = fmt(open);
     $('stat-open-sub').textContent = untagged ? untagged + ' untagged' : 'all tagged';
     $('stat-units').textContent = fmt(units);
-    $('stat-units-sub').textContent = unitSkus + ' SKUs · est. · ' + fmt(fixedUnits) + ' to remove';
+    $('stat-units-sub').textContent = unitSkus + ' SKUs';
     // VLDD Gatepass card: closed days (past 2 PM) still without a UC gatepass
     var days = daysList(), pend = days.filter(function (d) { return !d.done && dayClosed(d.date); });
     var pendUnits = pend.reduce(function (a, d) { return a + d.units; }, 0);
@@ -1284,10 +1280,10 @@ button[hidden] { display: none !important; }
     $('stat-gp').textContent = fmt(tUnits);
     $('card-gp').className = 'stat-card ' + (oldPend.length ? 'is-bad' : (tUnits && !tInfo.done ? '' : 'is-good'));
     $('stat-gp-sub').textContent = oldPend.length
-      ? '⚠ ' + fmt(oldPend.reduce(function (a, d) { return a + d.units; }, 0)) + ' units from ' + oldPend.map(function (d) { return shortDate(d.date); }).join(', ') + ' still without gatepass'
-      : tInfo.done ? '✓ Gatepass ' + String(tInfo.done.gatepass_code).split(',')[0]
-      : !tUnits ? 'No VLDD orders yet' + (lastDone ? ' · last GP ' + shortDate(lastDone.date) : '')
-      : dayClosed(D.today) ? 'Gatepass pending' : 'Open till 2 PM cut-off';
+      ? '⚠ ' + oldPend.map(function (d) { return shortDate(d.date); }).join(', ') + ' pending'
+      : tInfo.done ? '✓ Gatepass done'
+      : !tUnits ? 'None yet'
+      : dayClosed(D.today) ? 'Gatepass pending' : 'Open till 2 PM';
     ['action', 'untagged', 'issue', 'fixed', 'stock', 'after', 'closed', 'all'].forEach(function (f) {
       $('c-' + f).textContent = D.skus.filter(function (s) { return matches(s, f); }).length;
     });
@@ -1384,8 +1380,6 @@ button[hidden] { display: none !important; }
     c.addEventListener('click', function () { filter = c.dataset.f; showAll = false; renderCards(); renderTable(); });
   });
   $('card-gp').addEventListener('click', function () { showTab('today'); });
-  // Create gatepass straight from the card: open the order list too, then run the same flow
-  $('card-create').addEventListener('click', function (e) { e.stopPropagation(); showTab('today'); $('t-create').click(); });
   document.querySelectorAll('.stat-card[data-filter]').forEach(function (c) {
     c.addEventListener('click', function () { filter = c.dataset.filter; showAll = false; renderCards(); renderTable(); showTab('vldd'); });
   });
@@ -1532,8 +1526,6 @@ button[hidden] { display: none !important; }
       : stale ? 'Past 2 PM, but Amazon data is from before 2 PM — the button unlocks after the next sync.'
       : closed ? 'Past 2 PM — this day is complete. Create the gatepass now.'
       : 'Cut-off 2 PM — orders after 2 PM go on the next day\'s gatepass.';
-    // Card button mirrors the panel button (same rules, same action)
-    $('card-create').disabled = b.disabled; $('card-create').textContent = b.textContent;
   }
   $('t-days').addEventListener('click', function (e) {
     var c = e.target.closest('[data-day]'); if (!c) return;
