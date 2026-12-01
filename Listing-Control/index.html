@@ -286,6 +286,9 @@ html[data-theme="light"]       .icon-moon { display: none; }
 .stat-value { font-family: var(--font-display); font-weight: 800; font-size: 26px; color: var(--text-primary); }
 .stat-value.accent { color: var(--accent); }
 .stat-sub { font-size: 11px; color: var(--text-secondary); }
+/* Button inside a stat card (VLDD Orders → Create gatepass) */
+.stat-card .card-btn { margin-top: auto; align-self: flex-start; min-height: 34px; height: 34px; padding: 0 14px; font-size: 13px; }
+.stat-card .card-btn[hidden] { display: none; }
 
 @media (max-width: 1000px) { .stats-row { grid-template-columns: repeat(3, 1fr); } }
 @media (max-width: 900px) { .stats-row { grid-template-columns: repeat(2, 1fr); } }
@@ -1031,27 +1034,23 @@ button[hidden] { display: none !important; }
 <div class="site-body">
 
   <div class="hero-section">
-    <h1 class="hero-headline"><span>Every Amazon order <em>live on XDQP</em></span></h1>
-    <div class="flow-signature" title="Parked on VLDD until fixed, then live on XDQP">
-      <div class="flow-node vldd"><span class="node-code">VLDD</span><span class="flow-label">parking · not in UC</span></div>
-      <div class="flow-track"><div class="flow-dot"></div></div>
-      <div class="flow-node xdqp"><span class="node-code">XDQP</span><span class="flow-label">live · linked to UC</span></div>
-    </div>
+    <h1 class="hero-headline"><span>Fix listing issues, <em>keep every SKU live</em></span></h1>
   </div>
 
     <div class="stats-row lc-stats">
-      <div class="stat-card" id="card-gp" title="Open today's VLDD gatepass">
-        <div class="stat-label">VLDD Gatepass</div>
+      <div class="stat-card" id="card-gp" title="Open today's VLDD orders">
+        <div class="stat-label">VLDD Orders · today</div>
         <div class="stat-value" id="stat-gp">0</div>
         <div class="stat-sub" id="stat-gp-sub">&nbsp;</div>
+        <button class="btn-primary needs-edit card-btn" id="card-create" disabled>Create gatepass</button>
       </div>
       <div class="stat-card" data-filter="stock" title="Show SKUs with stock on VLDD">
-        <div class="stat-label">VLDD Stock</div>
+        <div class="stat-label">Parked stock · VLDD</div>
         <div class="stat-value" id="stat-units">0</div>
         <div class="stat-sub" id="stat-units-sub">&nbsp;</div>
       </div>
       <div class="stat-card" data-filter="untagged" title="Show open SKUs not tagged yet">
-        <div class="stat-label">Open SKUs</div>
+        <div class="stat-label">Open issues</div>
         <div class="stat-value accent" id="stat-open">0</div>
         <div class="stat-sub" id="stat-open-sub">&nbsp;</div>
       </div>
@@ -1064,7 +1063,7 @@ button[hidden] { display: none !important; }
   <section class="tab-panel" id="tab-today">
     <div class="panel">
       <div class="panel-head">
-        <div class="panel-title">VLDD orders · <span id="t-date">today</span> <span class="gp-code-pill">E3</span></div>
+        <div class="panel-title">VLDD orders → UC gatepass · <span id="t-date">today</span> <span class="gp-code-pill">E3</span></div>
         <span class="st" id="t-status"></span>
       </div>
       <div class="note-box" id="t-fresh" style="margin:0 0 12px"></div>
@@ -1091,7 +1090,7 @@ button[hidden] { display: none !important; }
     <!-- ── SKUs on VLDD ── -->
     <div class="panel">
       <div class="panel-head">
-        <div class="panel-title">SKUs on VLDD</div>
+        <div class="panel-title">Listing issues · Amazon VLDD <span class="gp-code-pill">VLDD → XDQP</span></div>
         <button class="btn-ghost" id="btn-refresh" style="min-height:36px;height:36px">Refresh</button>
       </div>
       <div class="toolbar" id="chips">
@@ -1278,10 +1277,17 @@ button[hidden] { display: none !important; }
     var days = daysList(), pend = days.filter(function (d) { return !d.done && dayClosed(d.date); });
     var pendUnits = pend.reduce(function (a, d) { return a + d.units; }, 0);
     var lastDone = days.filter(function (d) { return d.done; })[0];
-    $('stat-gp').textContent = pend.length ? fmt(pendUnits) : '✓';
-    $('card-gp').className = 'stat-card ' + (pend.length ? 'is-bad' : 'is-good');
-    $('stat-gp-sub').textContent = pend.length ? 'units pending · ' + pend.length + ' day' + (pend.length === 1 ? '' : 's')
-      : (lastDone ? 'All done · last ' + shortDate(lastDone.date) + ' ' + String(lastDone.done.gatepass_code).split(',')[0] : 'All done');
+    // VLDD Orders card: today's units + gatepass status; earlier days still open are flagged
+    var tInfo = dayInfo(D.today);
+    var tUnits = D.orderLines.filter(function (o) { return o.date === D.today; }).reduce(function (a, o) { return a + o.qty; }, 0);
+    var oldPend = pend.filter(function (d) { return d.date !== D.today; });
+    $('stat-gp').textContent = fmt(tUnits);
+    $('card-gp').className = 'stat-card ' + (oldPend.length ? 'is-bad' : (tUnits && !tInfo.done ? '' : 'is-good'));
+    $('stat-gp-sub').textContent = oldPend.length
+      ? '⚠ ' + fmt(oldPend.reduce(function (a, d) { return a + d.units; }, 0)) + ' units from ' + oldPend.map(function (d) { return shortDate(d.date); }).join(', ') + ' still without gatepass'
+      : tInfo.done ? '✓ Gatepass ' + String(tInfo.done.gatepass_code).split(',')[0]
+      : !tUnits ? 'No VLDD orders yet' + (lastDone ? ' · last GP ' + shortDate(lastDone.date) : '')
+      : dayClosed(D.today) ? 'Gatepass pending' : 'Open till 2 PM cut-off';
     ['action', 'untagged', 'issue', 'fixed', 'stock', 'after', 'closed', 'all'].forEach(function (f) {
       $('c-' + f).textContent = D.skus.filter(function (s) { return matches(s, f); }).length;
     });
@@ -1378,6 +1384,8 @@ button[hidden] { display: none !important; }
     c.addEventListener('click', function () { filter = c.dataset.f; showAll = false; renderCards(); renderTable(); });
   });
   $('card-gp').addEventListener('click', function () { showTab('today'); });
+  // Create gatepass straight from the card: open the order list too, then run the same flow
+  $('card-create').addEventListener('click', function (e) { e.stopPropagation(); showTab('today'); $('t-create').click(); });
   document.querySelectorAll('.stat-card[data-filter]').forEach(function (c) {
     c.addEventListener('click', function () { filter = c.dataset.filter; showAll = false; renderCards(); renderTable(); showTab('vldd'); });
   });
@@ -1524,6 +1532,8 @@ button[hidden] { display: none !important; }
       : stale ? 'Past 2 PM, but Amazon data is from before 2 PM — the button unlocks after the next sync.'
       : closed ? 'Past 2 PM — this day is complete. Create the gatepass now.'
       : 'Cut-off 2 PM — orders after 2 PM go on the next day\'s gatepass.';
+    // Card button mirrors the panel button (same rules, same action)
+    $('card-create').disabled = b.disabled; $('card-create').textContent = b.textContent;
   }
   $('t-days').addEventListener('click', function (e) {
     var c = e.target.closest('[data-day]'); if (!c) return;
