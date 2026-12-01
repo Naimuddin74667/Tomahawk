@@ -804,6 +804,12 @@ button[hidden] { display: none !important; }
 .cp:hover { color: var(--accent); }
 .cp-ico { border: none; background: none; cursor: pointer; color: var(--text-muted); font-size: 13px; padding: 0 4px; vertical-align: middle; }
 .cp-ico:hover { color: var(--accent); }
+.lk-shared { border: none; background: none; padding: 0; cursor: pointer; color: var(--accent); font: 600 11px var(--font-body); display: block; margin-top: 2px; }
+.lk-shared:hover { text-decoration: underline; }
+tr.lk-group > td { background: var(--bg-raised); padding: 8px 12px 12px; }
+.lk-sub { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+.lk-sub td { padding: 6px 8px; border-top: 1px solid var(--border-subtle); vertical-align: top; background: transparent !important; }
+.lk-sub-head { font-size: 11px; font-weight: 700; color: var(--text-secondary); margin-bottom: 4px; }
 .lk-arrow { color: var(--text-muted); font-weight: 700; text-align: center; }
 .bt { display: inline-block; margin-top: 3px; font-size: 11px; font-weight: 700; padding: 1px 7px; border-radius: 999px; background: var(--bg-raised); color: var(--text-secondary); }
 .bt.bad { background: var(--c-red-dim); color: var(--c-red); }
@@ -1329,6 +1335,7 @@ tr.lk-mismatch td { background: var(--c-red-dim); }
 
   // ════════════ LINKINGS REVIEW ════════════
   var LK = null, lkFilter = 'mismatch', lkQuery = '', lkAll = false;
+  var lkOpen = null; // UC SKU whose shared Amazon SKUs are expanded
   var LK_LABEL = { mismatch: ['bad', 'Mismatch'], unknown: ['warn', "Can't tell"], placeholder: ['bad', 'Placeholder'], same: ['ok', 'Looks same'], nobatt: ['ok', 'No battery'] };
   function loadLinks() {
     return api('lcLinkLoad').then(function (r) {
@@ -1345,6 +1352,23 @@ tr.lk-mismatch td { background: var(--c-red-dim); }
     if (c == null && ah == null) return '';
     return (c == null ? '? ×' : c === 0 ? 'No battery' : c + ' ×') + (c === 0 ? '' : ' ' + (ah == null ? '? Ah' : ah + 'Ah'));
   }
+  var lkOpenRow = null; // the row the group was opened from (same UC SKU can show in several rows)
+  // All Amazon SKUs linked to one UC SKU — check and confirm them side by side
+  function lkGroupHtml(uc) {
+    var dis = canEdit() ? '' : ' disabled';
+    var g = LK.filter(function (x) { return x.uc_sku === uc; }).sort(function (a, b) { return b.o30 - a.o30; });
+    return '<tr class="lk-group"><td colspan="6"><div class="lk-sub-head">All ' + g.length + ' Amazon SKUs linked to ' + esc(uc) + '</div><table class="lk-sub">' +
+      g.map(function (x) {
+        var at = battTxt(x.a_count, x.a_ah), v = LK_LABEL[x.verdict];
+        return '<tr data-sku="' + esc(x.seller_sku) + '"><td>' + cpSku(x.seller_sku) + '<span class="sku-name" title="' + esc(x.title) + '">' + esc(x.title || '—') + '</span></td>' +
+          '<td>' + (at ? '<span class="bt' + (x.verdict === 'mismatch' ? ' bad' : '') + '">🔋 ' + esc(at) + '</span>' : '–') + '</td>' +
+          '<td><span class="flag ' + v[0] + '">' + v[1] + '</span></td>' +
+          '<td class="num' + (x.o30 ? ' o-hot' : '') + '">' + (x.o30 || '–') + '</td>' +
+          '<td>' + (x.confirmed_by ? '<span class="flag ok">✓ ' + esc(x.confirmed_by) + '</span> <button class="link-btn lk-undo"' + dis + '>Undo</button>'
+            : '<button class="btn-ghost lk-ok"' + dis + ' style="min-height:28px;height:28px;padding:0 10px">Confirm</button>') + '</td></tr>';
+      }).join('') + '</table></td></tr>';
+  }
+
   function renderLinks() {
     if (!LK) return;
     var toReview = LK.filter(function (l) { return !l.confirmed_by && (l.verdict === 'mismatch' || l.verdict === 'placeholder'); }).length;
@@ -1370,12 +1394,13 @@ tr.lk-mismatch td { background: var(--c-red-dim); }
         '<td class="lk-arrow">→</td>' +
         '<td>' + cpSku(l.uc_sku) + '<span class="sku-name" title="' + esc(l.uc_name) + '">' + esc(l.uc_name || '—') + '</span>' + parts +
           (ut ? '<span class="bt' + (bad ? ' bad' : '') + '">🔋 ' + esc(ut) + '</span>' : '') +
-          (l.shared > 1 ? '<span class="sub">' + l.shared + ' Amazon SKUs linked to this</span>' : '') + '</td>' +
+          (l.shared > 1 ? '<button class="lk-shared" data-uc="' + esc(l.uc_sku) + '">' + (lkOpen === l.uc_sku && lkOpenRow === l.seller_sku ? '▾ Hide' : '▸ ' + l.shared + ' Amazon SKUs linked to this') + '</button>' : '') + '</td>' +
         '<td><span class="flag ' + v[0] + '">' + v[1] + '</span></td>' +
         '<td class="num' + (l.o30 ? ' o-hot' : '') + '">' + (l.o30 || '–') + '</td>' +
         '<td>' + (l.confirmed_by
           ? '<span class="flag ok">✓ ' + esc(l.confirmed_by) + '</span><span class="sub">' + shortDate(String(l.confirmed_at).replace(' ', 'T') + 'Z') + ' · <button class="link-btn lk-undo"' + dis + '>Undo</button></span>'
-          : '<button class="btn-ghost lk-ok"' + dis + ' style="min-height:30px;height:30px;padding:0 12px">Confirm</button>') + '</td></tr>';
+          : '<button class="btn-ghost lk-ok"' + dis + ' style="min-height:30px;height:30px;padding:0 12px">Confirm</button>') + '</td></tr>' +
+        (lkOpen === l.uc_sku && lkOpenRow === l.seller_sku ? lkGroupHtml(l.uc_sku) : '');
     }).join('') + (list.length > shown.length ? '<tr class="more-row"><td colspan="6"><button class="link-btn" id="lk-more">Show all ' + list.length + '</button></td></tr>' : '')
       : '<tr class="empty-row"><td colspan="6">Nothing here 🎉</td></tr>';
   }
@@ -1529,6 +1554,13 @@ tr.lk-mismatch td { background: var(--c-red-dim); }
   $('lq').addEventListener('input', function () { clearTimeout(lqTimer); lqTimer = setTimeout(function () { lkQuery = $('lq').value.trim(); renderLinks(); }, 200); });
   $('lk-tbody').addEventListener('click', function (e) {
     if (e.target.id === 'lk-more') { lkAll = true; renderLinks(); return; }
+    var sh = e.target.closest('.lk-shared');
+    if (sh) {
+      var row = sh.closest('tr[data-sku]').dataset.sku, uc = sh.dataset.uc;
+      var same = lkOpen === uc && lkOpenRow === row;
+      lkOpen = same ? null : uc; lkOpenRow = same ? null : row;
+      renderLinks(); return;
+    }
     var tr = e.target.closest('tr[data-sku]'); if (!tr || !canEdit()) return;
     var ok = e.target.classList.contains('lk-ok'), undo = e.target.classList.contains('lk-undo');
     if (!ok && !undo) return;
