@@ -799,9 +799,14 @@ button[hidden] { display: none !important; }
 ============================================================ -->
 <style>
 .site-body { max-width: 1400px; }
-.stats-row.lc-stats { grid-template-columns: repeat(4, 1fr); }
+.stats-row.lc-stats { grid-template-columns: repeat(5, 1fr); }
+.lk-arrow { color: var(--text-muted); font-weight: 700; text-align: center; }
+.bt { display: inline-block; margin-top: 3px; font-size: 11px; font-weight: 700; padding: 1px 7px; border-radius: 999px; background: var(--bg-raised); color: var(--text-secondary); }
+.bt.bad { background: var(--c-red-dim); color: var(--c-red); }
+.lk-parts { display: block; font-size: 11px; color: var(--text-secondary); }
+tr.lk-mismatch td { background: var(--c-red-dim); }
 .u-copy { min-height: 24px; height: 24px; padding: 0 8px; font-size: 11.5px; margin-left: 6px; vertical-align: middle; }
-@media (max-width: 1000px) { .stats-row.lc-stats { grid-template-columns: repeat(2, 1fr); } }
+@media (max-width: 1000px) { .stats-row.lc-stats { grid-template-columns: repeat(3, 1fr); } }
 @media (max-width: 600px) { .stats-row.lc-stats { grid-template-columns: 1fr 1fr; } }
 .stat-card.is-bad .stat-value { color: var(--c-red); }
 .stat-card.is-good .stat-value { color: var(--c-green); }
@@ -1046,6 +1051,11 @@ button[hidden] { display: none !important; }
         <div class="stat-value" id="stat-unl">0</div>
         <div class="stat-sub">Link in UC</div>
       </div>
+      <div class="stat-card" id="card-lnk" title="Review Amazon XDQP ↔ UC SKU links (battery count / Ah)">
+        <div class="stat-label">Linkings · XDQP</div>
+        <div class="stat-value" id="stat-lnk">–</div>
+        <div class="stat-sub" id="stat-lnk-sub">&nbsp;</div>
+      </div>
       <div class="stat-card" data-filter="stock" title="Show SKUs with stock on VLDD">
         <div class="stat-label">Parked stock · VLDD</div>
         <div class="stat-value" id="stat-units">0</div>
@@ -1098,6 +1108,32 @@ button[hidden] { display: none !important; }
         <table class="lc-tbl">
           <thead><tr><th>Seller SKU</th><th>Amazon listing</th><th class="num">Parked on<br>VLDD</th><th class="num">VLDD orders<br>30d</th></tr></thead>
           <tbody id="u-tbody"><tr class="sk-row"><td colspan="4"><span class="sk-block" style="width:100%"></span></td></tr></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- ── Linkings review: Amazon XDQP seller SKU ↔ UC SKU ── -->
+  <section class="tab-panel" id="tab-links" hidden>
+    <div class="panel">
+      <div class="panel-head">
+        <div class="panel-title">Linkings · Amazon XDQP → UC SKU</div>
+      </div>
+      <div class="note-box" style="margin:0 0 12px">Battery count and Ah are read from the Amazon title / seller SKU and from the UC SKU, its name and bundle parts. Check each link and press <b>Confirm</b> — if the link changes in UC later, it comes back here for review. Wrong link? Fix it in UC → Listings.</div>
+      <div class="toolbar" id="lk-chips">
+        <button class="chip-filter" data-lf="mismatch">Mismatch <b id="lc-mismatch">0</b></button>
+        <button class="chip-filter" data-lf="unknown">Can't tell <b id="lc-unknown">0</b></button>
+        <button class="chip-filter" data-lf="placeholder">Placeholder (Block) <b id="lc-placeholder">0</b></button>
+        <button class="chip-filter" data-lf="same">Looks same <b id="lc-same">0</b></button>
+        <button class="chip-filter" data-lf="nobatt">No battery <b id="lc-nobatt">0</b></button>
+        <button class="chip-filter" data-lf="confirmed">Confirmed <b id="lc-confirmed">0</b></button>
+        <button class="chip-filter" data-lf="all">All <b id="lc-all">0</b></button>
+        <input class="field" id="lq" type="search" placeholder="Search seller SKU, UC SKU, title…">
+      </div>
+      <div class="tbl-wrap">
+        <table class="lc-tbl">
+          <thead><tr><th>Amazon listing (XDQP)</th><th></th><th>Linked UC SKU</th><th>Check</th><th class="num">Orders<br>30d</th><th>Review</th></tr></thead>
+          <tbody id="lk-tbody"><tr class="sk-row"><td colspan="6"><span class="sk-block" style="width:100%"></span></td></tr></tbody>
         </table>
       </div>
     </div>
@@ -1270,6 +1306,7 @@ button[hidden] { display: none !important; }
       document.body.classList.remove('sa-loading');
       setStatus(D.syncedAt ? 'Amazon ledger synced ' + timeAgo(D.syncedAt) : 'Live · Supabase mirror');
       render();
+      if (!(document.activeElement && document.activeElement.id === 'lq')) loadLinks();
     }).catch(function (e) {
       document.body.classList.remove('sa-loading');
       setStatus('Could not load — ' + e.message, true);
@@ -1277,7 +1314,60 @@ button[hidden] { display: none !important; }
     });
   }
 
-  var view = 'today'; // 'today' (gatepass) | 'vldd' (tracker)
+  var view = 'today'; // 'today' | 'unlinked' | 'links' | 'vldd'
+
+  // ════════════ LINKINGS REVIEW ════════════
+  var LK = null, lkFilter = 'mismatch', lkQuery = '', lkAll = false;
+  var LK_LABEL = { mismatch: ['bad', 'Mismatch'], unknown: ['warn', "Can't tell"], placeholder: ['bad', 'Placeholder'], same: ['ok', 'Looks same'], nobatt: ['ok', 'No battery'] };
+  function loadLinks() {
+    return api('lcLinkLoad').then(function (r) {
+      if (!r || r.ok === false) throw new Error((r && r.error) || 'Load failed');
+      LK = r.links; renderLinks();
+    }).catch(function (e) { $('lk-tbody').innerHTML = '<tr class="empty-row"><td colspan="6">Could not load linkings — ' + esc(e.message) + '</td></tr>'; });
+  }
+  function lkMatch(l, f) {
+    if (f === 'all') return true;
+    if (f === 'confirmed') return !!l.confirmed_by;
+    return l.verdict === f && !l.confirmed_by; // confirmed rows leave the review buckets
+  }
+  function battTxt(c, ah) {
+    if (c == null && ah == null) return '';
+    return (c == null ? '? ×' : c === 0 ? 'No battery' : c + ' ×') + (c === 0 ? '' : ' ' + (ah == null ? '? Ah' : ah + 'Ah'));
+  }
+  function renderLinks() {
+    if (!LK) return;
+    var toReview = LK.filter(function (l) { return !l.confirmed_by && (l.verdict === 'mismatch' || l.verdict === 'placeholder'); }).length;
+    $('stat-lnk').textContent = fmt(toReview);
+    $('card-lnk').className = 'stat-card ' + (toReview ? 'is-bad' : 'is-good');
+    $('stat-lnk-sub').textContent = 'to fix';
+    ['mismatch', 'unknown', 'placeholder', 'same', 'nobatt', 'confirmed', 'all'].forEach(function (f) {
+      $('lc-' + f).textContent = LK.filter(function (l) { return lkMatch(l, f); }).length;
+    });
+    document.querySelectorAll('#lk-chips .chip-filter').forEach(function (c) { c.classList.toggle('active', c.dataset.lf === lkFilter); });
+    var q = lkQuery.toLowerCase();
+    var list = LK.filter(function (l) {
+      return lkMatch(l, lkFilter) && (!q || (l.seller_sku + ' ' + l.uc_sku + ' ' + l.title + ' ' + l.uc_name + ' ' + l.asin).toLowerCase().indexOf(q) !== -1);
+    });
+    list.sort(function (a, b) { return (b.o30 - a.o30) || a.seller_sku.localeCompare(b.seller_sku); });
+    var shown = lkAll ? list : list.slice(0, 100), dis = canEdit() ? '' : ' disabled';
+    $('lk-tbody').innerHTML = shown.length ? shown.map(function (l) {
+      var bad = l.verdict === 'mismatch', at = battTxt(l.a_count, l.a_ah), ut = battTxt(l.u_count, l.u_ah), v = LK_LABEL[l.verdict];
+      var parts = l.parts ? '<span class="lk-parts">Bundle: ' + l.parts.map(function (p) { return esc(p.sku) + ' × ' + p.qty; }).join(' + ') + '</span>' : '';
+      return '<tr class="' + (bad && !l.confirmed_by ? 'lk-mismatch' : '') + '" data-sku="' + esc(l.seller_sku) + '">' +
+        '<td><span class="sku-code">' + esc(l.seller_sku) + '</span><span class="sku-name" title="' + esc(l.title) + '">' + esc(l.title || '—') + '</span>' +
+          (at ? '<span class="bt' + (bad ? ' bad' : '') + '">🔋 ' + esc(at) + '</span>' : '') + '</td>' +
+        '<td class="lk-arrow">→</td>' +
+        '<td><span class="sku-code">' + esc(l.uc_sku) + '</span><span class="sku-name" title="' + esc(l.uc_name) + '">' + esc(l.uc_name || '—') + '</span>' + parts +
+          (ut ? '<span class="bt' + (bad ? ' bad' : '') + '">🔋 ' + esc(ut) + '</span>' : '') +
+          (l.shared > 1 ? '<span class="sub">' + l.shared + ' Amazon SKUs linked to this</span>' : '') + '</td>' +
+        '<td><span class="flag ' + v[0] + '">' + v[1] + '</span></td>' +
+        '<td class="num' + (l.o30 ? ' o-hot' : '') + '">' + (l.o30 || '–') + '</td>' +
+        '<td>' + (l.confirmed_by
+          ? '<span class="flag ok">✓ ' + esc(l.confirmed_by) + '</span><span class="sub">' + shortDate(String(l.confirmed_at).replace(' ', 'T') + 'Z') + ' · <button class="link-btn lk-undo"' + dis + '>Undo</button></span>'
+          : '<button class="btn-ghost lk-ok"' + dis + ' style="min-height:30px;height:30px;padding:0 12px">Confirm</button>') + '</td></tr>';
+    }).join('') + (list.length > shown.length ? '<tr class="more-row"><td colspan="6"><button class="link-btn" id="lk-more">Show all ' + list.length + '</button></td></tr>' : '')
+      : '<tr class="empty-row"><td colspan="6">Nothing here 🎉</td></tr>';
+  }
   function render() { renderCards(); renderTable(); renderToday(); renderUnlinked(); }
 
   // Unlinked SKUs on XDQP — click a SKU to copy it for UC search
@@ -1332,6 +1422,7 @@ button[hidden] { display: none !important; }
   function markCards() {
     $('card-gp').classList.toggle('on', view === 'today');
     $('card-unl').classList.toggle('on', view === 'unlinked');
+    $('card-lnk').classList.toggle('on', view === 'links');
     document.querySelectorAll('.stat-card[data-filter]').forEach(function (c) { c.classList.toggle('on', view === 'vldd' && c.dataset.filter === filter); });
   }
 
@@ -1419,6 +1510,27 @@ button[hidden] { display: none !important; }
   });
   $('card-gp').addEventListener('click', function () { showTab('today'); });
   $('card-unl').addEventListener('click', function () { showTab('unlinked'); });
+  $('card-lnk').addEventListener('click', function () { showTab('links'); });
+  document.querySelectorAll('#lk-chips .chip-filter').forEach(function (c) {
+    c.addEventListener('click', function () { lkFilter = c.dataset.lf; lkAll = false; renderLinks(); });
+  });
+  var lqTimer;
+  $('lq').addEventListener('input', function () { clearTimeout(lqTimer); lqTimer = setTimeout(function () { lkQuery = $('lq').value.trim(); renderLinks(); }, 200); });
+  $('lk-tbody').addEventListener('click', function (e) {
+    if (e.target.id === 'lk-more') { lkAll = true; renderLinks(); return; }
+    var tr = e.target.closest('tr[data-sku]'); if (!tr || !canEdit()) return;
+    var ok = e.target.classList.contains('lk-ok'), undo = e.target.classList.contains('lk-undo');
+    if (!ok && !undo) return;
+    var l = LK.filter(function (x) { return x.seller_sku === tr.dataset.sku; })[0]; if (!l) return;
+    e.target.disabled = true;
+    api('lcLinkConfirm', { seller_sku: l.seller_sku, uniware_sku: l.uc_sku, confirm: ok }).then(function (r) {
+      if (!r || !r.ok) throw new Error((r && r.error) || 'Save failed');
+      l.confirmed_by = ok ? r.confirmed_by : null;
+      l.confirmed_at = ok ? new Date().toISOString().slice(0, 19).replace('T', ' ') : null;
+      toast(ok ? '✓ Confirmed ' + l.seller_sku : 'Undone ' + l.seller_sku, 'ok');
+      renderLinks();
+    }).catch(function (err) { e.target.disabled = false; toast(err.message, 'err'); });
+  });
   $('u-tbody').addEventListener('click', function (e) {
     var b = e.target.closest('.u-copy'); if (!b) return;
     var sku = b.dataset.sku;

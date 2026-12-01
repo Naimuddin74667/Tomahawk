@@ -1348,6 +1348,8 @@ const ACTION_TIERS = {
   fbaTrackerList: 'viewer_read',
   // — Listing Control (/Listing-Control/) — VLDD tracker (30-Nov-2026) —
   lcVlddLoad: 'viewer_read', lcVlddTag: 'manager_up', lcVlddGpMark: 'manager_up', lcVlddGpCreate: 'manager_up',
+  // Linkings review (01-Dec-2026): Amazon XDQP seller SKU ↔ UC SKU, battery check + confirm
+  lcLinkLoad: 'viewer_read', lcLinkConfirm: 'manager_up',
   fbaSetAppt: 'manager_up',
   // — FBA Tracker auto gatepass: plan = read-only preview of the G4/E3/Hold
   //   split; create = pushes the gatepasses into UC via SK's API.
@@ -15951,6 +15953,14 @@ async function ensureLcTables(DB) {
       done_by       TEXT,
       done_at       TEXT DEFAULT (datetime('now'))
     )`),
+    // Linkings review: who confirmed that a seller SKU → UC SKU link is right.
+    // Stays confirmed only while the link in UC is still to the same UC SKU.
+    DB.prepare(`CREATE TABLE IF NOT EXISTS lc_link_review (
+      seller_sku   TEXT PRIMARY KEY,
+      uniware_sku  TEXT,
+      confirmed_by TEXT,
+      confirmed_at TEXT DEFAULT (datetime('now'))
+    )`),
     // One row per "Create gatepass in UC" click (lock + history).
     DB.prepare(`CREATE TABLE IF NOT EXISTS lc_vldd_push (
       ext_ref       TEXT PRIMARY KEY,
@@ -16143,6 +16153,98 @@ async function lcVlddLoad(env) {
   };
 }
 
+// ── LINKINGS REVIEW ──────────────────────────────────────────────
+// Goal: an Amazon listing sold "with 1 battery" must be linked to the UC SKU
+// that ships 1 battery (same for Ah). We read battery count + Ah from the
+// text on both sides and flag differences; the team confirms each link.
+
+// Pure: battery count / Ah from free text (titles, SKU codes, UC names).
+//   "1.5 Ah x 2", "2 x 1.5Ah", "2 Batteries", "dual battery", SKU tags "-2B-", "_1B", "-2p"
+function lcBattParse(text) {
+  const t = ' ' + String(text || '').toLowerCase().replace(/[_]/g, ' ') + ' ';
+  let count = null, ah = null, m;
+  if ((m = t.match(/(\d+(?:\.\d+)?)\s*ah\s*[x×*]\s*(\d)\b/))) { ah = +m[1]; count = +m[2]; }
+  else if ((m = t.match(/\b(\d)\s*[x×*]\s*(\d+(?:\.\d+)?)\s*ah\b/))) { count = +m[1]; ah = +m[2]; }
+  if (count == null && (m = t.match(/\b(\d)\s*(?:x\s*)?(?:nos?\.?\s*|pcs?\.?\s*)?(?:\d+(?:\.\d+)?\s*ah\s*)?batter(?:y|ies)/))) count = +m[1];
+  if (count == null && (m = t.match(/[x×]\s*(\d)\s*batter/))) count = +m[1];
+  if (count == null && /\b(single|one)\s+batter/.test(t)) count = 1;
+  if (count == null && /\b(two|dual|double|twin)\s+batter/.test(t)) count = 2;
+  if (count == null && (m = t.match(/[\s-](\d)[bp](?=[\s-])/))) count = +m[1];        // SKU tag 2B / 2p
+  if (count == null && /(tool only|bare tool|batter(y|ies)\s+(?:and|&)?\s*(?:charger\s+)?not included|without battery\s*(?:and|&)\s*charger)/.test(t)) count = 0;
+  if (ah == null && (m = t.match(/(?:^|[^\dm.])(\d+(?:\.\d+)?)\s*ah\b/))) ah = +m[1];
+  const has = count != null || ah != null || /batter/.test(t);
+  return { count, ah, has };
+}
+
+// Fill gaps in `a` from `b` (title first, then SKU code).
+function lcBattMerge(a, b) {
+  return { count: a.count != null ? a.count : b.count, ah: a.ah != null ? a.ah : b.ah, has: a.has || b.has };
+}
+
+// mismatch | same | unknown | nobatt | placeholder
+function lcLinkVerdict(uc, a, u) {
+  if (!uc || /^(block|unlinked)/i.test(uc)) return 'placeholder';
+  if (!a.has && !u.has) return 'nobatt';
+  if (a.count != null && u.count != null && a.count !== u.count) return 'mismatch';
+  if (a.ah != null && u.ah != null && Math.abs(a.ah - u.ah) > 0.05) return 'mismatch';
+  if (a.count != null && u.count != null) return 'same';
+  if (a.count == null && u.count == null && a.ah != null && u.ah != null) return 'same'; // e.g. spare batteries
+  return 'unknown';
+}
+
+async function lcLinkLoad(env) {
+  await ensureLcTables(env.DB);
+  const since = new Date(Date.now() - 30 * 86400000).toISOString().slice(0, 10);
+  const [links, listings, catalog, items, bundles, daily, reviews] = await Promise.all([
+    supabaseGetAll(env, 'uc_channel_listings?select=seller_sku,uniware_sku&channel_name=eq.AMAZON_FLEX_API_XDQP&status_code=eq.LINKED'),
+    supabaseGetAll(env, 'amz_listings?select=seller_sku,asin,item_name,status'),
+    supabaseGetAll(env, 'amz_catalog?select=asin,title'),
+    supabaseGetAll(env, 'uc_item_types?select=sku,name'),
+    supabaseGetAll(env, 'uc_bundle_composition?select=parent_sku,child_sku,quantity_per_unit'),
+    supabaseGetAll(env, 'amz_orders_daily?select=sku,units&order_date=gte.' + since).catch(() => []),
+    env.DB.prepare('SELECT * FROM lc_link_review').all()
+  ]);
+  const lsOf = new Map(listings.map(l => [l.seller_sku, l]));
+  const catOf = new Map(catalog.map(c => [c.asin, c.title]));
+  const nameOf = new Map(items.map(i => [i.sku, i.name]));
+  const kids = new Map();
+  bundles.forEach(b => { if (!kids.has(b.parent_sku)) kids.set(b.parent_sku, []); kids.get(b.parent_sku).push({ sku: b.child_sku, qty: Number(b.quantity_per_unit) || 1 }); });
+  const units30 = new Map();
+  daily.forEach(d => units30.set(d.sku, (units30.get(d.sku) || 0) + (Number(d.units) || 0)));
+  const revOf = new Map((reviews.results || []).map(v => [v.seller_sku, v]));
+  const shared = new Map();
+  links.forEach(l => shared.set(l.uniware_sku, (shared.get(l.uniware_sku) || 0) + 1));
+
+  const rows = links.map(l => {
+    const ls = lsOf.get(l.seller_sku) || {};
+    const title = ls.item_name || catOf.get(ls.asin) || '';
+    const a = lcBattMerge(lcBattParse(title), lcBattParse(l.seller_sku));
+    const ucName = nameOf.get(l.uniware_sku) || '';
+    const parts = kids.get(l.uniware_sku) || null;
+    let u = lcBattMerge(lcBattParse(l.uniware_sku), lcBattParse(ucName));
+    if (parts) {
+      // Bundle: count the battery children (TBA-…/…Battery…) — that is what actually ships
+      const bat = parts.filter(p => /batter|^t?p?ba-/i.test(p.sku));
+      if (bat.length) {
+        const ah = lcBattParse(bat[0].sku).ah;
+        u = { count: bat.reduce((x, p) => x + p.qty, 0), ah: ah != null ? ah : u.ah, has: true };
+      }
+    }
+    const rv = revOf.get(l.seller_sku);
+    return {
+      seller_sku: l.seller_sku, asin: ls.asin || '', title, listing: ls.status || '',
+      uc_sku: l.uniware_sku || '', uc_name: ucName, parts,
+      a_count: a.count, a_ah: a.ah, u_count: u.count, u_ah: u.ah,
+      verdict: lcLinkVerdict(l.uniware_sku, a, u),
+      shared: shared.get(l.uniware_sku) || 1,
+      o30: units30.get(l.seller_sku) || 0,
+      confirmed_by: rv && rv.uniware_sku === l.uniware_sku ? rv.confirmed_by : null,
+      confirmed_at: rv && rv.uniware_sku === l.uniware_sku ? rv.confirmed_at : null
+    };
+  });
+  return { links: rows };
+}
+
 async function handleListingControl(act, body, url, env, user) {
   if (!act || act.indexOf('lc') !== 0 || !/^lc[A-Z]/.test(act)) return null;
   await ensureLcTables(env.DB);
@@ -16151,6 +16253,27 @@ async function handleListingControl(act, body, url, env, user) {
   if (act === 'lcVlddLoad') {
     try { return json(Object.assign({ ok: true }, await lcVlddLoad(env))); }
     catch (e) { return json({ ok: false, error: e.message }, 502); }
+  }
+
+  if (act === 'lcLinkLoad') {
+    try { return json(Object.assign({ ok: true }, await lcLinkLoad(env))); }
+    catch (e) { return json({ ok: false, error: e.message }, 502); }
+  }
+
+  // Confirm (or undo) one link: { seller_sku, uniware_sku, confirm: true|false }
+  if (act === 'lcLinkConfirm') {
+    const sku = String((body && body.seller_sku) || '').trim();
+    if (!sku) return json({ ok: false, error: 'seller_sku required' }, 400);
+    if (body.confirm === false) {
+      await env.DB.prepare('DELETE FROM lc_link_review WHERE seller_sku = ?').bind(sku).run();
+      return json({ ok: true });
+    }
+    const uc = String(body.uniware_sku || '').trim();
+    if (!uc) return json({ ok: false, error: 'uniware_sku required' }, 400);
+    await env.DB.prepare(`INSERT INTO lc_link_review (seller_sku, uniware_sku, confirmed_by, confirmed_at) VALUES (?, ?, ?, datetime('now'))
+      ON CONFLICT(seller_sku) DO UPDATE SET uniware_sku=excluded.uniware_sku, confirmed_by=excluded.confirmed_by, confirmed_at=excluded.confirmed_at`)
+      .bind(sku, uc, who).run();
+    return json({ ok: true, confirmed_by: who });
   }
 
   // Save reason / note / fixed for one seller SKU. fixed: true | false
