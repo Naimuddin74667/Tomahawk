@@ -1026,6 +1026,13 @@ table, .tile-n, .pay-total, .money { font-variant-numeric: tabular-nums; }
 .req-chip.on, .sb-chip.on { background: var(--hero-soft); border-color: var(--hero); color: var(--hero-deep); }
 
 /* ── Links: ink text + yellow underline (no blue links) ── */
+.log-refresh#apr-btn { margin-right: 14px; color: var(--text); font-weight: 600; }
+.log-refresh#apr-btn:hover { color: var(--accent); }
+.apr-split { display: flex; flex-wrap: wrap; gap: 6px; margin: 12px 0 4px; }
+.apr-chip { font-size: 12px; padding: 4px 10px; border-radius: 20px; border: 1px solid var(--border); background: var(--surface2); }
+.apr-chip b { color: var(--accent); }
+.apr-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 18px; }
+.apr-actions button { padding: 8px 16px; border-radius: 8px; font-weight: 600; cursor: pointer; }
 .linkish, .log-refresh#refresh-btn, .log-refresh#req-refresh, .sub-back { color: var(--text); text-decoration: underline; text-decoration-color: var(--hero); text-decoration-thickness: 2px; text-underline-offset: 3px; }
 
 /* ── 7-step tracker (03-Nov-2026) ── */
@@ -1284,7 +1291,7 @@ html[data-theme="light"] { --todo: #ECECE6; --todo-ink: #8A8A83; }
       <div class="panel-title" id="panel-title">All cases</div>
       <div class="tools">
         <input type="search" id="q" placeholder="Search order ID, customer, waybill, product…">
-        <span class="log-refresh cc-upd" title="Updates by itself while this tab is open"></span><span class="log-refresh" id="refresh-btn">&#8635; Refresh</span>
+        <span class="log-refresh cc-upd" title="Updates by itself while this tab is open"></span><span class="log-refresh" id="apr-btn" title="Download the approval sheet of all outwards not approved yet">&#9113; Generate Approval</span><span class="log-refresh" id="refresh-btn">&#8635; Refresh</span>
       </div>
     </div>
     <div class="table-wrap">
@@ -1313,6 +1320,17 @@ html[data-theme="light"] { --todo: #ECECE6; --todo-ink: #8A8A83; }
   </div>
 </div>
 
+
+<!-- Outward approval sheet — confirm popup (02-Dec-2026) -->
+<div class="modal-backdrop" id="apr-modal" hidden>
+  <div class="modal" style="max-width:520px">
+    <div class="modal-head">
+      <div><div class="modal-title" id="apr-title">Generate Approval</div><div class="modal-sub" id="apr-sub"></div></div>
+      <button class="modal-close" id="apr-close" title="Close">&#10005;</button>
+    </div>
+    <div id="apr-body"></div>
+  </div>
+</div>
 <!-- Case details + live tracking popup -->
 <div class="modal-backdrop" id="case-modal" hidden>
   <div class="modal">
@@ -6542,5 +6560,169 @@ function drawCaseMark(PDFLib, page, font, mark, spot, rotation) {
 })();
 </script>
 
+
+<script>
+// ══════════════════════════════════════════════════════════════════
+// OUTWARD APPROVAL SHEET (02-Dec-2026)
+// "Generate Approval" lists every forward shipment (Replacement / FOC /
+// Spare part / Repaired send-back) booked from 02-Dec-2026 that isn't on
+// an approval yet → confirm → the Worker tags them with APR-DDMMYYNN →
+// a PDF sheet downloads for the manager to sign. Booking, labels and the
+// gatepass flow are untouched.
+// ══════════════════════════════════════════════════════════════════
+(function () {
+  var btn = document.getElementById('apr-btn');
+  if (!btn) return;
+  var modal = document.getElementById('apr-modal'), bodyEl = document.getElementById('apr-body'), subEl = document.getElementById('apr-sub');
+  var pending = [];
+
+  // Type order on the sheet; gp = needs a gatepass (same rule as the label GP / RP circle)
+  var TYPES = [
+    { key: 'Replacement', gp: true,  mark: 'GP' },
+    { key: 'FOC',         gp: true,  mark: 'GP' },
+    { key: 'Spare part',  gp: false, mark: 'SP' },
+    { key: 'Repair',      gp: false, mark: 'RP' },
+    { key: 'Other',       gp: true,  mark: 'GP' }
+  ];
+  function typeOf(o) {
+    var t = String(o.job_type || '').toLowerCase();
+    var p = String(o.order_id || '').toUpperCase().split('-')[0];
+    if (/spare/.test(t)) return 'Spare part';
+    if (/repair/.test(t) || p === 'FRPR' || p === 'RPR') return 'Repair';
+    if (/replace/.test(t) || p === 'FRPL' || p === 'RPL' || p === 'REP') return 'Replacement';
+    if (t === 'foc' || p === 'FOC') return 'FOC';
+    return 'Other';
+  }
+  function typeInfo(k) { return TYPES.filter(function (x) { return x.key === k; })[0]; }
+  function sh(o) { try { return (JSON.parse(o.payload_json || '{}').shipments || [])[0] || {}; } catch (e) { return {}; } }
+  function esc(v) { return String(v == null ? '' : v).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
+  function hdrs(json) {
+    var s = window.TM_getSession && window.TM_getSession(), h = json ? { 'Content-Type': 'application/json' } : {};
+    if (s && s.token) h['X-Tomahawk-Session'] = s.token;
+    return h;
+  }
+  function counts(list) {
+    var c = {}; list.forEach(function (o) { var k = typeOf(o); c[k] = (c[k] || 0) + 1; }); return c;
+  }
+  function close() { modal.hidden = true; }
+  document.getElementById('apr-close').addEventListener('click', close);
+  modal.addEventListener('click', function (e) { if (e.target === modal) close(); });
+
+  btn.addEventListener('click', async function () {
+    if (window.TM_ROLE === 'viewer') { alert('Only Admin / Manager can generate an approval.'); return; }
+    modal.hidden = false; subEl.textContent = ''; bodyEl.innerHTML = '<p style="color:var(--text2)">Loading outwards…</p>';
+    try {
+      var res = await fetch(window.TM_WORKER + '?action=ccApprovalPending', { headers: hdrs(false) }).then(function (r) { return r.json(); });
+      if (!res || !res.ok) throw new Error((res && res.error) || 'failed');
+      pending = res.orders || [];
+    } catch (e) { bodyEl.innerHTML = '<p style="color:var(--red)">Couldn’t load: ' + esc(e.message) + '</p>'; return; }
+    if (!pending.length) { bodyEl.innerHTML = '<p>No new outwards to approve — everything booked is already on an approval.</p>'; return; }
+    var c = counts(pending);
+    subEl.textContent = 'All outwards not on an approval yet';
+    bodyEl.innerHTML = '<p>Create an approval for <b>' + pending.length + ' outward' + (pending.length > 1 ? 's' : '') + '</b>?</p>' +
+      '<div class="apr-split">' + TYPES.filter(function (t) { return c[t.key]; }).map(function (t) {
+        return '<span class="apr-chip">' + esc(t.key) + ' <b>' + c[t.key] + '</b>' + (t.gp ? ' · GP' : '') + '</span>'; }).join('') + '</div>' +
+      '<p style="font-size:12px;color:var(--text2);margin-top:10px">They’ll be tagged with one Approval No. and won’t appear on the next sheet.</p>' +
+      '<div class="apr-actions"><button class="btn-confirm-no" id="apr-no">Cancel</button><button class="btn-confirm-yes" id="apr-yes">Confirm &amp; Download</button></div>';
+    document.getElementById('apr-no').addEventListener('click', close);
+    document.getElementById('apr-yes').addEventListener('click', create);
+  });
+
+  async function create() {
+    var yes = document.getElementById('apr-yes');
+    yes.disabled = true; yes.textContent = 'Creating…';
+    try {
+      var res = await fetch(window.TM_WORKER + '?action=ccApprovalCreate', {
+        method: 'POST', headers: hdrs(true),
+        body: JSON.stringify({ action: 'ccApprovalCreate', ids: pending.map(function (o) { return o.id; }) })
+      }).then(function (r) { return r.json(); });
+      if (!res || !res.ok) throw new Error((res && res.error) || 'failed');
+      await buildApprovalPdf(res.approval_no, res.by, res.orders || []);
+      bodyEl.innerHTML = '<p>&#10003; <b>' + esc(res.approval_no) + '</b> created for ' + (res.orders || []).length + ' outwards — PDF downloaded.</p>' +
+        '<div class="apr-actions"><button class="btn-confirm-yes" id="apr-done">Done</button></div>';
+      document.getElementById('apr-done').addEventListener('click', close);
+    } catch (e) {
+      yes.disabled = false; yes.textContent = 'Confirm & Download';
+      alert('Approval not created: ' + e.message);
+    }
+  }
+
+  // ── PDF: A4 landscape, grouped by type. Helvetica has no ₹, so "Rs.".
+  async function buildApprovalPdf(no, by, orders) {
+    await loadScriptOnce(JSPDF_URL, 'jspdf');
+    var doc = new window.jspdf.jsPDF({ unit: 'pt', format: 'a4', orientation: 'landscape' });
+    var L = 30, R = 812, PH = 595, y = 0;
+    var now = new Date().toLocaleString('en-IN', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+    // columns: label, width
+    var COLS = [['#', 22], ['Request ID', 90], ['Shipment ID', 86], ['Customer', 120], ['Product / SKU', 162], ['Qty', 28], ['Value', 58], ['Courier / AWB', 108], ['Mark', 34], ['Booked', 74]];
+    function font(st, sz) { doc.setFont('helvetica', st); doc.setFontSize(sz); }
+    function header(first) {
+      y = 36;
+      font('bold', first ? 16 : 11); doc.text('Outward Approval — Customer Care', L, y);
+      font('bold', first ? 13 : 11); doc.text(no, R, y, { align: 'right' });
+      y += first ? 18 : 14;
+      font('normal', 9); doc.setTextColor(90);
+      doc.text('Industrial Tools & Hardware (TOMAHAWK Tools)  ·  Generated ' + now + ' by ' + (by || '-'), L, y);
+      doc.setTextColor(0); y += 16;
+    }
+    function tableHead() {
+      doc.setFillColor(245, 168, 0); doc.rect(L, y - 10, R - L, 15, 'F');
+      font('bold', 8.5); var x = L + 3;
+      COLS.forEach(function (c) { doc.text(c[0], x, y); x += c[1]; });
+      y += 12;
+    }
+    function need(h) { if (y + h > PH - 70) { doc.addPage(); header(false); tableHead(); } }
+    header(true);
+
+    var groups = TYPES.map(function (t) { return { t: t, rows: orders.filter(function (o) { return typeOf(o) === t.key; }) }; })
+      .filter(function (g) { return g.rows.length; });
+    var n = 0, totVal = 0, gpCount = 0;
+    groups.forEach(function (g) {
+      need(40);
+      font('bold', 10.5);
+      var gv = g.rows.reduce(function (a, o) { return a + (parseFloat(sh(o).total_amount) || 0); }, 0);
+      doc.text(g.t.key + '  (' + g.rows.length + ')  —  ' + (g.t.gp ? 'Gatepass needed' : 'No gatepass') + '  ·  Rs. ' + Math.round(gv).toLocaleString('en-IN'), L, y + 6);
+      y += 18; tableHead();
+      g.rows.forEach(function (o) {
+        var s = sh(o), val = parseFloat(s.total_amount) || 0;
+        totVal += val; if (g.t.gp) gpCount++; n++;
+        var prod = String(s.products_desc || '').replace(/^[A-Za-z ]+\s-\s/, '') || '-';
+        var cells = [String(n), o.claim_id || o.order_id || '-', o.order_id || '-',
+          (s.name || '-') + (s.city ? ', ' + s.city : ''), prod + (o.remark ? '\nNote: ' + o.remark : ''),
+          String(s.quantity || 1), val ? 'Rs. ' + Math.round(val).toLocaleString('en-IN') : '-',
+          (o.courier || 'Delhivery') + '\n' + (o.waybill || '-'), g.t.mark,
+          o.created_at ? new Date(String(o.created_at).replace(' ', 'T') + 'Z').toLocaleString('en-IN', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' }) : '-'];
+        font('normal', 8);
+        var lines = cells.map(function (c, i) { return doc.splitTextToSize(c, COLS[i][1] - 6).slice(0, 4); });
+        var h = Math.max.apply(null, lines.map(function (l) { return l.length; })) * 10 + 5;
+        need(h); font('normal', 8);   // a page break leaves the bold header font set
+        var x = L + 3;
+        lines.forEach(function (l, i) { if (i === 8) font('bold', 8); doc.text(l, x, y); if (i === 8) font('normal', 8); x += COLS[i][1]; });
+        doc.setDrawColor(220); doc.line(L, y + h - 9, R, y + h - 9);
+        y += h;
+      });
+      y += 8;
+    });
+
+    // Totals + sign-off
+    need(90);
+    font('bold', 10);
+    doc.text('Total: ' + orders.length + ' outwards  ·  Rs. ' + Math.round(totVal).toLocaleString('en-IN') + '  ·  Gatepass items: ' + gpCount, L, y + 8);
+    y += 50;
+    font('normal', 10);
+    doc.text('Approved by: ______________________', L, y);
+    doc.text('Signature: ______________________', L + 270, y);
+    doc.text('Date: ______________', L + 520, y);
+
+    var pages = doc.getNumberOfPages();
+    for (var i = 1; i <= pages; i++) {
+      doc.setPage(i); font('normal', 8); doc.setTextColor(120);
+      doc.text(no + '  ·  Page ' + i + ' of ' + pages, R, PH - 18, { align: 'right' });
+      doc.setTextColor(0);
+    }
+    doc.save(no + '.pdf');
+  }
+})();
+</script>
 </body>
 </html>
