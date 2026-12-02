@@ -2414,7 +2414,12 @@ export default {
           const no = prefix + String(nn).padStart(2, '0');
           // Tag only rows still pending — a row put on another sheet meanwhile is skipped.
           const marks = ids.map(() => '?').join(',');
+          // Gatepass no. per row (Replacement / FOC) — { "<id>": "GP…" }; the Dashboard requires them.
+          const gps = (body && body.gatepasses) || {};
           await env.DB.prepare('UPDATE delhivery_orders SET approval_no = ? WHERE id IN (' + marks + ') AND approval_no IS NULL').bind(no, ...ids).run();
+          const gpStmts = Object.keys(gps).map(Number).filter(id => ids.indexOf(id) !== -1 && String(gps[id] || '').trim())
+            .map(id => env.DB.prepare('UPDATE delhivery_orders SET gatepass_no = ? WHERE id = ? AND approval_no = ?').bind(String(gps[id]).trim().slice(0, 40), id, no));
+          if (gpStmts.length) await env.DB.batch(gpStmts);
           const rows = (await env.DB.prepare('SELECT * FROM delhivery_orders WHERE approval_no = ? ORDER BY created_at ASC').bind(no).all()).results || [];
           if (!rows.length) return json({ ok: false, error: 'These shipments are already on another approval' }, 409);
           await env.DB.prepare('INSERT INTO cc_approvals (approval_no, item_count, by_user) VALUES (?, ?, ?)').bind(no, rows.length, who).run();
@@ -7232,7 +7237,9 @@ const ensureDelhiveryTable = onceEnsure('ensureDelhiveryTable', async function e
                      'prev_order_id TEXT', 'rto_closed_at TEXT', 'rto_closed_by TEXT', 'rto_close_reason TEXT',
                      // Outward approval (02-Dec-2026): APR-DDMMYYNN of the approval sheet this
                      // forward shipment was listed on (Dashboard "Generate Approval").
-                     'approval_no TEXT']) {
+                     'approval_no TEXT',
+                     // UC gatepass no. entered on the approval (Replacement / FOC — new stock going out)
+                     'gatepass_no TEXT']) {
     try { await DB.prepare(`ALTER TABLE delhivery_orders ADD COLUMN ${col}`).run(); } catch (e) { /* column already exists */ }
   }
   // Indexes (26-Nov-2026, D1 quota fix) — tracking UPDATE ... WHERE waybill = ?,
