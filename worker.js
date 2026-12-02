@@ -9017,7 +9017,7 @@ function rpHasDeliveryLine(p) {
 // SAC for the pickup + delivery lines (courier services). Override with the
 // ZB_LOGISTICS_SAC Worker var if accounts want a different code.
 function rpLogisticsSac(env) { return env.ZB_LOGISTICS_SAC || '996812'; }
-const RP_STEP_NAME = { logistics: 'Pickup', repair: 'Repair', delivery: 'Return delivery', final: 'Final invoice' };
+const RP_STEP_NAME = { logistics: 'Pickup & delivery', repair: 'Repair', delivery: 'Return delivery', final: 'Final invoice' };
 
 // Shown when the team opens the payment panel: is Zoho connected, which
 // GSTIN we bill from, and the tax lines that will apply.
@@ -9057,7 +9057,7 @@ async function rpCreate(env, user, b) {
   const amount = Math.round(lines.reduce((t, l) => t + l.amount, 0) * 100) / 100;
   const desc = (clean(b.description) || lines.map(l => l.label).filter(Boolean).join(', ')).slice(0, 300);
   if (!claimId) return { ok: false, error: 'claim_id is required' };
-  if (!lines.length || !(amount > 0) || amount > 200000) return { ok: false, error: kind === 'logistics' ? 'Enter the pickup charge (before GST).' : kind === 'delivery' ? 'Enter the delivery charge (before GST).' : 'Enter the repair cost (before GST).' };
+  if (!lines.length || !(amount > 0) || amount > 200000) return { ok: false, error: kind === 'logistics' ? 'Enter the pickup and delivery charges (before GST).' : kind === 'delivery' ? 'Enter the delivery charge (before GST).' : 'Enter the repair cost (before GST).' };
   if (lines.some(l => !l.label)) return { ok: false, error: 'Every charge line needs a name.' };
   if (!desc) return { ok: false, error: 'Describe the repair work in a few words.' };
   // Consent: 'call' | 'whatsapp' from older dashboards; now 'website' (03-Nov-2026) —
@@ -9125,16 +9125,16 @@ async function rpCreate(env, user, b) {
   let emailed = false;
   if (url) {
     const tot = '₹' + total.toFixed(2);
-    emailed = await srEmailCustomer(env, row, isDeliveryLink ? 'Delivery payment' : kind === 'logistics' ? 'Pickup payment' : 'Repair payment', isDeliveryLink ? [
+    emailed = await srEmailCustomer(env, row, isDeliveryLink ? 'Delivery payment' : kind === 'logistics' ? 'Pickup & delivery payment' : 'Repair payment', isDeliveryLink ? [
       'Please pay the delivery charges to send your product back to you. Total payable (incl. 18% GST): ' + tot + '.',
       'Advance no.: ' + number,
       'Pay securely online here: ' + url,
       'We dispatch your product as soon as the payment is received. You get one full tax invoice when your request is closed.'
     ] : kind === 'logistics' ? [
-      'As agreed, please pay the pickup charges for your product. Total payable (incl. 18% GST): ' + tot + '.',
+      'As agreed, please pay the pickup and return delivery charges for your product. Total payable (incl. 18% GST): ' + tot + '.',
       'Advance no.: ' + number,
       'Pay securely online here: ' + url,
-      'We book the pickup as soon as the payment is received. Service and spare-part charges (if any) are shared after our technician inspects the product. After the repair you can collect it from us, or we deliver it back for a delivery charge. You get one full tax invoice when your request is closed.'
+      'We book the pickup as soon as the payment is received. Service and spare-part charges (if any) are shared after our technician inspects the product. You get one full tax invoice when your request is closed.'
     ] : [
       'Your repair cost is ready. Total payable (incl. 18% GST): ' + tot + '.',
       'Advance no.: ' + number,
@@ -9480,8 +9480,9 @@ async function rpCronCheck(env) {
 // 2. Chargeable weight = max(actual, L×W×H ÷ 5000), rounded up to 500 g.
 // 3. Delhivery + Ekart estimates for both legs: pickup (customer → warehouse,
 //    reverse) and return delivery (warehouse → customer, forward).
-// 4. Suggested charge (before GST) = HIGHER courier's pickup + delivery + ₹70
-//    buffer (Worker var LOGISTICS_BUFFER_RS).
+// 4. Suggested charge (before GST) = CHEAPEST courier's rate + ₹70 buffer on
+//    EACH charge (Worker var LOGISTICS_BUFFER_RS) — 02-Dec-2026, was higher courier
+//    + ₹70 split across both. The dashboard lets the team pick another courier.
 // Couriers' own docs call these estimates — the team can edit before sending.
 const LQ_DEFAULT = { length: 30, width: 20, height: 15, weight: 2000 };   // used when Amazon has no size
 
@@ -9596,17 +9597,16 @@ async function lqQuote(env, claimId, ov) {
     legs('Delhivery', dir => lqDelhivery(env, pin, chargeable, dir)),
     legs('Ekart', dir => lqEkart(env, pin, dims, chargeable, dir))
   ]);
-  // Quote on the HIGHER courier (safe whichever one ends up booked) + a flat
-  // ₹ buffer split across the two legs. Buffer: Worker var LOGISTICS_BUFFER_RS (default 70).
-  const ok = couriers.filter(c => c.total != null).sort((a, b) => b.total - a.total);
+  // Quote on the CHEAPEST courier + the ₹ buffer on each leg (02-Dec-2026).
+  // Buffer: Worker var LOGISTICS_BUFFER_RS (default 70).
+  const ok = couriers.filter(c => c.total != null).sort((a, b) => a.total - b.total);
   const bufferRs = Number(env.LOGISTICS_BUFFER_RS || 70);
   const best = ok[0] || null;
-  const half = Math.ceil(bufferRs / 2);
   return { ok: true, pincode: pin, city: row.city || '', state: row.state || '',
     size: { ...dims, weight: Math.round(actual), volumetric: Math.round(volumetric), chargeable, source, suspect,
             asin: amz ? amz.asin : null, amazonFound: !!(amz && amz.found), amazonError: amzError },
     couriers, best: best ? best.courier : null, bufferRs,
-    suggested: best ? { pickup: Math.ceil(best.pickup) + half, delivery: Math.ceil(best.delivery) + (bufferRs - half) } : null };
+    suggested: best ? { pickup: Math.ceil(best.pickup) + bufferRs, delivery: Math.ceil(best.delivery) + bufferRs } : null };
 }
 
 // ── Where is the linked pickup case? (reverse leg + its send-back leg) ──

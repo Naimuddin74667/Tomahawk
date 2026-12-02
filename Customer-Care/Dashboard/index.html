@@ -1072,12 +1072,20 @@ html[data-theme="light"] { --todo: #ECECE6; --todo-ink: #8A8A83; }
 .lq-size .sb-input { width: 72px; }
 .lq-size[hidden] { display: none; }
 .lq-rates { border: 1px solid var(--border); border-radius: 10px; overflow: hidden; margin-bottom: 12px; }
-.lq-rate { display: grid; grid-template-columns: 1fr 1.1fr 1.1fr 0.9fr 46px; gap: 10px; align-items: center; padding: 7px 12px; font-size: 12.5px; color: var(--text2); }
+.lq-rate { display: grid; grid-template-columns: 18px 1fr 1.1fr 1.1fr 0.9fr 62px; gap: 10px; align-items: center; padding: 7px 12px; font-size: 12.5px; color: var(--text2); cursor: pointer; }
+.lq-rate input { margin: 0; accent-color: var(--hero-deep); }
+.lq-rate.off { cursor: default; opacity: .6; }
 .lq-rate + .lq-rate { border-top: 1px solid var(--border); }
 .lq-rate b { color: var(--text); font-weight: 700; } .lq-rate .lq-rt { text-align: right; }
 .lq-rate.best { background: var(--hero-soft); }
 .lq-used { font-size: 11px; font-weight: 800; color: var(--hero-deep); text-transform: uppercase; letter-spacing: .04em; text-align: right; }
 .lq-charges { display: grid; grid-template-columns: 1fr 1fr 1.2fr; gap: 12px; align-items: end; }
+.lq-charges.lq2 { grid-template-columns: 1fr 1fr; max-width: 520px; }
+.lq-charges.lq2.one { grid-template-columns: 1fr; max-width: 255px; }
+.lq-bd { margin-top: 10px; border-top: 1px dashed var(--border); padding-top: 8px; font-size: 12.5px; color: var(--text2); }
+.lq-bd div { display: flex; justify-content: space-between; padding: 2px 0; }
+.lq-bd b { color: var(--text); }
+.lq-bd .lq-bd-tot { border-top: 1px solid var(--border); margin-top: 4px; padding-top: 6px; font-size: 14px; color: var(--text); font-weight: 700; }
 .lq-f { display: flex; flex-direction: column; gap: 4px; font-size: 12px; font-weight: 600; color: var(--text2); }
 .lq-pay { display: flex; flex-direction: column; align-items: flex-end; gap: 2px; padding-bottom: 2px; }
 .lq-pay span { font-size: 12px; font-weight: 600; color: var(--text2); }
@@ -2929,9 +2937,8 @@ function drawCaseMark(PDFLib, page, font, mark, spot, rotation) {
     if (isSelfShip(r)) return btn('sendback', 'We deliver &#8594;') + btn('handover', 'Customer collects') +
       '<button class="case-act" data-act="repairundo">Reopen repair</button>' +
       '<button class="case-act" data-act="startrefund">Refund instead</button>';
-    // Out of warranty (17-Nov-2026): the customer may collect it themselves instead (no delivery charge)
-    var crq = caseRequest(c), oowCase = !!crq && !isFreeReq(crq) && !isNV(crq);
-    return btn('sendback', 'Send back &#8594;') + (oowCase ? '<button class="case-act" data-act="handover">Customer collects</button>' : '') +
+    // 02-Dec-2026: delivery is paid in Step 1, so no "Customer collects" here (self-ship only)
+    return btn('sendback', 'Send back &#8594;') +
       '<button class="case-act" data-act="repairundo">Reopen repair</button>' +
       '<button class="case-act" data-act="startrefund">Refund instead</button>';
   }
@@ -3037,10 +3044,10 @@ function drawCaseMark(PDFLib, page, font, mark, spot, rotation) {
     if (rp && (rp.status === 'paid' || rp.status === 'skipped')) {
       // Step 3 return delivery (17-Nov-2026) — unless Step 1 already included it (older requests)
       var d = ps.delivery;
-      if (!forDispatch || payHasDelivery(l) || (d && d.status === 'paid')) return { ok: true, claim: claim };
+      if (!forDispatch || payHasDelivery(l) || (d && (d.status === 'paid' || d.status === 'skipped'))) return { ok: true, claim: claim };
       return { ok: false, needDelivery: !d || d.status === 'void', msg: d && d.status === 'pending'
-        ? 'The return delivery payment is not paid yet. Send back unlocks once the customer pays (or use "Customer collects").'
-        : 'Delivery is chargeable: send the delivery payment link first (Payments → Return delivery). Or use "Customer collects".' };
+        ? 'The return delivery payment is not paid yet. Send back unlocks once the customer pays.'
+        : 'Delivery is chargeable: send the delivery payment link first (Payments → Return delivery).' };
     }
     return { ok: false, msg: rp && rp.status === 'pending'
       ? 'Step 2 (service & spare parts) is not paid yet. Send back unlocks once the customer pays.'
@@ -4479,7 +4486,7 @@ function drawCaseMark(PDFLib, page, font, mark, spot, rotation) {
       else notes[4] = oow ? 'Inspection · repair payment' : 'Inspect & repair · mark Repair done';
     }
     if (cur === 5) notes[5] = self ? (oow && pay && !paid('logistics') && !payWaived(pay) ? 'Customer collects · or delivery payment, then send back' : 'Customer collects · or send back')
-      : oow && pay && pay.logistics && !payHasDelivery(pay.logistics) && !payWaived(pay) ? (paid('delivery') ? 'Book send back' : 'Customer collects · or delivery payment, then send back') : 'Book send back';
+      : oow && pay && pay.logistics && !payHasDelivery(pay.logistics) && !payWaived(pay) && !(pay.delivery && pay.delivery.status === 'skipped') && !paid('delivery') ? 'Delivery payment, then send back' : 'Book send back';
     if (cur === 6) {
       if (isRtoStage(fs) && fw.rto_closed_at) { notes[6] = 'Closed after RTO'; warn = true; }
       else if (isRtoStage(fs) && fw.received_at) { notes[6] = 'RTO back with us · send again or close'; warn = true; }
@@ -5680,13 +5687,13 @@ function drawCaseMark(PDFLib, page, font, mark, spot, rotation) {
   //   Step 3 — ONE tax invoice (SRV/26-27/####) with every line; both
   //            advances are applied to it. This is what the accountant files.
   var PAY_STEP = {
-    // Pickup → repair → return delivery (17-Nov-2026): Step 1 is the pickup only.
-    // After the repair (or Not repaired) the customer collects it (no charge) or
-    // pays Step 3 and we send it back. Older requests: Step 1 = pickup & delivery, no Step 3.
-    logistics: { n: 1, title: 'Pickup', when: 'advance · paid before pickup is booked', btn: '&#8377; Get quote &amp; send pickup link' },
+    // 02-Dec-2026: back to ONE Step 1 for pickup + return delivery (fixed rule).
+    // The 17-Nov "pickup only → Step 3 return delivery" flow stays only for the
+    // request already billed that way (Step 1 paid without a delivery line).
+    logistics: { n: 1, title: 'Pickup & Delivery', when: 'advance · pickup + return delivery · paid before pickup is booked', btn: '&#8377; Get quote &amp; send payment link' },
     repair:    { n: 2, title: 'Spare Parts & Service Charge', when: 'advance · sent after the technician inspects the product', btn: '&#8377; Send repair quote' },
-    delivery:  { n: 3, title: 'Return delivery', when: 'advance · after the repair · only if we deliver it — skip if the customer collects', btn: '&#8377; Get quote &amp; send delivery link' },
-    final:     { n: 4, title: 'Final invoice', when: 'one tax invoice when the case closes · advances adjusted' }
+    delivery:  { n: 3, title: 'Return delivery', when: 'advance · after the repair (older requests whose Step 1 was pickup only)', btn: '&#8377; Get quote &amp; send delivery link' },
+    final:     { n: 3, title: 'Final invoice', when: 'one tax invoice when the case closes · advances adjusted' }
   };
   // Self-shipped case (14-Nov-2026): no pickup, so Step 1 = Spare Parts & Service
   // Charge and the 'logistics' advance becomes Step 2 = return delivery, only
@@ -5702,14 +5709,17 @@ function drawCaseMark(PDFLib, page, font, mark, spot, rotation) {
     try { return JSON.parse(p.lines_json || '[]').some(function (l) { return /deliver/i.test(l.label || ''); }); } catch (e) { return false; }
   }
   function paySelf() { return !!(stepsCtx && stepsCtx.c && isSelfShip(stepsCtx.c.reverse)); }
-  // Step 3 (return delivery) applies: not self-ship, not free, and Step 1 didn't already include delivery
-  function payNeedsDelivery(ps) { ps = ps || payState; return !paySelf() && !payHasDelivery(ps.logistics) && !payWaived(ps); }
+  // Step 3 (return delivery) only for a request whose Step 1 link went out as pickup-only
+  // (17-Nov → 02-Dec-2026). New Step 1 links always carry pickup + delivery.
+  function payNeedsDelivery(ps) {
+    ps = ps || payState; var l = ps.logistics;
+    return !paySelf() && !!l && (l.status === 'paid' || l.status === 'pending') && !payHasDelivery(l) && !payWaived(ps);
+  }
   function payDef(kind) {
     var d = (paySelf() ? PAY_STEP_SELF : PAY_STEP)[kind];
-    // Older request: Step 1 carried pickup + delivery, no Step 3 → final is Step 3
-    if (!paySelf() && payHasDelivery(payState.logistics)) {
-      if (kind === 'logistics') return Object.assign({}, d, { title: 'Pickup & delivery' });
-      if (kind === 'final') return Object.assign({}, d, { n: 3 });
+    if (payNeedsDelivery()) {   // older pickup-only request: 1 Pickup · 2 Service · 3 Return delivery · final
+      if (kind === 'logistics') return Object.assign({}, d, { title: 'Pickup', when: 'advance · paid before pickup is booked' });
+      if (kind === 'final') return Object.assign({}, d, { n: 4 });
     }
     return d;
   }
@@ -5738,7 +5748,7 @@ function drawCaseMark(PDFLib, page, font, mark, spot, rotation) {
   function paySumLine(name, p) {
     var state = !p || p.status === 'void' ? '<span class="pay-hint">Not sent yet</span>'
       : p.status === 'paid' ? '<span class="bt-green">Paid on ' + esc(shortWhen(p.paid_at || p.checked_at)) + '</span>'
-      : p.status === 'skipped' ? '<span class="pay-hint">Not repaired — no charge</span>'
+      : p.status === 'skipped' ? '<span class="pay-hint">' + (p.kind === 'delivery' ? 'Skipped' : 'Not repaired') + ' — no charge</span>'
       : '<span class="bt-amber">Payment pending</span>';
     return '<div class="pay-sum-row"><span class="pay-sum-n">' + name + '</span>' +
       '<span class="pay-total">' + (p && p.status !== 'void' && p.status !== 'skipped' ? money(p.total) : '—') + '</span>' + state + '</div>';
@@ -5843,7 +5853,7 @@ function drawCaseMark(PDFLib, page, font, mark, spot, rotation) {
         s2[0] = s2[0] === 'todo' ? 'cur' : s2[0];
         bar.innerHTML = old ? '' : seg(1, 'Spare Parts &amp; Service Charge', s2[0], s2[1]) + seg(2, 'Return delivery', d2[0], d2[1]) + seg(3, 'Final invoice', s3[0], s3[1]);
       } else if (nd) {   // 1 pickup · 2 service & parts · 3 return delivery (or collected) · ✓ final
-        var d3 = settled(d) ? ['done', 'Paid'] : has(d) ? ['cur', 'Payment pending'] : collected ? ['done', 'Customer collected'] : lock.delivery ? ['todo', 'Locked'] : ['cur', 'Only if we deliver'];
+        var d3 = d && d.status === 'skipped' ? ['done', 'Skipped'] : settled(d) ? ['done', 'Paid'] : has(d) ? ['cur', 'Payment pending'] : collected ? ['done', 'Customer collected'] : lock.delivery ? ['todo', 'Locked'] : ['cur', 'Only if we deliver'];
         bar.innerHTML = old ? '' : seg(1, 'Pickup', s1[0], s1[1]) + seg(2, 'Spare Parts &amp; Service Charge', s2[0], s2[1]) + seg(3, 'Return delivery', d3[0], d3[1]) + seg(4, 'Final invoice', s3[0], s3[1]);
       } else
       bar.innerHTML = old ? '' : seg(1, 'Pickup &amp; delivery', s1[0], s1[1]) + seg(2, 'Spare Parts &amp; Service Charge', s2[0], s2[1]) + seg(3, 'Final invoice', s3[0], s3[1]);
@@ -5953,8 +5963,14 @@ function drawCaseMark(PDFLib, page, font, mark, spot, rotation) {
       });
       return;
     }
+    if (kind === 'delivery' && p && p.status === 'skipped') {   // return delivery skipped — no charge
+      el.innerHTML = stepHead(kind, '<span class="badge b-gray">Skipped</span>') +
+        '<div class="pay-row"><span class="pay-hint">No delivery charge' + (p.description ? ' · ' + esc(p.description) : '') +
+        ' · by ' + esc(p.created_by || '') + ', ' + esc(fmtWhen(p.created_at)) + '. Send back is unlocked.</span></div>';
+      return;
+    }
     if (!p || p.status === 'void') {
-      var hint = (paySelf() && kind === 'logistics') || kind === 'delivery' ? ' Send only if the customer wants it delivered — if they collect, use "Customer collects".' : '';
+      var hint = paySelf() && kind === 'logistics' ? ' Send only if the customer wants it delivered — if they collect, use "Customer collects".' : '';
       el.innerHTML = stepHead(kind) +
         '<div class="pay-row"><span class="pay-hint">' + (p ? esc(p.invoice_number || '') + ' was voided. ' : '') + 'No payment link yet.' + hint + '</span>' +
         (canActReq() && !fin && !payState.final ? '<button class="case-act primary" data-new="' + kind + '">' + payDef(kind).btn + '</button>' : '') +
@@ -6021,7 +6037,7 @@ function drawCaseMark(PDFLib, page, font, mark, spot, rotation) {
         ? 'Hi ' + first + ', the delivery charges to send your product back for request ' + r.claim_id + ' are ' + money(p.total) +
           ' (incl. GST). Please pay here: ' + p.invoice_url + ' — we dispatch it as soon as it is paid. — Team TOMAHAWK Tools'
         : kind === 'logistics'
-        ? 'Hi ' + first + ', as discussed, the pickup charges for your request ' + r.claim_id + ' are ' + money(p.total) +
+        ? 'Hi ' + first + ', as discussed, the pickup' + (payHasDelivery(p) ? ' and return delivery' : '') + ' charges for your request ' + r.claim_id + ' are ' + money(p.total) +
           ' (incl. GST). Please pay here: ' + p.invoice_url + ' — we book the pickup as soon as it is paid. Service and spare-part charges, if any, are shared after inspection. — Team TOMAHAWK Tools'
         : 'Hi ' + first + ', the repair cost for your request ' + r.claim_id + ' is ' + money(p.total) +
           ' (incl. GST). Please pay here: ' + p.invoice_url + ' — Team TOMAHAWK Tools';
@@ -6149,21 +6165,29 @@ function drawCaseMark(PDFLib, page, font, mark, spot, rotation) {
     });
   }
 
+  // Step 1 form (02-Dec-2026): pick the courier → pickup + delivery prefill from its
+  // rates + ₹buffer per charge → breakdown (subtotal, GST, customer pays).
+  // Self-ship / Step 3: the same form with the delivery charge only.
   function drawLogisticsForm(r, q, mode) {
     mode = mode === 'delivery' ? 'delivery' : 'logistics';
     var el = document.getElementById('pay-' + mode); if (!el) return;
-    var sz = q && q.size, sug = (q && q.suggested) || { pickup: '', delivery: '' };
+    var sz = q && q.size;
     var self = paySelf() || mode === 'delivery';   // return delivery only, no pickup charge
-    var pickOnly = !self;                            // Step 1 = pickup only (17-Nov-2026)
-    var srcTxt = !sz ? '' : sz.source === 'amazon' ? 'Amazon ' + esc(sz.asin || '') : sz.source === 'team' ? 'entered by team' : 'default size — Amazon has no size for this product';
+    var buf = q && q.bufferRs != null ? Number(q.bufferRs) : 70;
     var kg = function (g) { return (Math.round(g / 100) / 10) + ' kg'; };
-    // Layout (03-Nov-2026): 1 package line (+ Edit size row) · 2 compact courier rates ·
-    // 3 charges side by side with "Customer pays" big on the right.
+    // Courier options: the legs this step charges; cheapest one picked by default
+    var opts = (q && q.couriers || []).map(function (c) {
+      var ok = c.delivery != null && (self || c.pickup != null);
+      return { name: c.courier, pickup: c.pickup, delivery: c.delivery, error: c.error,
+        total: ok ? (self ? 0 : c.pickup) + c.delivery : null };
+    });
+    var avail = opts.filter(function (o) { return o.total != null; });
+    var cheapest = avail.slice().sort(function (a, b) { return a.total - b.total; })[0] || null;
     var chip = !sz ? '' : sz.suspect ? '<span class="lq-chip">&#9888; Amazon size looks too small</span>'
       : sz.source === 'default' ? '<span class="lq-chip">&#9888; Default size — check the box</span>' : '';
     el.innerHTML = stepHead(mode) +
       (sz ? '<div class="lq-pkg"><span class="lq-k">Package</span><b>' + Math.round(sz.length) + '×' + Math.round(sz.width) + '×' + Math.round(sz.height) + ' cm · ' + kg(sz.weight) + '</b>' +
-          '<span class="pay-hint">→ chargeable <b>' + kg(sz.chargeable) + '</b> · ' + esc(q.city || '') + ' ' + esc(q.pincode) + '</span>' + chip +
+          '<span class="pay-hint">→ billed as <b>' + kg(sz.chargeable) + '</b>' + (sz.volumetric > sz.weight ? ' (volumetric)' : '') + ' · ' + esc(q.city || '') + ' ' + esc(q.pincode) + '</span>' + chip +
           '<button type="button" class="linkish" id="lq-edit">Edit size</button></div>' +
         '<div class="lq-size" id="lq-size" hidden>' +
           '<input class="sb-input" id="lq-l" type="number" min="1" value="' + Math.round(sz.length) + '" title="Length (cm)"> × ' +
@@ -6171,33 +6195,55 @@ function drawCaseMark(PDFLib, page, font, mark, spot, rotation) {
           '<input class="sb-input" id="lq-h" type="number" min="1" value="' + Math.round(sz.height) + '" title="Height (cm)"> <span class="pay-hint">cm</span>' +
           '<input class="sb-input" id="lq-kg" type="number" min="0.1" step="0.1" value="' + (Math.round(sz.weight / 100) / 10) + '" title="Weight (kg)"> <span class="pay-hint">kg</span>' +
           '<button type="button" class="case-act" id="lq-recalc">Recalculate</button></div>' +
-        '<div class="lq-rates">' + q.couriers.map(function (c) {
-            var best = c.courier === q.best;
-            return '<div class="lq-rate' + (best ? ' best' : '') + '"><b>' + esc(c.courier) + '</b>' +
-              '<span>Pickup ' + (c.pickup != null ? money(c.pickup) : '—') + '</span><span>Delivery ' + (c.delivery != null ? money(c.delivery) : '—') + '</span>' +
-              (c.total != null ? '<b class="lq-rt">' + money(c.total) + '</b>' : '<span class="muted" title="' + esc(c.error || '') + '">unavailable</span>') +
-              (best ? '<span class="lq-used">used</span>' : '<span></span>') + '</div>';
+        '<div class="lq-rates">' + opts.map(function (o, i) {
+            var on = o === cheapest, can = o.total != null;
+            return '<label class="lq-rate' + (on ? ' best' : '') + (can ? '' : ' off') + '" data-i="' + i + '">' +
+              '<input type="radio" name="lq-c" value="' + i + '"' + (on ? ' checked' : '') + (can ? '' : ' disabled') + '>' +
+              '<b>' + esc(o.name) + '</b>' +
+              (self ? '<span></span>' : '<span>Pickup ' + (o.pickup != null ? money(o.pickup) : '—') + '</span>') +
+              '<span>Delivery ' + (o.delivery != null ? money(o.delivery) : '—') + '</span>' +
+              (can ? '<b class="lq-rt">' + money(o.total) + '</b>' : '<span class="muted" title="' + esc(o.error || '') + '">unavailable</span>') +
+              (on ? '<span class="lq-used">cheapest</span>' : '<span></span>') + '</label>';
           }).join('') + '</div>' : '') +
-      '<div class="lq-charges">' +
-        '<label class="lq-f"' + (self ? ' hidden' : '') + '><span>Pickup charge</span><input class="sb-input" id="lq-pick" type="number" min="0" step="1" value="' + (self ? 0 : sug.pickup) + '"></label>' +
-        '<label class="lq-f"' + (pickOnly ? ' hidden' : '') + '><span>Delivery charge</span><input class="sb-input" id="lq-del" type="number" min="0" step="1" value="' + (pickOnly ? 0 : sug.delivery) + '"></label>' +
-        '<div class="lq-pay"><span>Customer pays</span><b class="pay-total" id="lq-tot">—</b><small>incl. ' + PAY_GST + '% GST</small></div>' +
+      '<div class="lq-charges lq2' + (self ? ' one' : '') + '">' +
+        (self ? '' : '<label class="lq-f"><span>Pickup charge</span><input class="sb-input" id="lq-pick" type="number" min="0" step="1"></label>') +
+        '<label class="lq-f"><span>Delivery charge</span><input class="sb-input" id="lq-del" type="number" min="0" step="1"></label>' +
       '</div>' +
-      '<div class="pay-hint lq-foot">Charges are before GST' + (q && q.suggested ? ' · prefilled = higher courier + ₹' + q.bufferRs + ' buffer' : '') +
+      '<div class="lq-bd" id="lq-bd"></div>' +
+      '<div class="pay-hint lq-foot"><span id="lq-why">' + (avail.length ? '' : 'No courier rate — enter the charges by hand (before GST).') + '</span>' +
         ' · <span id="lq-from">Checking Zoho Books…</span></div>' +
       '<div class="pay-row"><button class="case-act primary" id="lq-send" disabled>Create advance &amp; link</button>' +
         '<button class="case-act" id="lq-cancel">Cancel</button></div>';
 
     var pick = document.getElementById('lq-pick'), del = document.getElementById('lq-del'), send = document.getElementById('lq-send'), ready = false;
-    // Consent choice removed (03-Nov-2026): the customer agrees on the website form (in History)
-    function consent() { return 'website'; }
-    function upd() {
-      var t = (parseFloat(pick.value) || 0) + (parseFloat(del.value) || 0);
-      document.getElementById('lq-tot').textContent = t > 0 ? money(withGst(t)) : '—';
-      send.disabled = !ready || !(t > 0);
+    var cur = cheapest;
+    var num = function (x) { return x ? (parseFloat(x.value) || 0) : 0; };
+    // Prefill from the chosen courier: rate rounded up + buffer per charge (before GST)
+    function fill(o) {
+      cur = o;
+      if (o) {
+        if (pick) pick.value = Math.ceil(o.pickup) + buf;
+        del.value = Math.ceil(o.delivery) + buf;
+      }
+      el.querySelectorAll('.lq-rate').forEach(function (row) { row.classList.toggle('best', !!o && opts[+row.dataset.i] === o); });
+      document.getElementById('lq-why').textContent = o ? 'Prefilled = ' + o.name + ' rate + ₹' + buf + ' buffer per charge · before GST' : document.getElementById('lq-why').textContent;
     }
-    pick.addEventListener('input', upd); del.addEventListener('input', upd);
-    el.querySelectorAll('input[name="lq-consent"]').forEach(function (x) { x.addEventListener('change', upd); });
+    function upd() {
+      var p = num(pick), d = num(del), sub = p + d, gst = withGst(sub) - sub;
+      document.getElementById('lq-bd').innerHTML = sub > 0 ?
+        (self ? '' : '<div><span>Pickup charge</span><b>' + money(p) + '</b></div>') +
+        '<div><span>Delivery charge</span><b>' + money(d) + '</b></div>' +
+        (self ? '' : '<div><span>Subtotal</span><b>' + money(sub) + '</b></div>') +
+        '<div><span>+ GST ' + PAY_GST + '%</span><b>' + money(gst) + '</b></div>' +
+        '<div class="lq-bd-tot"><span>Customer pays</span><span class="pay-total">' + money(withGst(sub)) + '</span></div>' : '';
+      // Step 1 must carry both charges
+      send.disabled = !ready || !(sub > 0) || (!self && !(p > 0 && d > 0));
+    }
+    el.querySelectorAll('input[name="lq-c"]').forEach(function (x) {
+      x.addEventListener('change', function () { fill(opts[+x.value]); upd(); });
+    });
+    if (pick) pick.addEventListener('input', upd);
+    del.addEventListener('input', upd);
     document.getElementById('lq-cancel').addEventListener('click', function () { loadPayment(r, false); });
     var ed = document.getElementById('lq-edit');
     if (ed) ed.addEventListener('click', function () { var s = document.getElementById('lq-size'); s.hidden = !s.hidden; ed.textContent = s.hidden ? 'Edit size' : 'Close'; });
@@ -6206,14 +6252,17 @@ function drawCaseMark(PDFLib, page, font, mark, spot, rotation) {
       logisticsForm(r, { length: document.getElementById('lq-l').value, width: document.getElementById('lq-w').value,
         height: document.getElementById('lq-h').value, weight: Math.round(parseFloat(document.getElementById('lq-kg').value || 0) * 1000) || '' }, mode);
     });
+    fill(cheapest);
     zohoFromLine(r, 'lq-from', function () { ready = true; upd(); });
     upd();
     send.addEventListener('click', function () {
-      var lines = [{ label: 'Pickup charge', amount: parseFloat(pick.value) || 0 }, { label: 'Return delivery charge', amount: parseFloat(del.value) || 0 }]
+      var lines = [{ label: 'Pickup charge', amount: num(pick) }, { label: 'Return delivery charge', amount: num(del) }]
         .filter(function (l) { return l.amount > 0; });
-      if (!lines.length) { alert(self ? 'Enter the delivery charge.' : 'Enter the pickup charge.'); return; }
-      createPayment(r, send, { kind: mode, lines: lines, consent: consent(),
-        description: (self ? 'Return delivery' : 'Pickup') + (q && q.size ? ' · ' + Math.round(q.size.chargeable / 100) / 10 + ' kg · ' + q.pincode : '') }, self ? 'return delivery' : 'pickup');
+      if (!self && lines.length < 2) { alert('Enter both the pickup and the delivery charge.'); return; }
+      if (!lines.length) { alert('Enter the delivery charge.'); return; }
+      createPayment(r, send, { kind: mode, lines: lines, consent: 'website',   // customer agrees on the website form
+        description: (self ? 'Return delivery' : 'Pickup & return delivery') + (cur ? ' · ' + cur.name : '') +
+          (q && q.size ? ' · ' + Math.round(q.size.chargeable / 100) / 10 + ' kg · ' + q.pincode : '') }, self ? 'return delivery' : 'pickup & delivery');
     });
   }
 
@@ -6262,7 +6311,7 @@ function drawCaseMark(PDFLib, page, font, mark, spot, rotation) {
         if (!dlv.checked || amt.value) { if (dlv.checked) hint.textContent = 'before GST'; return; }
         api('ccLogisticsQuote&claim_id=' + encodeURIComponent(r.claim_id)).then(function (q) {
           if (q && q.ok && q.suggested && q.suggested.delivery && !amt.value) amt.value = q.suggested.delivery;
-          hint.textContent = 'before GST' + (q && q.ok && q.suggested ? ' · prefilled = higher courier + buffer' : ' · enter by hand');
+          hint.textContent = 'before GST' + (q && q.ok && q.suggested ? ' · prefilled = cheapest courier + ₹' + q.bufferRs + ' buffer' : ' · enter by hand');
           upd();
         }).catch(function () { hint.textContent = 'before GST · enter by hand'; });
       });
