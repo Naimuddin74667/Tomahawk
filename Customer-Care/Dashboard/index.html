@@ -467,6 +467,9 @@ html[data-theme="light"] .bt-red   { color: #dc2626; }
 .nt-text { white-space: pre-wrap; word-break: break-word; }
 .nt-add { display: flex; gap: 8px; align-items: flex-start; margin-top: 10px; }
 .nt-add textarea { flex: 1; resize: vertical; }
+.res-card { border: 1px solid var(--border); border-left: 3px solid var(--accent); border-radius: 10px; padding: 12px 14px; background: var(--surface2); }
+.res-text { font-weight: 600; white-space: pre-wrap; word-break: break-word; }
+.res-req { font-size: 10px; font-weight: 700; color: var(--accent); margin-left: 6px; letter-spacing: .04em; }
 .nt-warn { margin-top: 8px; color: var(--red, #ef4444); font-size: 13px; font-weight: 600; }
 .co-input { font: inherit; font-size: 12px; padding: 5px 8px; border-radius: 6px; border: 1px solid var(--border); background: var(--bg); color: var(--text); min-width: 240px; }
 .co-warn { color: var(--red); font-weight: 600; }
@@ -4159,8 +4162,9 @@ function drawCaseMark(PDFLib, page, font, mark, spot, rotation) {
     if (btn.dataset.act === 'repairdone') return repairDoneAction(c, btn, false);
     if (btn.dataset.act === 'repairundo') return repairDoneAction(c, btn, true);
     if (btn.dataset.act === 'replace' || btn.dataset.act === 'replaceundo') return replaceSwitchPanel(c, btn, btn.dataset.act === 'replaceundo');
-    if (btn.dataset.act === 'sendback') return startSendBack(c, btn);
-    if (btn.dataset.act === 'resend') return startResend(c, btn);
+    // Outwards need the resolution remark first (02-Dec-2026)
+    if (btn.dataset.act === 'sendback') return resGate() ? startSendBack(c, btn) : undefined;
+    if (btn.dataset.act === 'resend') return resGate() ? startResend(c, btn) : undefined;
     if (btn.dataset.act === 'rtorecv' || btn.dataset.act === 'rtoclose') return rtoAction(c, btn);
     if (btn.dataset.act === 'startrefund') return refundStartPanel(c);
     if (btn.dataset.act === 'link') return refundLinkPanel(c, btn);
@@ -4396,6 +4400,70 @@ function drawCaseMark(PDFLib, page, font, mark, spot, rotation) {
     return false;
   }
 
+  // ══ RESOLUTION REMARK (02-Dec-2026) — the final verdict / resolution given
+  //   to the customer ("New unit sent", "Battery sent FOC"…). One per Request ID
+  //   (manual cases: case ID), editable until closed. Required before any
+  //   outward (Send back, re-send, Send FOC part); printed in the Remark column
+  //   of the outward approval sheet. D1 cc_resolution.
+  var resCtx = null;
+  function resHtml() { return '<div id="cc-res"></div>'; }
+  async function loadRes(keys, closed) {
+    keys = keys.filter(Boolean).filter(function (k, i, a) { return a.indexOf(k) === i; });
+    var ctx = resCtx = { keys: keys, closed: !!closed, row: undefined, editing: false };
+    drawRes();
+    try {
+      var res = await api('ccResolutionGet&keys=' + encodeURIComponent(keys.join(',')));
+      if (resCtx !== ctx) return;
+      if (!res.ok) throw new Error(res.error || 'failed');
+      ctx.row = res.remark || null;
+    } catch (e) { if (resCtx === ctx) { ctx.row = null; ctx.err = e.message; } }
+    drawRes();
+  }
+  function drawRes() {
+    var el = document.getElementById('cc-res'), ctx = resCtx;
+    if (!el || !ctx) return;
+    var loading = ctx.row === undefined, has = !!(ctx.row && ctx.row.remark);
+    var canEdit = !ctx.closed && canEditOrder();
+    var body;
+    if (loading) body = '<div class="cm-muted">Loading…</div>';
+    else if (has && !ctx.editing) body = '<div class="res-text">' + esc(ctx.row.remark) + '</div>' +
+      '<div class="nt-meta" style="margin-top:4px">' + esc([ctx.row.by_user, fmtWhen(ctx.row.updated_at)].filter(Boolean).join(' · ')) + '</div>';
+    else if (canEdit) body = '<div class="nt-add" style="margin-top:0"><textarea class="sb-input" id="res-box" rows="2" maxlength="300" placeholder="Final verdict / resolution given to the customer — e.g. New unit sent as replacement">' +
+      esc(has ? ctx.row.remark : '') + '</textarea><button class="case-act primary" id="res-save">Save</button></div>';
+    else body = '<div class="cm-muted">No remark.</div>';
+    if (ctx.err) body += '<div class="cm-muted">Couldn\'t load the remark (' + esc(ctx.err) + ')</div>';
+    el.innerHTML = '<div class="cm-sec"><div class="cm-sec-title">Remark' + (!has && canEdit ? '<span class="res-req">NEEDED BEFORE OUTWARD</span>' : '') + '</div>' +
+      (has && canEdit && !ctx.editing ? '<button type="button" class="linkish pay-toggle" id="res-edit">Edit</button>' : '') + '</div>' +
+      '<div class="res-card">' + body + '</div>';
+    var ed = document.getElementById('res-edit');
+    if (ed) ed.addEventListener('click', function () { ctx.editing = true; drawRes(); var b = document.getElementById('res-box'); if (b) b.focus(); });
+    var save = document.getElementById('res-save');
+    if (save) save.addEventListener('click', async function () {
+      var box = document.getElementById('res-box'), txt = box.value.trim();
+      if (!txt) { box.focus(); return; }
+      save.disabled = true; save.textContent = 'Saving…';
+      try {
+        var res = await post('ccResolutionSave', { case_key: ctx.keys[0], remark: txt });
+        if (!res.ok) throw new Error(res.error || 'failed');
+        if (resCtx === ctx) { ctx.row = res.remark; ctx.editing = false; drawRes(); }
+      } catch (e) { alert("Couldn't save the remark: " + e.message); save.disabled = false; save.textContent = 'Save'; }
+    });
+  }
+  // Send back / re-send / Send FOC part stay blocked until the remark is saved.
+  function resGate() {
+    var ctx = resCtx;
+    if (ctx && ctx.row && ctx.row.remark) return true;
+    var el = document.getElementById('cc-res');
+    if (el) {
+      var w = document.getElementById('res-warn');
+      if (!w) { w = document.createElement('div'); w.id = 'res-warn'; w.className = 'nt-warn'; el.appendChild(w); }
+      w.textContent = ctx && ctx.row === undefined ? 'Remark is still loading — try again in a second.' : 'Add the Remark (final resolution given to the customer) first — it is needed before any outward.';
+      el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      var box = document.getElementById('res-box'); if (box) box.focus();
+    } else alert('Add the Remark (final resolution) first.');
+    return false;
+  }
+
   function caseRequest(c) {
     if (!c.claim) return null;
     return requests.filter(function (r) { return r.claim_id === c.claim || r.prev_claim_id === c.claim; })[0] || null;
@@ -4601,7 +4669,7 @@ function drawCaseMark(PDFLib, page, font, mark, spot, rotation) {
     var acts = labelBtn + actionsHtml(c) + tkBtn + (trackBtns ? '<span style="margin-left:auto;display:flex;gap:8px">' + trackBtns + '</span>' : '');
     var box = document.getElementById('case-body-modal');
     stepsCtx = { c: c, r: caseRequest(c), pay: null };
-    box.innerHTML = '<div id="cc-steps"></div>' + summary + notesHtml() + caseRequestHtml(c) + customerOrderHtml(c) +
+    box.innerHTML = '<div id="cc-steps"></div>' + summary + notesHtml() + resHtml() + caseRequestHtml(c) + customerOrderHtml(c) +
       legs.map(function (l, i) { return legHtml(l[0], l[1], i); }).join('') +
       refundInfoHtml(c) +
       '<div id="cm-confirm" style="margin-top:18px" hidden></div>' +
@@ -4632,6 +4700,7 @@ function drawCaseMark(PDFLib, page, font, mark, spot, rotation) {
     fillRefundBank(c);   // refund details: load masked bank details, if submitted
     var ncr = caseRequest(c);
     loadNotes([c.claim || c.caseNo, ncr && ncr.prev_claim_id, c.claim ? null : c.id], ncr ? ncr.events : [], c.st && c.st.tone === 'closed');
+    loadRes([c.claim || c.caseNo, ncr && ncr.prev_claim_id, c.claim ? null : c.id], c.st && c.st.tone === 'closed');
     var rfe = modal.querySelector('[data-act="rf-reason-edit"]');
     if (rfe) rfe.addEventListener('click', function () { refundReasonEdit(c); });
     wireCustomerOrder(c);  // Order ID: edit + load order details
@@ -5187,7 +5256,7 @@ function drawCaseMark(PDFLib, page, font, mark, spot, rotation) {
         '</div>' +
         '<div class="req-files" id="req-files"><span class="muted">Loading…</span></div></div></div>' +
       '<div id="req-media-box" style="margin-top:12px" hidden></div>' +
-      notesHtml() +
+      notesHtml() + resHtml() +
       // R3 — order details (verified SRN/WRN only; NV shows them in the Verify box)
       (!nv ? reqOrderDetailsHtml(r, oidWarn) : '') +
       // R3 — verify (NV only)
@@ -5207,7 +5276,7 @@ function drawCaseMark(PDFLib, page, font, mark, spot, rotation) {
     var rap = document.getElementById('req-approve');
     if (rap) rap.addEventListener('click', function () { if (!rap.classList.contains('locked') && noteGate()) startPickup(r, rap); });
     var rfoc = document.getElementById('req-foc');
-    if (rfoc) rfoc.addEventListener('click', function () { if (noteGate()) startFoc(r, rfoc); });
+    if (rfoc) rfoc.addEventListener('click', function () { if (noteGate() && resGate()) startFoc(r, rfoc); });
     var rdRep = document.getElementById('req-drn-replace');
     if (rdRep) rdRep.addEventListener('click', function () { startPickup(r, rdRep, 'replace'); });
     // Re-book keeps the first booking's job (Refund / Replacement / Repair)
@@ -5238,6 +5307,7 @@ function drawCaseMark(PDFLib, page, font, mark, spot, rotation) {
       }).catch(function () { var el = document.getElementById('rq-delivered'); if (el) el.textContent = '—'; });
     }
     loadNotes([r.claim_id, r.prev_claim_id], r.events, r.status === 'closed' || r.status === 'not_covered' || !!(nCase && nCase.st && nCase.st.tone === 'closed'));
+    loadRes([r.claim_id, r.prev_claim_id], r.status === 'closed' || r.status === 'not_covered' || !!(nCase && nCase.st && nCase.st.tone === 'closed'));
     var ht = document.getElementById('hist-toggle');
     if (ht) ht.addEventListener('click', function () {
       var all = document.getElementById('hist-all');
@@ -6731,7 +6801,7 @@ function drawCaseMark(PDFLib, page, font, mark, spot, rotation) {
         desc = desc.split(' | ')[0].trim();   // full listing names (typed as "Other") → keep the part before the first |
         var prod = (desc || '-') + (q > 1 ? '  x' + q : '');
         var reason = String(o.remark || '').replace(/^[A-Z]+-\d{6}-\d{2}\s*·\s*/, '').replace(/^FOC\s*·\s*/i, '');
-        var remark = [extra, reason].filter(Boolean).join('  ·  ') || '-';
+        var remark = o.resolution || [extra, reason].filter(Boolean).join('  ·  ') || '-';   // saved Remark (resolution) first
         var pL = lines(prod, cols[2].w - 5, 9, true, 2), rL = lines(remark, cols[3].w - 5, 8, false, 3);
         var cust = lines(s.name || '-', cols[1].w - 5, 7.5, false, 1)[0];
         var h = Math.max(10, 3.5 + Math.max(pL.length * 3.8, rL.length * 3.4, 4.5) + 2.5);

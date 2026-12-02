@@ -1460,6 +1460,8 @@ const ACTION_TIERS = {
   ccNotesList: 'viewer_read', ccNoteAdd: 'manager_up',
   // Outward approval sheet (02-Dec-2026) — list un-approved forwards / tag them with an APR- no.
   ccApprovalPending: 'viewer_read', ccApprovalCreate: 'manager_up',
+  // Resolution remark — final verdict given to the customer, one per request / case (02-Dec-2026)
+  ccResolutionGet: 'viewer_read', ccResolutionSave: 'manager_up',
   // Customer Care → Bot Replies: automatic email replies log + review (25-Nov-2026)
   mailBotList: 'viewer_read', mailBotZohoOpen: 'viewer_read', mailBotThread: 'viewer_read', mailBotRefine: 'manager_up', mailBotRedraft: 'manager_up', mailBotLearn: 'manager_up', mailBotLessons: 'viewer_read', mailBotLessonDelete: 'manager_up', mailBotRate: 'manager_up', mailBotTest: 'manager_up', mailBotSend: 'manager_up', mailBotTemplates: 'viewer_read', mailBotTemplateSave: 'admin_only', mailBotSuggest: 'admin_only', mailBotSettings: 'admin_only', mailBotRunNow: 'admin_only',
   // Dashboard "Raise ticket" — record (or clear) a courier escalation ticket on one leg.
@@ -1518,7 +1520,7 @@ const ACTION_TIERS = {
 
 // Actions that need a valid session + role even when enforce_auth = '0'.
 // Only add actions whose frontend already sends X-Tomahawk-Session.
-const ALWAYS_GATED = new Set(['ccDeliveredDate', 'mailBotList', 'mailBotZohoOpen', 'mailBotThread', 'mailBotRefine', 'mailBotRedraft', 'mailBotLearn', 'mailBotLessons', 'mailBotLessonDelete', 'mailBotRate', 'mailBotTest', 'mailBotSend', 'mailBotTemplates', 'ccNotesList', 'ccNoteAdd', 'ccApprovalPending', 'ccApprovalCreate', 'ccDrnToWrn', 'ccClaimsList', 'ccClaimGet', 'ccClaimFiles', 'ccClaimAction', 'ccInvoiceRequest', 'ccMediaRequest', 'ccCloseRequest', 'ccAnalyticsData',
+const ALWAYS_GATED = new Set(['ccDeliveredDate', 'mailBotList', 'mailBotZohoOpen', 'mailBotThread', 'mailBotRefine', 'mailBotRedraft', 'mailBotLearn', 'mailBotLessons', 'mailBotLessonDelete', 'mailBotRate', 'mailBotTest', 'mailBotSend', 'mailBotTemplates', 'ccNotesList', 'ccNoteAdd', 'ccApprovalPending', 'ccApprovalCreate', 'ccResolutionGet', 'ccResolutionSave', 'ccDrnToWrn', 'ccClaimsList', 'ccClaimGet', 'ccClaimFiles', 'ccClaimAction', 'ccInvoiceRequest', 'ccMediaRequest', 'ccCloseRequest', 'ccAnalyticsData',
   'ccPaymentInfo', 'ccPaymentCreate', 'ccPaymentGet', 'ccPaymentVoid', 'ccPaymentFinal', 'ccPaymentSkipRepair', 'ccPaymentWaive', 'ccLogisticsQuote', 'ccVersion',
   'shopShipList', 'shopShipRefresh', 'shopShipReceived']);
 
@@ -2345,6 +2347,30 @@ export default {
           return json({ ok: true, note: row });
         }
       }
+      // ── RESOLUTION REMARK (02-Dec-2026) — the final verdict / resolution given
+      //   to the customer. One per Request ID (manual cases: case ID), editable
+      //   until closed. Required before any outward; printed on the approval sheet.
+      if (action === 'ccResolutionGet' || act === 'ccResolutionSave') {
+        await ensureResolutionTable(env.DB);
+        if (request.method === 'GET' && action === 'ccResolutionGet') {
+          const keys = String(url.searchParams.get('keys') || '').split(',').map(k => k.trim()).filter(Boolean).slice(0, 5);
+          if (!keys.length) return json({ ok: true, remark: null });
+          const rows = (await env.DB.prepare('SELECT case_key, remark, by_user, updated_at FROM cc_resolution WHERE case_key IN (' + keys.map(() => '?').join(',') + ')').bind(...keys).all()).results || [];
+          const hit = keys.map(k => rows.filter(r => r.case_key === k)[0]).filter(Boolean)[0] || null;   // first key wins
+          return json({ ok: true, remark: hit });
+        }
+        if (request.method === 'POST' && act === 'ccResolutionSave') {
+          const key = String((body && body.case_key) || '').trim().slice(0, 60);
+          const remark = String((body && body.remark) || '').trim().slice(0, 300);
+          if (!key || !remark) return json({ ok: false, error: 'Remark is empty' }, 400);
+          const user = authResult.user || (await resolveSession(request, env.DB));
+          const who = (user && user.username) || 'admin';
+          const row = await env.DB.prepare("INSERT INTO cc_resolution (case_key, remark, by_user, updated_at) VALUES (?, ?, ?, datetime('now')) " +
+            "ON CONFLICT(case_key) DO UPDATE SET remark = excluded.remark, by_user = excluded.by_user, updated_at = excluded.updated_at RETURNING case_key, remark, by_user, updated_at")
+            .bind(key, remark, who).first();
+          return json({ ok: true, remark: row });
+        }
+      }
       // ── OUTWARD APPROVAL SHEET (02-Dec-2026) — Dashboard "Generate Approval".
       //   Nothing in the booking / label / gatepass flow changes: every forward
       //   shipment booked from 02-Dec-2026 that isn't on a sheet yet is listed,
@@ -2358,9 +2384,21 @@ export default {
           "AND approval_no IS NULL AND cancelled_at IS NULL AND COALESCE(track_stage, '') <> 'Cancelled' " +
           "AND created_at >= '2026-12-01 18:30:00'";
         const clean = r => { const o = Object.assign({}, r); delete o.refund_token_hash; return o; };
+        // Resolution remark per row: Request ID, else the case (reverse) ID, else its own ID
+        const withRes = async rows => {
+          await ensureResolutionTable(env.DB);
+          const keys = [...new Set(rows.flatMap(r => [r.claim_id, r.linked_order_id, r.order_id, r.prev_order_id]).filter(Boolean))];
+          const map = {};
+          for (let i = 0; i < keys.length; i += 90) {
+            const part = keys.slice(i, i + 90);
+            const rs = (await env.DB.prepare('SELECT case_key, remark FROM cc_resolution WHERE case_key IN (' + part.map(() => '?').join(',') + ')').bind(...part).all()).results || [];
+            rs.forEach(x => { map[x.case_key] = x.remark; });
+          }
+          return rows.map(r => { const o = clean(r); o.resolution = map[r.claim_id] || map[r.linked_order_id] || map[r.order_id] || map[r.prev_order_id] || null; return o; });
+        };
         if (request.method === 'GET' && action === 'ccApprovalPending') {
           const rows = (await env.DB.prepare(PENDING_SQL + ' ORDER BY created_at ASC').all()).results || [];
-          return json({ ok: true, orders: rows.map(clean) });
+          return json({ ok: true, orders: await withRes(rows) });
         }
         if (request.method === 'POST' && act === 'ccApprovalCreate') {
           const ids = ((body && body.ids) || []).map(Number).filter(n => n > 0).slice(0, 300);
@@ -2380,7 +2418,7 @@ export default {
           const rows = (await env.DB.prepare('SELECT * FROM delhivery_orders WHERE approval_no = ? ORDER BY created_at ASC').bind(no).all()).results || [];
           if (!rows.length) return json({ ok: false, error: 'These shipments are already on another approval' }, 409);
           await env.DB.prepare('INSERT INTO cc_approvals (approval_no, item_count, by_user) VALUES (?, ?, ?)').bind(no, rows.length, who).run();
-          return json({ ok: true, approval_no: no, by: who, orders: rows.map(clean) });
+          return json({ ok: true, approval_no: no, by: who, orders: await withRes(rows) });
         }
       }
       // ── MAIL BOT — Customer Care → Bot Replies (25-Nov-2026). See mbRun().
@@ -8152,6 +8190,13 @@ const SR_KINDS = {
 // attachments. Now: once per Worker instance, read the existing columns with one
 // PRAGMA and only ALTER the ones that are missing. Retries next call if it fails.
 let srColsReady = null;
+// Resolution remark table (02-Dec-2026) — see ccResolutionGet / ccResolutionSave.
+let resolutionReady = null;
+function ensureResolutionTable(DB) {
+  if (!resolutionReady) resolutionReady = DB.prepare("CREATE TABLE IF NOT EXISTS cc_resolution (case_key TEXT PRIMARY KEY, remark TEXT NOT NULL, by_user TEXT, updated_at TEXT DEFAULT (datetime('now')))").run()
+    .catch(function (e) { resolutionReady = null; throw e; });
+  return resolutionReady;
+}
 function ensureServiceRequestCols(DB) {
   if (!srColsReady) srColsReady = ensureServiceRequestColsOnce(DB).catch(function (e) { srColsReady = null; throw e; });
   return srColsReady;
