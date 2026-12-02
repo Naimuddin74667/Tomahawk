@@ -6578,11 +6578,12 @@ function drawCaseMark(PDFLib, page, font, mark, spot, rotation) {
 
   // Type order on the sheet; gp = needs a gatepass (same rule as the label GP / RP circle)
   var TYPES = [
-    { key: 'Replacement', gp: true,  mark: 'GP' },
-    { key: 'FOC',         gp: true,  mark: 'GP' },
-    { key: 'Spare part',  gp: false, mark: 'SP' },
-    { key: 'Repair',      gp: false, mark: 'RP' },
-    { key: 'Other',       gp: true,  mark: 'GP' }
+    // need = what the warehouse must do (sheet section heading)
+    { key: 'Replacement', gp: true,  mark: 'GP', need: 'GATEPASS + PURCHASE / PUTAWAY' },
+    { key: 'FOC',         gp: true,  mark: 'GP', need: 'GATEPASS NEEDED' },
+    { key: 'Spare part',  gp: false, mark: 'SP', need: 'NO GATEPASS' },
+    { key: 'Repair',      gp: false, mark: 'RP', need: 'NO GATEPASS' },
+    { key: 'Other',       gp: true,  mark: 'GP', need: 'GATEPASS NEEDED' }
   ];
   function typeOf(o) {
     var t = String(o.job_type || '').toLowerCase();
@@ -6647,78 +6648,143 @@ function drawCaseMark(PDFLib, page, font, mark, spot, rotation) {
     }
   }
 
-  // ── PDF: A4 landscape, grouped by type. Helvetica has no ₹, so "Rs.".
+  // ── PDF — same house template as the G4 Stock gatepass (02-Dec-2026):
+  //   A4 portrait, black & white · logo + "OUTWARD APPROVAL" · one-line
+  //   details strip (approval no. first) · black-header table grouped by type ·
+  //   total row · signatures at the bottom · footer with page numbers.
+  //   Helvetica has no ₹, so amounts print as "Rs.".
   async function buildApprovalPdf(no, by, orders) {
     await loadScriptOnce(JSPDF_URL, 'jspdf');
-    var doc = new window.jspdf.jsPDF({ unit: 'pt', format: 'a4', orientation: 'landscape' });
-    var L = 30, R = 812, PH = 595, y = 0;
-    var now = new Date().toLocaleString('en-IN', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
-    // columns: label, width
-    var COLS = [['#', 22], ['Request ID', 90], ['Shipment ID', 86], ['Customer', 120], ['Product / SKU', 162], ['Qty', 28], ['Value', 58], ['Courier / AWB', 108], ['Mark', 34], ['Booked', 74]];
-    function font(st, sz) { doc.setFont('helvetica', st); doc.setFontSize(sz); }
-    function header(first) {
-      y = 36;
-      font('bold', first ? 16 : 11); doc.text('Outward Approval — Customer Care', L, y);
-      font('bold', first ? 13 : 11); doc.text(no, R, y, { align: 'right' });
-      y += first ? 18 : 14;
-      font('normal', 9); doc.setTextColor(90);
-      doc.text('Industrial Tools & Hardware (TOMAHAWK Tools)  ·  Generated ' + now + ' by ' + (by || '-'), L, y);
-      doc.setTextColor(0); y += 16;
+    var logo = null;
+    try { logo = await logoPngFromHeader(); } catch (e) { logo = null; }
+    var doc = new window.jspdf.jsPDF({ unit: 'mm', format: 'a4' });
+    var W = 210, M = 14, CW = W - 2 * M, y = 14, GREY = 236;
+    function T(t, x, yy, size, bold, align) {
+      doc.setFont('helvetica', bold ? 'bold' : 'normal'); doc.setFontSize(size);
+      doc.text(String(t), x, yy, align ? { align: align } : undefined);
     }
-    function tableHead() {
-      doc.setFillColor(245, 168, 0); doc.rect(L, y - 10, R - L, 15, 'F');
-      font('bold', 8.5); var x = L + 3;
-      COLS.forEach(function (c) { doc.text(c[0], x, y); x += c[1]; });
-      y += 12;
+    function lab(t, x, yy, align) { T(t.toUpperCase(), x, yy, 7, true, align); }
+    function lines(t, w, size, bold, max) { doc.setFont('helvetica', bold ? 'bold' : 'normal'); doc.setFontSize(size); return doc.splitTextToSize(String(t), w).slice(0, max || 2); }
+    function rs(n) { return 'Rs. ' + Math.round(n).toLocaleString('en-IN'); }
+    function dt(t) {
+      var d = t ? new Date(String(t).replace(' ', 'T') + (/Z$|T/.test(String(t)) ? '' : 'Z')) : new Date();
+      return isNaN(d) ? String(t) : d.toLocaleString('en-IN', { day: '2-digit', month: 'short', year: '2-digit', hour: '2-digit', minute: '2-digit' });
     }
-    function need(h) { if (y + h > PH - 70) { doc.addPage(); header(false); tableHead(); } }
-    header(true);
+    doc.setTextColor(0); doc.setDrawColor(0); doc.setLineWidth(0.25);
 
     var groups = TYPES.map(function (t) { return { t: t, rows: orders.filter(function (o) { return typeOf(o) === t.key; }) }; })
       .filter(function (g) { return g.rows.length; });
-    var n = 0, totVal = 0, gpCount = 0;
-    groups.forEach(function (g) {
-      need(40);
-      font('bold', 10.5);
+    var totVal = 0, gpCount = 0;
+    orders.forEach(function (o) { totVal += parseFloat(sh(o).total_amount) || 0; if (typeInfo(typeOf(o)).gp) gpCount++; });
+
+    // ── Header: logo + title
+    if (logo) doc.addImage(logo, 'PNG', M, y, 52, 9.7); else T('TOMAHAWK', M, y + 8, 18, true);
+    T('OUTWARD APPROVAL', W - M, y + 8, 18, true, 'right');
+    y += 14; doc.setLineWidth(0.9); doc.line(M, y, W - M, y); doc.setLineWidth(0.25); y += 5;
+
+    // ── Details: one open line — Approval No. · Created · Outwards (02-Dec-2026)
+    var split = orders.length + '  (' + groups.map(function (g) { return g.t.key + ' ' + g.rows.length; }).join(', ') + ')';
+    var cells = [['Approval No.', no, 48], ['Created', dt(), 56], ['Outwards', split, CW - 48 - 56]];
+    doc.setDrawColor(180); doc.setLineWidth(0.2); doc.line(M, y, M + CW, y); doc.line(M, y + 15, M + CW, y + 15);
+    var cx = M;
+    cells.forEach(function (c, i) {
+      if (i) doc.line(cx, y + 2.5, cx, y + 12.5);
+      lab(c[0], cx + (i ? 4 : 0), y + 5);
+      T(lines(c[1], c[2] - 6, 11, true, 1)[0], cx + (i ? 4 : 0), y + 11.2, 11, true);
+      cx += c[2];
+    });
+    doc.setDrawColor(0); doc.setLineWidth(0.25); y += 21;
+
+    // ── Table: Sr · Request ID / Customer · UC SKU · Remark · Value
+    var cols = [{ h: 'Sr', w: 9, c: 1 }, { h: 'Request ID / Customer', w: 46 }, { h: 'UC SKU', w: 50 },
+      { h: 'Remark', w: 55 }, { h: 'Value', w: 22, c: 1 }];
+    function headRow() {
+      doc.setFillColor(0); doc.rect(M, y, CW, 8, 'F'); doc.setTextColor(255);
+      var x = M; cols.forEach(function (c) { T(c.h, c.c ? x + c.w / 2 : x + 2.5, y + 5.3, 8, true, c.c ? 'center' : null); x += c.w; });
+      doc.setTextColor(0); y += 8;
+    }
+    // A page break inside a section repeats the section name + table header.
+    var curSec = null;
+    function newPage() {
+      doc.addPage(); y = 16;
+      if (curSec) { T(curSec + '  (continued)', M, y + 4, 10, true); y += 8; headRow(); }
+    }
+    // ── One clear section per type: numbered heading + rule → own table → subtotal
+    groups.forEach(function (g, gi) {
       var gv = g.rows.reduce(function (a, o) { return a + (parseFloat(sh(o).total_amount) || 0); }, 0);
-      doc.text(g.t.key + '  (' + g.rows.length + ')  —  ' + (g.t.gp ? 'Gatepass needed' : 'No gatepass') + '  ·  Rs. ' + Math.round(gv).toLocaleString('en-IN'), L, y + 6);
-      y += 18; tableHead();
-      g.rows.forEach(function (o) {
-        var s = sh(o), val = parseFloat(s.total_amount) || 0;
-        totVal += val; if (g.t.gp) gpCount++; n++;
-        var prod = String(s.products_desc || '').replace(/^[A-Za-z ]+\s-\s/, '') || '-';
-        var cells = [String(n), o.claim_id || o.order_id || '-', o.order_id || '-',
-          (s.name || '-') + (s.city ? ', ' + s.city : ''), prod + (o.remark ? '\nNote: ' + o.remark : ''),
-          String(s.quantity || 1), val ? 'Rs. ' + Math.round(val).toLocaleString('en-IN') : '-',
-          (o.courier || 'Delhivery') + '\n' + (o.waybill || '-'), g.t.mark,
-          o.created_at ? new Date(String(o.created_at).replace(' ', 'T') + 'Z').toLocaleString('en-IN', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' }) : '-'];
-        font('normal', 8);
-        var lines = cells.map(function (c, i) { return doc.splitTextToSize(c, COLS[i][1] - 6).slice(0, 4); });
-        var h = Math.max.apply(null, lines.map(function (l) { return l.length; })) * 10 + 5;
-        need(h); font('normal', 8);   // a page break leaves the bold header font set
-        var x = L + 3;
-        lines.forEach(function (l, i) { if (i === 8) font('bold', 8); doc.text(l, x, y); if (i === 8) font('normal', 8); x += COLS[i][1]; });
-        doc.setDrawColor(220); doc.line(L, y + h - 9, R, y + h - 9);
+      if (y + 14 + 8 + 12 > 250) { curSec = null; newPage(); }
+      curSec = (gi + 1) + '. ' + g.t.key.toUpperCase();
+      T(curSec, M, y + 5, 13, true);
+      T(g.rows.length + ' item' + (g.rows.length > 1 ? 's' : '') + '   ·   ' + g.t.need, W - M, y + 5, 9, true, 'right');
+      doc.setLineWidth(0.9); doc.line(M, y + 8, W - M, y + 8); doc.setLineWidth(0.25);
+      y += 11;
+      headRow();
+      var n = 0;
+      g.rows.forEach(function (o, k) {
+        var s = sh(o), val = parseFloat(s.total_amount) || 0, q = parseInt(s.quantity, 10) || 1; n++;
+        // products_desc = "<Type> - <UC SKU>[ - extra note]" (Create-Pickup / send back).
+        // UC SKU column gets the SKU only; the extra note + case reason go to Remark.
+        var desc = String(s.products_desc || '').replace(/^[A-Za-z ]+\s-\s/, '').trim(), extra = '';
+        var cut = desc.indexOf(' - ');
+        if (cut < 0) cut = desc.indexOf(' (');
+        if (cut > 0) { extra = desc.slice(cut).replace(/^\s*-\s*/, '').trim(); desc = desc.slice(0, cut).trim(); }
+        desc = desc.split(' | ')[0].trim();   // full listing names (typed as "Other") → keep the part before the first |
+        var prod = (desc || '-') + (q > 1 ? '  x' + q : '');
+        var reason = String(o.remark || '').replace(/^[A-Z]+-\d{6}-\d{2}\s*·\s*/, '').replace(/^FOC\s*·\s*/i, '');
+        var remark = [extra, reason].filter(Boolean).join('  ·  ') || '-';
+        var pL = lines(prod, cols[2].w - 5, 9, true, 2), rL = lines(remark, cols[3].w - 5, 8, false, 3);
+        var cust = lines(s.name || '-', cols[1].w - 5, 7.5, false, 1)[0];
+        var h = Math.max(10, 3.5 + Math.max(pL.length * 3.8, rL.length * 3.4, 4.5) + 2.5);
+        // the last row keeps the section subtotal on the same page
+        if (y + h + (k === g.rows.length - 1 ? 9 : 0) > 250) newPage();
+        if (k % 2 === 1) { doc.setFillColor(GREY); doc.rect(M, y, CW, h, 'F'); }
+        var x = M, top = y + 4.2, mid = y + h / 2 + 1.5;
+        cols.forEach(function (c, ci) {
+          var cxm = x + c.w / 2;
+          if (ci > 0) { doc.setDrawColor(170); doc.line(x, y, x, y + h); doc.setDrawColor(0); }
+          if (ci === 0) T(n, cxm, mid, 9, false, 'center');
+          else if (ci === 1) { T(o.claim_id || o.order_id || '-', x + 2.5, top, 9.5, true); T(cust, x + 2.5, top + 4, 7.5, false); }
+          else if (ci === 2) pL.forEach(function (l, li) { T(l, x + 2.5, top + li * 3.8, 9, true); });
+          else if (ci === 3) rL.forEach(function (l, li) { T(l, x + 2.5, top + li * 3.4, 8, false); });
+          else if (ci === 4) T(val ? Math.round(val).toLocaleString('en-IN') : '-', cxm, mid, 9, true, 'center');
+          x += c.w;
+        });
+        doc.setDrawColor(170); doc.line(M, y + h, W - M, y + h); doc.setDrawColor(0);
         y += h;
       });
-      y += 8;
+      // Section subtotal
+      doc.setLineWidth(0.6); doc.line(M, y, W - M, y); doc.setLineWidth(0.25);
+      T(g.t.key + ' total  ·  ' + g.rows.length, M + 11.5, y + 5.5, 9.5, true);
+      T(rs(gv), W - M - 2.5, y + 5.5, 10, true, 'right');
+      y += 8 + 9;   // subtotal row + clear gap before the next section
+      curSec = null;
     });
+    // Grand total
+    if (y + 20 > 250) newPage();
+    doc.setLineWidth(0.8); doc.line(M, y, W - M, y); doc.setLineWidth(0.25);
+    T('GRAND TOTAL', M + 2.5, y + 6.5, 10.5, true);
+    T(orders.length + ' outwards  ·  ' + gpCount + ' need gatepass', M + 64.5, y + 6.5, 9.5, true);
+    T(rs(totVal), W - M - 2.5, y + 6.5, 11, true, 'right');
+    doc.line(M, y + 10, W - M, y + 10);
+    y += 15;
+    T('Replacement & FOC need a gatepass; Replacement also needs purchase / putaway of the returned unit.  Repair: no gatepass.  Value in Rs.', M, y, 7.5, false);
 
-    // Totals + sign-off
-    need(90);
-    font('bold', 10);
-    doc.text('Total: ' + orders.length + ' outwards  ·  Rs. ' + Math.round(totVal).toLocaleString('en-IN') + '  ·  Gatepass items: ' + gpCount, L, y + 8);
-    y += 50;
-    font('normal', 10);
-    doc.text('Approved by: ______________________', L, y);
-    doc.text('Signature: ______________________', L + 270, y);
-    doc.text('Date: ______________', L + 520, y);
+    // ── Signatures
+    var sy = 268, sw = (CW - 30) / 2;
+    doc.setLineWidth(0.4);
+    ['Approved By', 'Date'].forEach(function (t, i) {
+      var sx = M + i * (sw + 30);
+      doc.line(sx, sy, sx + sw, sy);
+      T(t, sx + sw / 2, sy + 5, 9.5, true, 'center');
+    });
+    doc.setLineWidth(0.25);
 
+    // ── Footer
     var pages = doc.getNumberOfPages();
-    for (var i = 1; i <= pages; i++) {
-      doc.setPage(i); font('normal', 8); doc.setTextColor(120);
-      doc.text(no + '  ·  Page ' + i + ' of ' + pages, R, PH - 18, { align: 'right' });
-      doc.setTextColor(0);
+    for (var p = 1; p <= pages; p++) {
+      doc.setPage(p); doc.line(M, 284, W - M, 284);
+      T('Tomahawk Operations  ·  Customer Care  ·  ' + no, M, 288.5, 7.5, false);
+      T('Page ' + p + ' of ' + pages, W - M, 288.5, 7.5, false, 'right');
     }
     doc.save(no + '.pdf');
   }
