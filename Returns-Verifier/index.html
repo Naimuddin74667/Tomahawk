@@ -1249,10 +1249,21 @@ html .site-header { background: var(--tmh-bg); }
 
   // Once a person has edited or picked on a scanned line, it's checked.
   function clearCheck(l, el) {
+    // Always drop the chips once a pick/edit is made, even if the line
+    // was already unchecked (chips could otherwise linger).
+    var row = el.closest('.line-row'); if (row) row.querySelector('.sugg').innerHTML = '';
     if (!l.check) return;
     l.check = false; l.sugg = [];
-    var row = el.closest('.line-row'); if (row) row.querySelector('.sugg').innerHTML = '';
   }
+
+  // Leaving a line (e.g. moving to the next one): if its SKU is now valid
+  // and a pick was made, hide its suggestion chips.
+  listEl.addEventListener('focusout', function (e) {
+    var row = e.target.closest('.line-row'); if (!row) return;
+    if (e.relatedTarget && row.contains(e.relatedTarget)) return;   // still inside this line
+    var l = getLine(+row.dataset.id); if (!l || l.check) return;
+    if (lineStatus(l) === 'ok') row.querySelector('.sugg').innerHTML = '';
+  });
 
   listEl.addEventListener('mousedown', function (e) {
     var chip = e.target.closest('.sugg-chip');
@@ -1342,6 +1353,7 @@ html .site-header { background: var(--tmh-bg); }
       localStorage.removeItem(DRAFT_KEY);
       lines = [newLine()]; $('slip-date').value = todayISO();
       renderLines(); focusSku(lines[0].id);
+      clearPhoto();   // ready for the next slip photo
       histLoaded = false;
     } catch (e) {
       toast('Not submitted: ' + e.message + ' — try again.', 'err');
@@ -1479,6 +1491,19 @@ html .site-header { background: var(--tmh-bg); }
     };
     img.src = URL.createObjectURL(file);
     $('photo-name').textContent = file.name || 'Pasted image';
+  }
+
+  // Reset the photo panel to its empty "Add the slip photo" state
+  // (used after a successful Submit so the next slip can be uploaded).
+  function clearPhoto() {
+    if (img.src && img.src.indexOf('blob:') === 0) URL.revokeObjectURL(img.src);
+    img.onload = null; img.removeAttribute('src'); img.style.width = '';
+    img.hidden = true; $('photo-empty').hidden = false;
+    $('photo-name').textContent = 'No photo yet';
+    $('zoom-label').textContent = 'Fit'; zoom = 0;
+    $('scan-btn').disabled = true;
+    $('photo-input').value = '';
+    stage.scrollTo(0, 0);
   }
 
   // Rotate 90° clockwise by redrawing the image on a canvas — simpler and
