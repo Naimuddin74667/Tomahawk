@@ -1210,6 +1210,7 @@ html .site-header { background: var(--tmh-bg); }
       <button class="btn btn-secondary btn-sm" id="roDetailCancelBtn" style="width:auto;color:var(--rd);border-color:var(--rd)" onclick="roLedgerDeleteEntry()">&#128683; Mark as Cancelled</button>
       <button class="btn btn-secondary btn-sm" id="roDetailDnBtn" style="width:auto" onclick="roLedgerDnUploadClick()">&#128196; Upload Discrepancy Note</button>
       <input type="file" id="roDetailDnFile" accept=".pdf" style="display:none" onchange="roLedgerDnFileSelected(this)">
+      <button class="btn btn-secondary btn-sm" id="roDetailCnBtn" style="width:auto" onclick="roLedgerCreateCnClick()">&#128462; Create Credit Note</button>
     </div>
   </div>
 </div>
@@ -1251,7 +1252,7 @@ html .site-header { background: var(--tmh-bg); }
 
     <div class="field">
       <label class="field-lbl">Reason for Credit Note <span style="color:#e05555">*</span></label>
-      <select id="cn-reason" onchange="document.getElementById('cn-reason-other-wrap').style.display = this.value==='Other' ? 'block':'none'" style="font-size:12px">
+      <select id="cn-reason" onchange="document.getElementById('cn-reason-other-wrap').style.display = this.value==='Other' ? 'block':'none'; cnReasonChanged(this.value)" style="font-size:12px">
         <option value="">Select reason...</option>
         <option value="Quantity Shortage (received less than sent)">Quantity Shortage (received less than sent)</option>
         <option value="Item Rejected by Blinkit">Item Rejected by Blinkit</option>
@@ -4764,7 +4765,30 @@ function roLedgerOpenDetail(roNumber) {
     dnBtn.style.borderColor = '';
   }
 
+  // Create Credit Note: only when an invoice exists and it has no CN yet
+  // (one CN per invoice). Shows the CN number once one is on file.
+  var cnBtn = document.getElementById('roDetailCnBtn');
+  var cnInv = _roLedgerInvMap[g.ro_number];
+  var cnExisting = cnInv && _cnByInv[cnInv.inv_number] && _cnByInv[cnInv.inv_number][0];
+  if (!cnInv || !cnInv.inv_number) { cnBtn.style.display = 'none'; }
+  else {
+    cnBtn.style.display = '';
+    cnBtn.disabled = !!cnExisting;
+    cnBtn.innerHTML = cnExisting ? '&#10003; Credit Note ' + cnExisting.cn_number : '&#128462; Create Credit Note';
+    cnBtn.style.color = cnExisting ? 'var(--accent)' : '';
+    cnBtn.style.borderColor = cnExisting ? 'var(--accent)' : '';
+  }
+
   document.getElementById('roDetailModal').classList.add('show');
+}
+// RO Detail -> manual Credit Note (e.g. full cancellation when Blinkit
+// sends no Discrepancy Note). Opens the existing Credit Note form.
+function roLedgerCreateCnClick() {
+  var g = _roDetailCurrent; if (!g) return;
+  var inv = _roLedgerInvMap[g.ro_number];
+  if (!inv || !inv.inv_number) { toast('No invoice for this RO yet', 'err'); return; }
+  closeRoDetailModal();
+  openCnModal(inv.inv_number, g.ro_number, inv.total_qty || 0);
 }
 function closeRoDetailModal() {
   document.getElementById('roDetailModal').classList.remove('show');
@@ -5877,6 +5901,19 @@ function cnRenderItems(items) {
       + '</div>'
     + '</div>';
   }).join('');
+  cnUpdateTotals();
+  // Reason picked before the items finished loading -> apply it now
+  cnReasonChanged(document.getElementById('cn-reason').value);
+}
+
+// "Full Order Cancellation" puts every line's full sent qty in Cancel Qty
+// (still editable). Other reasons leave the quantities as they are.
+function cnReasonChanged(v) {
+  if (v !== 'Full Order Cancellation' || !_cnCurrentInv) return;
+  _cnCurrentInv.items.forEach(function(it, i) {
+    var el = document.getElementById('cn-item-qty-' + i);
+    if (el) el.value = it.qty;
+  });
   cnUpdateTotals();
 }
 
