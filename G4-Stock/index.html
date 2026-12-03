@@ -1231,7 +1231,7 @@ button[hidden] { display: none !important; }
   }
   function destLabel(g) { return g.to_party || g.to_party_code || '—'; }
   function typeLabel(t) { return ({ STOCK_TRANSFER: 'Stock transfer', NON_RETURNABLE: 'Non-returnable', RETURNABLE: 'Returnable', RETURN_TO_VENDOR: 'Return to vendor' })[t] || t || '—'; }
-  function stClass(s) { return s === 'CLOSED' ? 'st-pushed' : s === 'CREATED' ? 'st-draft' : 'st-discarded'; }
+  function stClass(s) { return s === 'CLOSED' || s === 'COMPLETE' ? 'st-pushed' : s === 'CREATED' ? 'st-draft' : 'st-discarded'; }
 
   // ════════════ CARDS ════════════
   function loadCards() {
@@ -1244,6 +1244,7 @@ button[hidden] { display: none !important; }
       var outGp = {};
       Object.keys(D.openGp || {}).forEach(function (k) { outGp[k] = D.openGp[k]; });
       (D.openList || []).forEach(function (g) {
+        if (g.closed) return;   // completed in UC → already off G4's UC figure
         (g.lines || []).forEach(function (l) { if (l.sku) outGp[l.sku] = (outGp[l.sku] || 0) - (l.qty - l.pending); });
       });
       D.outGp = outGp;
@@ -1636,8 +1637,17 @@ button[hidden] { display: none !important; }
     if (x != null) { ct.lines.splice(+x, 1); ctDisarm(); ctRender(); }
     if (lz != null) { ct.lines[+lz].showLoose = true; ctRender(); var i = document.querySelector('[data-ct="loose"][data-i="' + lz + '"]'); if (i) { i.focus(); i.select(); } }
   });
+  var ctClearArmed = null;
   $('ct-clear').addEventListener('click', function () {
-    // A failed attempt leaves our draft holding stock — drop it so it doesn't block the next one
+    // After a failed attempt the gatepass may be half-made in UC under our draft no.
+    // Clearing drops that draft no., so ask for a second click first.
+    if (ct.draftId && !ctClearArmed) {
+      this.textContent = 'Clear anyway?';
+      var b = this; ctClearArmed = setTimeout(function () { ctClearArmed = null; b.textContent = 'Clear'; }, 4000);
+      return;
+    }
+    if (ctClearArmed) { clearTimeout(ctClearArmed); ctClearArmed = null; this.textContent = 'Clear'; }
+    // Drop the failed draft so it doesn't keep holding stock
     if (ct.draftId) api('g4gpDiscard', { id: ct.draftId }).catch(function () {});
     ct.lines = []; ct.draftId = 0; ctDisarm(); $('ct-err').hidden = true; ctRender(); });
   // Two-step button: first click arms it (shows the total), second click creates in UC.
@@ -1673,7 +1683,7 @@ button[hidden] { display: none !important; }
         }
         toast('Created in UC: ' + res.ucCode, 'ok');
         // Open it straight away with Print / Labels — from our own lines (the UC sync takes ~15 min)
-        showGatepass({ code: res.ucCode, status: 'CREATED', type: 'STOCK_TRANSFER', to_party: 'E3 · industrialtoolsandhardware',
+        showGatepass({ code: res.ucCode, status: res.ucStatus || 'CREATED', type: 'STOCK_TRANSFER', to_party: 'E3 · industrialtoolsandhardware',
           to_party_code: 'industrialtoolsandhardware', created: new Date().toISOString(), reference: '', source: 'uc-live',
           username: ($('user-name-display').textContent || '').trim(),
           items: items.map(function (i) { return { sku: i.sku, qty: i.qty, hsn: '', received: null }; }) }, false);
@@ -1681,7 +1691,7 @@ button[hidden] { display: none !important; }
         loadCards();   // Pending transfers + G4 free stock
       })
       .catch(function (e) {
-        $('ct-err').textContent = "Couldn't create the gatepass: " + e.message + (ct.draftId ? ' — nothing was created in UC; press Create again to retry.' : '');
+        $('ct-err').textContent = "Couldn't create the gatepass: " + e.message + (ct.draftId ? ' — press Create again to retry with the same draft no. (safe: it never makes a second gatepass, and finishes one that stopped halfway). Don\'t Clear before retrying.' : '');
         $('ct-err').hidden = false;
       })
       .then(function () { ctBusy(''); b.disabled = !ct.lines.length; if (ct.lines.length) b.textContent = 'Create gatepass in UC'; });
@@ -1756,6 +1766,7 @@ button[hidden] { display: none !important; }
   function outUpTo(g) {
     var upto = tsOf(g.created), byCode = {};
     (D.openList || []).forEach(function (o) {
+      if (o.closed) { byCode[o.code] = { t: 0, lines: [] }; return; }   // completed → UC already took it off G4
       byCode[o.code] = { t: tsOf(o.created), lines: o.lines.map(function (l) { return { sku: l.sku, out: l.pending }; }) };
     });
     function addUc(x) {   // a gatepass straight from UC (live / opened) not yet in the sync
@@ -1772,14 +1783,14 @@ button[hidden] { display: none !important; }
     });
     // Other open G4 gatepass types (non-returnable etc.) — always taken off
     var stOut = {};
-    (D.openList || []).forEach(function (o) { o.lines.forEach(function (l) { stOut[l.sku] = (stOut[l.sku] || 0) + l.qty; }); });
+    (D.openList || []).forEach(function (o) { if (!o.closed) o.lines.forEach(function (l) { stOut[l.sku] = (stOut[l.sku] || 0) + l.qty; }); });
     Object.keys(D.openGp || {}).forEach(function (sku) {
       var other = D.openGp[sku] - (stOut[sku] || 0);
       if (other > 0) out[sku] = (out[sku] || 0) + other;
     });
     return out;
   }
-  function stLabel(st) { return ({ RETURN_AWAITED: 'Return awaited', CREATED: 'Created', CLOSED: 'Closed', CANCELLED: 'Cancelled' })[st] || st || '—'; }
+  function stLabel(st) { return ({ RETURN_AWAITED: 'Return awaited', CREATED: 'Created', CLOSED: 'Closed', COMPLETE: 'Complete', CANCELLED: 'Cancelled' })[st] || st || '—'; }
 
   // ════════════ BOX LABELS (Inward Label Generator "Factory" label) ════════════
   // Same 150×100 mm label + same PDF method as /Inward-Label-Generator/

@@ -13747,7 +13747,11 @@ async function g4gpLiveData(env) {
   const [inv, bundleRows, openRows, todayRows, poRows] = await Promise.all([
     supabaseRpcJson(env, 'stock_alert_inventory'),
     g4gpSupabasePaged(env, 'uc_bundle_composition?select=parent_sku,child_sku,quantity_per_unit'),
-    g4gpSupabasePaged(env, 'uc_gatepass?select=gatepass_code,sku,quantity,to_party,gp_type,status,created_at,rcv:raw->item->>receivedQuantity&facility=eq.G4&status=in.(CREATED,RETURN_AWAITED)'),
+    // Open G4 gatepasses, PLUS completed (CLOSED) G4 → E3 stock transfers from the last
+    // 30 days — since 3-Dec-2026 SK's API completes transfers at once, so they sit
+    // CLOSED while E3 still has to receive them (filtered on receivedQuantity below).
+    g4gpSupabasePaged(env, 'uc_gatepass?select=gatepass_code,sku,quantity,to_party,gp_type,status,created_at,rcv:raw->item->>receivedQuantity&facility=eq.G4' +
+      '&or=(status.in.(CREATED,RETURN_AWAITED),and(gp_type.eq.STOCK_TRANSFER,status.eq.CLOSED,created_at.gte.' + new Date(Date.now() - 30 * 86400000).toISOString().slice(0, 10) + '))'),
     // Gatepasses made at G4 today (IST) — for the Stock Transfer card
     g4gpSupabasePaged(env, 'uc_gatepass?select=gatepass_code,created_at&facility=eq.G4&gp_type=eq.STOCK_TRANSFER&created_at=gte.' +
       encodeURIComponent(new Date(Date.parse(new Date(Date.now() + 19800000).toISOString().slice(0, 10) + 'T00:00:00Z') - 19800000).toISOString())).catch(() => []),
@@ -13784,12 +13788,16 @@ async function g4gpLiveData(env) {
   const openMap = new Map();   // In Transit: open G4 gatepasses, one entry each
   openRows.forEach(g => {
     const q = Number(g.quantity) || 0;
-    if (g.sku) openGp[g.sku] = (openGp[g.sku] || 0) + q;
+    // A completed transfer has already left G4 in UC — only open ones are taken off G4,
+    // and a completed one only counts as pending while E3 hasn't received all of it.
+    const closed = g.status === 'CLOSED';
+    if (closed && (Number(g.rcv) || 0) >= q) return;
+    if (g.sku && !closed) openGp[g.sku] = (openGp[g.sku] || 0) + q;
     // Stock Transfer focus: only G4 → E3 stock transfers count as "pending transfer"
     if (g.gp_type !== 'STOCK_TRANSFER') return;
     const rc = Math.min(q, Number(g.rcv) || 0);
     let o = openMap.get(g.gatepass_code);
-    if (!o) { o = { code: g.gatepass_code, to_party: g.to_party || '', type: g.gp_type, status: g.status, created: g.created_at, qty: 0, received: 0, pending: 0, lines: [] }; openMap.set(g.gatepass_code, o); }
+    if (!o) { o = { code: g.gatepass_code, to_party: g.to_party || '', type: g.gp_type, status: g.status, closed, created: g.created_at, qty: 0, received: 0, pending: 0, lines: [] }; openMap.set(g.gatepass_code, o); }
     o.qty += q; o.received += rc; o.pending += q - rc;
     if (g.sku) o.lines.push({ sku: g.sku, qty: q, received: rc, pending: q - rc });
   });
@@ -14410,7 +14418,10 @@ async function handleG4Gatepass(act, body, url, env, user) {
   //   POST SK_UC_API_URL   Authorization: Bearer SK_UC_API_KEY
   //   { facility, type, toPartyCode, reference, purpose, externalRef,
   //     items:[{ skuCode, quantity, inventoryType, unitPrice }] }
-  //   → { ok:true, gatepassCode:"GP…" }  |  { ok:false, error:"…" }
+  //   → { ok:true, gatepassCode:"GP…", status:"COMPLETE" }  |  { ok:false, error:"…" }
+  // Since 3-Dec-2026 SK accepts STOCK_TRANSFER (G4 → E3 only, good stock): it checks G4
+  // stock, creates, adds items and completes. Same externalRef again = safe retry
+  // (finished one comes back as is; a half-done one is only finished off).
   if (act === 'g4gpPush') {
     if (!pushReady) return json({ ok: false, notConfigured: true,
       error: 'UC push not set up yet — waiting for SK\'s API details. Use "Download UC CSV" for now.' });
@@ -14446,9 +14457,12 @@ async function handleG4Gatepass(act, body, url, env, user) {
     if (res && res.ok && data.ok !== false && code) {
       await env.DB.prepare(`UPDATE g4_gatepasses SET status='pushed', uc_code=?, pushed_by=?, pushed_at=datetime('now'),
         last_error=NULL, updated_at=datetime('now') WHERE id=?`).bind(String(code), who, id).run();
-      return json({ ok: true, ucCode: String(code), gatepass: await g4gpGetFull(env.DB, id) });
+      return json({ ok: true, ucCode: String(code), ucStatus: data.status || 'CREATED', gatepass: await g4gpGetFull(env.DB, id) });
     }
-    const err = (data && (data.error || data.message)) || ('HTTP ' + (res ? res.status : '—'));
+    let err = (data && (data.error || data.message)) || ('HTTP ' + (res ? res.status : '—'));
+    // SK's API returns the exact shortfall when G4 is short — show it as sent
+    const short = data && (data.shortfall || data.shortfalls || data.short || data.details);
+    if (short) err += ' — ' + (typeof short === 'string' ? short : JSON.stringify(short));
     await env.DB.prepare("UPDATE g4_gatepasses SET status='draft', last_error=?, updated_at=datetime('now') WHERE id=?").bind(String(err).slice(0, 500), id).run();
     return json({ ok: false, error: 'UC push failed: ' + err });
   }
