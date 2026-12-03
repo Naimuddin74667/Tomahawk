@@ -955,13 +955,13 @@ html .site-header { background: var(--tmh-bg); }
       </div>
 
       <div class="ro-stats-row" id="fbaCards">
-        <div class="ro-stat-card" data-view="created" onclick="fbaSetView('created')" title="Amazon status WORKING / READY_TO_SHIP">
+        <div class="ro-stat-card" data-view="created" onclick="fbaSetView('created')" title="No UC gatepass yet">
           <div class="ro-stat-label">Created</div><div class="ro-stat-value" id="fbaStat-created">&ndash;</div><div class="ro-stat-sub">not dispatched yet</div>
         </div>
-        <div class="ro-stat-card" data-view="notdisp" onclick="fbaSetView('notdisp')" title="No CLOSED UC gatepass yet (gatepass pending or under packing) — whatever Amazon says. Dispatched = gatepass CLOSED.">
+        <div class="ro-stat-card" data-view="notdisp" onclick="fbaSetView('notdisp')" title="UC gatepass created but not CLOSED yet (under packing) — whatever Amazon says. Dispatched = gatepass CLOSED.">
           <div class="ro-stat-label">Not Dispatched</div><div class="ro-stat-value" id="fbaStat-notdisp" style="color:#5b9fe3">&ndash;</div><div class="ro-stat-sub">not left warehouse</div>
         </div>
-        <div class="ro-stat-card" data-view="transit" onclick="fbaSetView('transit')" title="Amazon status SHIPPED / IN_TRANSIT">
+        <div class="ro-stat-card" data-view="transit" onclick="fbaSetView('transit')" title="UC gatepass CLOSED (left warehouse), Amazon not yet delivered / receiving">
           <div class="ro-stat-label">In Transit</div><div class="ro-stat-value" id="fbaStat-transit">&ndash;</div><div class="ro-stat-sub">on the way to FC</div>
         </div>
         <div class="ro-stat-card" data-view="fc" onclick="fbaSetView('fc')" title="Amazon status DELIVERED / CHECKED_IN / RECEIVING">
@@ -2071,7 +2071,24 @@ function fbaHasGp(s) { return s.gatepasses.length > 0 || !!(s.auto_gp && (s.auto
 function fbaGpClosed(s) {
   return fbaLegacyDispatched(s) || (s.gatepasses.length > 0 && s.gatepasses.every(function (g) { return g.status === 'CLOSED'; }));
 }
-function fbaHoldQty(s) { return s.auto_gp && s.auto_gp.hold ? s.auto_gp.hold.reduce(function (t, x) { return t + (Number(x.qty) || 0); }, 0) : 0; }
+// Hold lines still missing from the UC gatepasses. The saved hold list is
+// from push time; once the team adds held units in UC, a line shrinks to
+// (shipment qty for that UC SKU − qty now on the gatepasses), capped at the
+// original hold. Lines without a UC SKU (unmapped) stay as they were.
+function fbaHoldLeft(s) {
+  var hold = (s.auto_gp && s.auto_gp.hold) || [];
+  if (!hold.length || !s.gatepasses.length) return hold;
+  return hold.map(function (x) {
+    if (!x.sku) return x;
+    var need = (s.items || []).reduce(function (t, it) { return t + (it.uc_sku === x.sku ? (Number(it.shipped) || 0) : 0); }, 0);
+    var onGp = s.gatepasses.reduce(function (t, g) {
+      return t + (g.items || []).reduce(function (u, it) { return u + (it.sku === x.sku ? (Number(it.qty) || 0) : 0); }, 0);
+    }, 0);
+    var left = Math.min(Number(x.qty) || 0, Math.max(0, need - onGp));
+    return Object.assign({}, x, { qty: left });
+  }).filter(function (x) { return x.qty > 0; });
+}
+function fbaHoldQty(s) { return fbaHoldLeft(s).reduce(function (t, x) { return t + (Number(x.qty) || 0); }, 0); }
 function fbaIsBadUcSku(u) { return !u || /^(unlinked|block)/i.test(u); }
 
 // "2 h ago" / "12 Nov" from an ISO or "YYYY-MM-DD HH:MM:SS" (UTC) string
@@ -2155,6 +2172,13 @@ function fbaLoad(live) {
         s._amzOnly = s._stage === 'transit' && !fbaGpClosed(s);
         // Not Dispatched = not yet at FC and no CLOSED gatepass (one rule for all)
         s._notDisp = (s._stage === 'created' || s._stage === 'transit') && !fbaGpClosed(s);
+        // Stage card bucket (agreed 3 Dec 2026) — each shipment in exactly one:
+        //   created = no gatepass yet · notdisp = gatepass not CLOSED ·
+        //   transit = gatepass CLOSED, Amazon not at FC yet · fc / closed = Amazon.
+        // Need Attn / Open / All stay as overlapping filters.
+        if (s._stage === 'created' || s._stage === 'transit') {
+          s._bucket = !fbaHasGp(s) ? 'created' : !fbaGpClosed(s) ? 'notdisp' : 'transit';
+        } else s._bucket = s._stage;
         s._shipped = fbaSum(s.items || [], 'shipped');
         s._received = fbaSum(s.items || [], 'received');
         s._checks = fbaChecks(s);
@@ -2182,10 +2206,8 @@ function fbaIsOpen(s) { return s._stage === 'created' || s._stage === 'transit' 
 function fbaInView(s, view) {
   if (view === 'all') return true; // the only view that shows cancelled shipments
   if (view === 'open') return fbaIsOpen(s);
-  if (view === 'notdisp') return s._notDisp;
-  if (view === 'transit') return s._stage === 'transit' && !s._amzOnly;
   if (view === 'attention') return s._stage !== 'cancelled' && s._checks.length > 0;
-  return s._stage === view;
+  return s._bucket === view; // created / notdisp / transit / fc / closed
 }
 
 function fbaRender() {
@@ -2393,7 +2415,7 @@ function fbaOpenDetail(shipmentId) {
     cell('Gatepass', fbaGatepassHtml(s, true) + (s.gatepasses.length ? '<div class="fba-sub">' + fbaNum(fbaGpQty(s)) + ' units on gatepass</div>' : '')) +
     cell('Appointment', fbaApptHtml(s));
 
-  document.getElementById('fba-di-checks').innerHTML = fbaChecksHtml(s._checks) + fbaHoldHtml(s.auto_gp && s.auto_gp.hold, s.auto_gp);
+  document.getElementById('fba-di-checks').innerHTML = fbaChecksHtml(s._checks) + fbaHoldHtml(fbaHoldLeft(s), s.auto_gp);
 
   var showRecv = s._stage === 'fc' || s._stage === 'closed';
   document.getElementById('fba-di-body').innerHTML = (s.items || []).map(function (it) {
@@ -2524,7 +2546,7 @@ function fbaPackSheet(shipmentId) {
   var s = _fbaRows.find(function (r) { return r.shipment_id === shipmentId; });
   if (!s) return;
   var sections = fbaPackSections(s);
-  if (!sections[0].lines.length && !sections[1].lines.length && !((s.auto_gp && s.auto_gp.hold) || []).length) {
+  if (!sections[0].lines.length && !sections[1].lines.length && !fbaHoldLeft(s).length) {
     toast('No gatepass lines yet — the UC sync may still be catching up (~15 min).', 'err', 5000); return;
   }
   function go() {
@@ -2540,7 +2562,7 @@ function fbaBuildPackPdf(s, sections, logo) {
   var doc = new window.jspdf.jsPDF({ unit: 'mm', format: 'a4' });
   var W = 210, M = 14, CW = W - 2 * M, y = 12, GREY = 246, BOTTOM = 266;
   var labels = fbaSkuLabels(s);
-  var hold = (s.auto_gp && s.auto_gp.hold) || [];
+  var hold = fbaHoldLeft(s);
   function T(t, x, yy, size, bold, align) {
     doc.setFont('helvetica', bold ? 'bold' : 'normal'); doc.setFontSize(size);
     doc.text(String(t), x, yy, align ? { align: align } : undefined);
