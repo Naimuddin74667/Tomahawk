@@ -175,7 +175,12 @@ try { if (localStorage.getItem('tm_theme') !== 'dark') document.documentElement.
   .fba-table td{padding:.85rem 1rem;border-bottom:1px solid var(--border);vertical-align:top}
   .fba-table .c{text-align:center}
   .fba-main{table-layout:fixed;min-width:1100px}
-  .fba-main td{overflow-wrap:anywhere}
+  .fba-main td{overflow-wrap:anywhere;padding:.42rem .8rem;line-height:1.35}
+  .fba-main thead th{padding:.55rem .8rem}
+  .fba-main .fba-sub{margin-top:0;line-height:1.3}
+  .fba-main .fba-chip{margin:1px 4px 1px 0}
+  .fba-icon-btn{background:none;border:1px solid var(--border);border-radius:4px;color:var(--text);font-size:10.5px;line-height:1;padding:2px 5px;cursor:pointer;vertical-align:middle;font-family:inherit}
+  .fba-icon-btn:hover{border-color:var(--accent);color:var(--accent)}
   .fba-table tbody tr.fba-row{cursor:pointer}
   .fba-table tbody tr.fba-row:hover{background:var(--bg-hover)}
   .fba-table-sm td{padding:.5rem .6rem}
@@ -2024,7 +2029,7 @@ function fcCloseDetailModal() {
 // ══════════════════════════════════════════════════════════════════
 var _fbaRows = [];
 var _fbaPage = 1;
-var FBA_PAGE_SIZE = 15;
+var FBA_PAGE_SIZE = 10; // 10 compact rows fit one 1080p screen — no scroll bar
 var _fbaView = null; // card filter — set on first load: Created if any, else Not Dispatched
 
 // Amazon shipment status → our stage
@@ -2294,7 +2299,11 @@ function fbaGatepassHtml(s, inDetail) {
         x[0] + ' : ' + fbaHtml(fbaGpCode(x[1])) + ' <span style="color:var(--accent);font-size:10.5px">new</span></div>';
     }).join('');
   }
-  if (html && fbaIsOpen(s)) {
+  if (html && fbaIsOpen(s) && !inDetail) {
+    // Compact list row: printer icon at the end of the last code line (keeps the row 2 lines high)
+    var icon = ' <button class="fba-icon-btn" onclick="event.stopPropagation();fbaPackSheet(\'' + fcEsc(s.shipment_id) + '\')" title="Pack Sheet \u2014 A4 PDF for the packers">&#128424;</button>';
+    html = html.replace(/<\/div>$/, icon + '</div>');
+  } else if (html && fbaIsOpen(s)) {
     html += '<button class="btn btn-secondary btn-sm" style="width:auto;padding:3px 9px;font-size:11px;margin-top:4px" ' +
       'onclick="event.stopPropagation();fbaPackSheet(\'' + fcEsc(s.shipment_id) + '\')" title="A4 PDF for the packers \u2014 G4 section + E3 section">&#128424; Pack Sheet</button>';
   }
@@ -2311,7 +2320,16 @@ function fbaGatepassHtml(s, inDetail) {
   return html || '<span style="color:var(--muted)">—</span>';
 }
 
-function fbaApptHtml(s) {
+function fbaApptHtml(s, compact) {
+  if (compact) {
+    // List row: date on line 1, ID + small edit/add icon on line 2
+    var btn = '<button class="fba-icon-btn" onclick="event.stopPropagation();fbaApptEdit(\'' + fcEsc(s.shipment_id) + '\')" title="' +
+      (s.appointment ? 'Edit' : 'Add') + ' appointment ID + date by hand">' + (s.appointment ? '&#9998;' : '+ Add') + '</button>';
+    if (!s.appointment) return '<span style="color:var(--muted)">\u2014</span> ' + btn;
+    var ca = s.appointment, cx = /cancel/i.test(ca.status || '');
+    return '<div style="font-size:12px;white-space:nowrap' + (cx ? ';color:#ff8080;text-decoration:line-through' : '') + '">' + fbaHtml(fcExtractApptDate(ca.slot)) + '</div>' +
+      '<div class="fba-sub fba-mono" style="white-space:nowrap">' + fbaHtml(ca.id || '') + (ca.manual ? ' <span title="Entered by hand">&#9998;</span>' : '') + ' ' + btn + '</div>';
+  }
   var edit = '<button class="btn btn-secondary btn-sm" style="width:auto;padding:2px 7px;font-size:10px;margin-top:3px" ' +
     'onclick="event.stopPropagation();fbaApptEdit(\'' + fcEsc(s.shipment_id) + '\')" title="Add / edit appointment ID + date by hand">' +
     (s.appointment ? '&#9998; Edit' : '+ Add') + '</button>';
@@ -2390,7 +2408,7 @@ function fbaRowHtml(s) {
     '<td class="c">' + fbaNum(s._shipped) + '</td>' +
     '<td class="c">' + (showRecv ? fbaNum(s._received) + '<div class="fba-sub">' + pct + '%</div>' : '<span style="color:var(--muted)">—</span>') + '</td>' +
     '<td>' + fbaGatepassHtml(s) + '</td>' +
-    '<td>' + fbaApptHtml(s) + '</td>' +
+    '<td>' + fbaApptHtml(s, true) + '</td>' +
     '<td style="max-width:240px">' + fbaChecksHtml(s._checks) + '</td>' +
     '</tr>';
 }
