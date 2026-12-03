@@ -2368,6 +2368,31 @@ function fbaGatepassHtml(s, inDetail) {
   return html || '<span style="color:var(--muted)">—</span>';
 }
 
+// Supabase appointments carry start/end timestamps — show them in India
+// time as "5 Dec · 2:15–2:45 PM" (email-sourced rows have no end time).
+function fbaApptSlotText(a) {
+  if (!a.start) return fcExtractApptDate(a.slot);
+  var tz = { timeZone: 'Asia/Kolkata' };
+  var st = new Date(a.start), en = a.end ? new Date(a.end) : null;
+  if (isNaN(st)) return fcExtractApptDate(a.slot);
+  var day = st.toLocaleDateString('en-GB', Object.assign({ day: 'numeric', month: 'short' }, tz));
+  function t(d, ap) { return d.toLocaleTimeString('en-US', Object.assign({ hour: 'numeric', minute: '2-digit', hour12: true }, tz)).replace(ap ? '' : / ?[AP]M$/, ''); }
+  if (!en || isNaN(en)) return day + ' · ' + t(st, true);
+  var sameHalf = t(st, true).slice(-2) === t(en, true).slice(-2);
+  return day + ' · ' + (sameHalf ? t(st, false) : t(st, true)) + '–' + t(en, true);
+}
+// Status pill: confirmed green, rescheduled amber, cancelled/rejected/waitlisted red.
+function fbaApptPill(a) {
+  var st = String(a.status || '').toLowerCase();
+  if (!st || !a.start) return '';
+  var c = /confirm/.test(st) ? '#3ecf8e' : /reschedul/.test(st) ? '#F5A800' : /cancel|reject|waitlist/.test(st) ? '#ff6b6b' : 'var(--muted)';
+  return ' <span style="display:inline-block;font-size:10px;font-weight:700;padding:1px 7px;border-radius:10px;border:1px solid ' + c + ';color:' + c + ';text-decoration:none">' +
+    fbaHtml(st.charAt(0).toUpperCase() + st.slice(1)) + '</span>';
+}
+function fbaApptTitle(a) {
+  return fbaHtml('Appointment ' + (a.id || '—') + (a.source ? ' · from Amazon ' + (a.source === 'api' ? 'API' : 'email') : ''));
+}
+
 function fbaApptHtml(s, compact) {
   if (compact) {
     // List row: date on line 1, ID + small edit/add icon on line 2
@@ -2375,7 +2400,7 @@ function fbaApptHtml(s, compact) {
       (s.appointment ? 'Edit' : 'Add') + ' appointment ID + date by hand">' + (s.appointment ? '&#9998;' : '+ Add') + '</button>';
     if (!s.appointment) return '<span style="color:var(--muted)">\u2014</span> ' + btn;
     var ca = s.appointment, cx = /cancel/i.test(ca.status || '');
-    return '<div style="font-size:12px;white-space:nowrap' + (cx ? ';color:#ff8080;text-decoration:line-through' : '') + '">' + fbaHtml(fcExtractApptDate(ca.slot)) + '</div>' +
+    return '<div style="font-size:12px;white-space:nowrap" title="' + fbaApptTitle(ca) + '"><span' + (cx ? ' style="color:#ff8080;text-decoration:line-through"' : '') + '>' + fbaHtml(fbaApptSlotText(ca)) + '</span>' + fbaApptPill(ca) + '</div>' +
       '<div class="fba-sub fba-mono" style="white-space:nowrap">' + fbaHtml(ca.id || '') + (ca.manual ? ' <span title="Entered by hand">&#9998;</span>' : '') + ' ' + btn + '</div>';
   }
   var edit = '<button class="btn btn-secondary btn-sm" style="width:auto;padding:2px 7px;font-size:10px;margin-top:3px" ' +
@@ -2384,7 +2409,7 @@ function fbaApptHtml(s, compact) {
   if (!s.appointment) return '<span style="color:var(--muted)">—</span><div>' + edit + '</div>';
   var a = s.appointment;
   var cancelled = /cancel/i.test(a.status || '');
-  return '<div style="font-size:12px;white-space:nowrap' + (cancelled ? ';color:#ff8080;text-decoration:line-through' : '') + '">' + fbaHtml(fcExtractApptDate(a.slot)) + '</div>' +
+  return '<div style="font-size:12px;white-space:nowrap" title="' + fbaApptTitle(a) + '"><span' + (cancelled ? ' style="color:#ff8080;text-decoration:line-through"' : '') + '>' + fbaHtml(fbaApptSlotText(a)) + '</span>' + fbaApptPill(a) + '</div>' +
     '<div class="fba-sub fba-mono">' + fbaHtml(a.id || '') + (a.manual ? ' <span title="Entered by hand">&#9998;</span>' : '') + '</div>' + edit;
 }
 

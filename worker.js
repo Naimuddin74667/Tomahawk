@@ -584,7 +584,7 @@ async function fbaTrackerData(env, opts) {
 
   // All Supabase reads in parallel.
   const [ships, lines, skuMap, invData, bundleRows, gatepasses, lastSync] = await Promise.all([
-    supabaseGetAll(env, 'amz_inbound_shipments?select=shipment_id,shipment_name,shipment_status,destination_fc'),
+    supabaseGetAll(env, 'amz_inbound_shipments?select=shipment_id,shipment_name,shipment_status,destination_fc,appointment_id,appointment_status,appointment_start,appointment_end,appointment_source'),
     supabaseGetAll(env, 'amz_inbound_shipment_items?select=shipment_id,seller_sku,fnsku,quantity_shipped,quantity_received'),
     supabaseGetAll(env, 'rpc/amz_uc_sku_map?select=seller_sku,uniware_sku'),
     supabaseRpcJson(env, 'stock_alert_inventory'),
@@ -678,6 +678,9 @@ async function fbaTrackerData(env, opts) {
   ).all()).results || []);
   const apptOf = new Map(apptRows.map(a => [a.shipment_id, a]));
   const manualAppt = new Map(((await env.DB.prepare('SELECT * FROM fba_appt_manual').all()).results || []).map(a => [a.shipment_id, a]));
+  // FC appointment from SK's Supabase sync (Amazon API first, then email) —
+  // the first choice; D1 email rows / manual entry are only the fallback.
+  const supaAppt = new Map(ships.filter(s => s.appointment_id || s.appointment_start).map(s => [s.shipment_id, s]));
   await ensureFbaGpConfirmTable(env.DB);
   const gpConfirm = new Map(((await env.DB.prepare('SELECT * FROM fba_gp_confirm').all()).results || []).map(a => [a.shipment_id, a]));
   const stageMap = await loadAmazonFbaStageMap(env.DB);
@@ -707,9 +710,13 @@ async function fbaTrackerData(env, opts) {
       status: r.status, status_since: r.status_since, first_seen_at: r.first_seen_at,
       from_history: !liveIds.has(r.shipment_id), // dropped from Supabase, shown from our D1 copy
       items, gatepasses: gpBySid.get(r.shipment_id) || [],
-      // Amazon's email wins; manual entry fills only what the email doesn't have
+      // Supabase (Amazon API/email) wins, then the D1 email row; manual entry fills the gaps
       appointment: (function () {
         const m = manualAppt.get(r.shipment_id);
+        const sa = supaAppt.get(r.shipment_id);
+        if (sa) return { id: sa.appointment_id || '', slot: sa.appointment_start || '', start: sa.appointment_start || '', end: sa.appointment_end || '',
+          status: sa.appointment_status || '', source: sa.appointment_source || '',
+          manual: false, manual_id: m ? m.appointment_id || '' : '', manual_date: m ? m.appt_date || '' : '' };
         if (appt && appt.appointment_id && appt.confirmed_slot) return { id: appt.appointment_id, slot: appt.confirmed_slot, status: appt.appointment_status };
         if (!appt && !m) return null;
         return { id: (appt && appt.appointment_id) || (m && m.appointment_id) || '', slot: (appt && appt.confirmed_slot) || (m && m.appt_date) || '',
