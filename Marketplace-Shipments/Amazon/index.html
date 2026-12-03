@@ -2080,6 +2080,10 @@ function fbaGpClosed(s) {
 function fbaHoldLeft(s) {
   if (fbaGpConfirmed(s)) return [];  // manager confirmed the UC gatepasses as they are
   var hold = (s.auto_gp && s.auto_gp.hold) || [];
+  // UC gatepasses already add up to the whole shipment → held units were put on
+  // (possibly under another UC SKU, e.g. TCD-12B_1p for GCD-12B_1p) — nothing held.
+  var hasBundle = (s.items || []).some(function (it) { return it.stock && it.stock.bundle; });
+  if (hold.length && s.gatepasses.length && !hasBundle && fbaGpQty(s) >= fbaSum(s.items || [], 'shipped')) return [];
   if (!hold.length || !s.gatepasses.length) return hold;
   return hold.map(function (x) {
     if (!x.sku) return x;
@@ -2596,9 +2600,13 @@ function fbaPackSections(s) {
       (g.items || []).forEach(function (it) { add(fac, { sku: it.sku, name: it.name, qty: Number(it.qty) || 0, ppc: it.ppc }); });
     });
   }
-  // Fallback / gap-fill: our approved split, for a facility the mirror doesn't show yet
+  // Fallback / gap-fill: our approved split, for a facility the mirror doesn't show yet.
+  // Only while the UC sync can still be catching up (no gatepass in UC yet, or
+  // created < 60 min ago) — after that an empty facility means the team removed
+  // or discarded that gatepass in UC, so the old plan must NOT be printed.
   var a = s.auto_gp;
-  if (a && a.plan) {
+  var fresh = a && a.at && (Date.now() - new Date(String(a.at).replace(' ', 'T') + (String(a.at).indexOf('Z') === -1 && String(a.at).indexOf('T') === -1 ? 'Z' : '')).getTime()) < 60 * 60000;
+  if (a && a.plan && (!s.gatepasses.length || fresh)) {
     [['G4', 'g4', a.g4_code], ['E3', 'e3', a.e3_code]].forEach(function (f) {
       var sec = secs[f[0]];
       if (sec.lines.length || !f[2]) return;
