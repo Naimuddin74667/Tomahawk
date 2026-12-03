@@ -622,7 +622,7 @@ html .site-header { background: var(--tmh-bg); }
     azWarehouseMapSave: 'manager', azWarehouseMapDelete: 'manager',
     azLedgerDeleteAll: 'admin',
     amazonCheckFcEmails: 'manager', amazonSetFcStatus: 'manager', amazonDeleteFcLog: 'admin',
-    fbaGpCreate: 'manager', fbaSetAppt: 'manager'
+    fbaGpCreate: 'manager', fbaSetAppt: 'manager', fbaGpConfirm: 'manager'
   };
   function actionAllowed(action, role) {
     var min = ACTION_ROLE_MIN[action];
@@ -2078,6 +2078,7 @@ function fbaGpClosed(s) {
 // (shipment qty for that UC SKU − qty now on the gatepasses), capped at the
 // original hold. Lines without a UC SKU (unmapped) stay as they were.
 function fbaHoldLeft(s) {
+  if (fbaGpConfirmed(s)) return [];  // manager confirmed the UC gatepasses as they are
   var hold = (s.auto_gp && s.auto_gp.hold) || [];
   if (!hold.length || !s.gatepasses.length) return hold;
   return hold.map(function (x) {
@@ -2089,6 +2090,19 @@ function fbaHoldLeft(s) {
     var left = Math.min(Number(x.qty) || 0, Math.max(0, need - onGp));
     return Object.assign({}, x, { qty: left });
   }).filter(function (x) { return x.qty > 0; });
+}
+// Manager confirmed the UC gatepasses are right (agreed 3 Dec 2026). Valid only
+// while the gatepass total is the one confirmed — a later UC change re-opens it.
+function fbaGpConfirmed(s) {
+  return !!(s.gp_confirm && s.gatepasses.length && Number(s.gp_confirm.qty) === fbaGpQty(s));
+}
+// Mismatch the Confirm button is for: qty ≠ shipment, or held units still missing.
+function fbaGpNeedsConfirm(s) {
+  if (!s.gatepasses.length || fbaGpConfirmed(s)) return false;
+  var shipped = fbaSum(s.items || [], 'shipped');
+  // Bundles: gatepasses list child SKUs, so unit totals don't compare (same as fbaChecks)
+  var hasBundle = (s.items || []).some(function (it) { return it.stock && it.stock.bundle; });
+  return (!hasBundle && fbaGpQty(s) !== shipped) || fbaHoldQty(s) > 0;
 }
 function fbaHoldQty(s) { return fbaHoldLeft(s).reduce(function (t, x) { return t + (Number(x.qty) || 0); }, 0); }
 function fbaIsBadUcSku(u) { return !u || /^(unlinked|block)/i.test(u); }
@@ -2134,7 +2148,9 @@ function fbaChecks(s) {
   }
 
   var hasBundle = items.some(function (it) { return it.stock && it.stock.bundle; });
-  if (s.gatepasses.length && !hasBundle && fbaGpQty(s) !== shipped) {
+  var gpOk = fbaGpConfirmed(s);
+  if (gpOk) out.push({ level: 'ok', text: '\u2713 GP confirmed' });
+  if (!gpOk && s.gatepasses.length && !hasBundle && fbaGpQty(s) !== shipped) {
     out.push({ level: 'amber', text: 'Gatepass qty ' + fbaNum(fbaGpQty(s)) + ' ≠ ' + fbaNum(shipped) });
   }
 
@@ -2431,7 +2447,7 @@ function fbaOpenDetail(shipmentId) {
     cell('Gatepass', fbaGatepassHtml(s, true) + (s.gatepasses.length ? '<div class="fba-sub">' + fbaNum(fbaGpQty(s)) + ' units on gatepass</div>' : '')) +
     cell('Appointment', fbaApptHtml(s));
 
-  document.getElementById('fba-di-checks').innerHTML = fbaChecksHtml(s._checks) + fbaHoldHtml(fbaHoldLeft(s), s.auto_gp);
+  document.getElementById('fba-di-checks').innerHTML = fbaChecksHtml(s._checks) + fbaHoldHtml(fbaHoldLeft(s), s.auto_gp) + fbaGpConfirmHtml(s);
 
   var showRecv = s._stage === 'fc' || s._stage === 'closed';
   document.getElementById('fba-di-body').innerHTML = (s.items || []).map(function (it) {
@@ -2465,6 +2481,41 @@ function fbaCloseDetail() {
 // Short form only for UC's own GP… codes; anything else (e.g. SK's
 // "FBA-FBA15…-G4" codes) is shown in full so it stays recognisable.
 function fbaGpCode(code) { return /^GP/i.test(String(code || '')) ? fcSimplifyGatepassCode(code) : String(code || '\u2014'); }
+
+// Detail pop-up: Confirm button on a gatepass mismatch, or who confirmed it.
+function fbaGpConfirmHtml(s) {
+  var sid = fcEsc(s.shipment_id);
+  if (fbaGpConfirmed(s)) {
+    var c = s.gp_confirm;
+    return '<div style="margin-top:.6rem;font-size:12px;color:#6dc87a">&#10003; Gatepass confirmed (' + fbaNum(c.qty) + ' units)' +
+      (c.by ? ' by ' + fbaHtml(c.by) : '') + (c.at ? ' \u00b7 ' + fbaHtml(fbaAgo(c.at)) : '') +
+      (window.TM_CAN_EDIT ? ' <button class="fba-icon-btn" onclick="fbaGpConfirm(\'' + sid + '\', true)" title="Undo the confirmation">Undo</button>' : '') + '</div>';
+  }
+  if (!fbaGpNeedsConfirm(s) || !window.TM_CAN_EDIT) return '';
+  return '<div style="margin-top:.6rem"><button class="btn btn-primary btn-sm" style="width:auto;padding:5px 12px;font-size:11.5px" ' +
+    'onclick="fbaGpConfirm(\'' + sid + '\')" title="The UC gatepasses are right as they are (e.g. a different UC SKU was used)">&#10003; Confirm GP</button>' +
+    '<span style="font-size:11px;color:var(--muted);margin-left:.6rem">Use when the UC gatepasses are right even though they don\'t match</span></div>';
+}
+
+function fbaGpConfirm(shipmentId, undo) {
+  var s = _fbaRows.find(function (r) { return r.shipment_id === shipmentId; });
+  if (!s) return;
+  var gpQty = fbaGpQty(s);
+  if (!undo && !confirm('Gatepass total ' + fbaNum(gpQty) + ' vs shipment ' + fbaNum(s._shipped) + '.\n\nConfirm the UC gatepasses for ' + shipmentId + ' are correct?')) return;
+  if (undo && !confirm('Undo the gatepass confirmation for ' + shipmentId + '?')) return;
+  var body = undo ? { action: 'fbaGpConfirm', shipment_id: shipmentId, clear: true } : { action: 'fbaGpConfirm', shipment_id: shipmentId, gp_qty: gpQty };
+  fetch(getWorkerBase() + '?action=fbaGpConfirm', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+    .then(function (r) { return r.json(); })
+    .then(function (res) {
+      if (!res.ok) throw new Error(res.error || 'Save failed');
+      s.gp_confirm = undo ? null : { qty: gpQty, by: res.by || '', at: new Date().toISOString() };
+      s._checks = fbaChecks(s);
+      toast(undo ? 'Confirmation removed' : 'Gatepass confirmed', 'ok');
+      fbaRender();
+      fbaOpenDetail(shipmentId);
+    })
+    .catch(function (e) { toast(e.message, 'err'); });
+}
 
 function fbaHoldHtml(hold, run) {
   if (!hold || !hold.length) return '';

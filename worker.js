@@ -563,6 +563,19 @@ async function ensureFbaApptManualTable(DB) {
   )`).run();
 }
 
+// Gatepass mismatch confirmed by a manager (agreed 3 Dec 2026): when the UC
+// gatepasses don't match the shipment (other UC SKU, extra units, Hold), a
+// manager confirms the gatepasses are right. Saved with the gatepass total at
+// that moment — if the total changes later in UC, the confirmation lapses.
+async function ensureFbaGpConfirmTable(DB) {
+  await DB.prepare(`CREATE TABLE IF NOT EXISTS fba_gp_confirm (
+    shipment_id  TEXT PRIMARY KEY,
+    gp_qty       INTEGER,
+    confirmed_by TEXT,
+    confirmed_at TEXT DEFAULT (datetime('now'))
+  )`).run();
+}
+
 async function fbaTrackerData(env, opts) {
   opts = opts || {};
   await ensureFbaTrackerTable(env.DB);
@@ -665,6 +678,8 @@ async function fbaTrackerData(env, opts) {
   ).all()).results || []);
   const apptOf = new Map(apptRows.map(a => [a.shipment_id, a]));
   const manualAppt = new Map(((await env.DB.prepare('SELECT * FROM fba_appt_manual').all()).results || []).map(a => [a.shipment_id, a]));
+  await ensureFbaGpConfirmTable(env.DB);
+  const gpConfirm = new Map(((await env.DB.prepare('SELECT * FROM fba_gp_confirm').all()).results || []).map(a => [a.shipment_id, a]));
   const stageMap = await loadAmazonFbaStageMap(env.DB);
 
   // Bundle stock = how many full bundles the children allow, per warehouse.
@@ -700,7 +715,11 @@ async function fbaTrackerData(env, opts) {
         return { id: (appt && appt.appointment_id) || (m && m.appointment_id) || '', slot: (appt && appt.confirmed_slot) || (m && m.appt_date) || '',
           status: (appt && appt.appointment_status) || '', manual: !!m, manual_id: m ? m.appointment_id || '' : '', manual_date: m ? m.appt_date || '' : '' };
       })(),
-      fba_stage: st ? st.stage : null, fba_stage_date: st ? st.date : null
+      fba_stage: st ? st.stage : null, fba_stage_date: st ? st.date : null,
+      gp_confirm: (function () {
+        const c = gpConfirm.get(r.shipment_id);
+        return c ? { qty: Number(c.gp_qty), by: c.confirmed_by || '', at: c.confirmed_at || '' } : null;
+      })()
     };
   });
 
@@ -1351,6 +1370,7 @@ const ACTION_TIERS = {
   // Linkings review (01-Dec-2026): Amazon XDQP seller SKU ↔ UC SKU, battery check + confirm
   lcLinkLoad: 'viewer_read', lcLinkConfirm: 'manager_up',
   fbaSetAppt: 'manager_up',
+  fbaGpConfirm: 'manager_up', // confirm UC gatepasses are right despite a qty/SKU mismatch
   // — FBA Tracker auto gatepass: plan = read-only preview of the G4/E3/Hold
   //   split; create = pushes the gatepasses into UC via SK's API.
   fbaGpPlan: 'viewer_read',
@@ -3764,6 +3784,24 @@ export default {
             VALUES (?, ?, ?, ?, datetime('now')) ON CONFLICT(shipment_id) DO UPDATE SET appointment_id = excluded.appointment_id,
             appt_date = excluded.appt_date, updated_by = excluded.updated_by, updated_at = datetime('now')`).bind(sid, id, dt, who).run();
           return json({ ok: true });
+        }
+
+        // ── FBA TRACKER — confirm a gatepass mismatch (or clear with clear:true) ──
+        if (action === 'fbaGpConfirm') {
+          await ensureFbaGpConfirmTable(env.DB);
+          const sid = String((body && body.shipment_id) || '').trim();
+          if (!sid) return json({ ok: false, error: 'shipment_id required' }, 400);
+          if (body && body.clear) {
+            await env.DB.prepare('DELETE FROM fba_gp_confirm WHERE shipment_id = ?').bind(sid).run();
+            return json({ ok: true, cleared: true });
+          }
+          const qty = Number(body && body.gp_qty);
+          if (!Number.isFinite(qty)) return json({ ok: false, error: 'gp_qty required' }, 400);
+          const who = (authResult && authResult.user && (authResult.user.display_name || authResult.user.username)) || '';
+          await env.DB.prepare(`INSERT INTO fba_gp_confirm (shipment_id, gp_qty, confirmed_by, confirmed_at)
+            VALUES (?, ?, ?, datetime('now')) ON CONFLICT(shipment_id) DO UPDATE SET gp_qty = excluded.gp_qty,
+            confirmed_by = excluded.confirmed_by, confirmed_at = datetime('now')`).bind(sid, qty, who).run();
+          return json({ ok: true, by: who });
         }
 
         if (action === 'fbaTrackerList') {
