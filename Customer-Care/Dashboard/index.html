@@ -6686,6 +6686,13 @@ function drawCaseMark(PDFLib, page, font, mark, spot, rotation) {
   function counts(list) {
     var c = {}; list.forEach(function (o) { var k = typeOf(o); c[k] = (c[k] || 0) + 1; }); return c;
   }
+  // TEMP (04-Dec-2026): test time set on the Approvals page ("pretend now is …"). Remove after testing.
+  function testAsOf() { try { return localStorage.getItem('cc_test_asof') || ''; } catch (e) { return ''; } }
+  // Daily cut-off (12:00 noon IST) from the Worker, e.g. "04 Dec, 12:00 pm"
+  function cutoffText(c) {
+    var d = c ? new Date(String(c).replace(' ', 'T') + 'Z') : null;
+    return d && !isNaN(d) ? d.toLocaleString('en-IN', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Kolkata' }) : '12:00 pm';
+  }
   function close() { modal.hidden = true; }
   document.getElementById('apr-close').addEventListener('click', close);
   modal.addEventListener('click', function (e) { if (e.target === modal) close(); });
@@ -6694,13 +6701,14 @@ function drawCaseMark(PDFLib, page, font, mark, spot, rotation) {
     if (window.TM_ROLE === 'viewer') { alert('Only Admin / Manager can generate an approval.'); return; }
     modal.hidden = false; subEl.textContent = ''; bodyEl.innerHTML = '<p style="color:var(--text2)">Loading outwards…</p>';
     try {
-      var res = await fetch(window.TM_WORKER + '?action=ccApprovalPending', { headers: hdrs(false) }).then(function (r) { return r.json(); });
+      var res = await fetch(window.TM_WORKER + '?action=ccApprovalPending' + (testAsOf() ? '&asOf=' + encodeURIComponent(testAsOf()) : ''), { headers: hdrs(false) }).then(function (r) { return r.json(); });
       if (!res || !res.ok) throw new Error((res && res.error) || 'failed');
       pending = res.orders || [];
+      var cutTxt = cutoffText(res.cutoff);
     } catch (e) { bodyEl.innerHTML = '<p style="color:var(--red)">Couldn’t load: ' + esc(e.message) + '</p>'; return; }
-    if (!pending.length) { bodyEl.innerHTML = '<p>No new outwards to approve — everything booked is already on an approval.</p>'; return; }
+    if (!pending.length) { bodyEl.innerHTML = '<p>No outwards due for approval. Outwards booked after ' + cutTxt + ' go on the next approval — it opens at 12:00 pm.</p>'; return; }
     var c = counts(pending);
-    subEl.textContent = 'All outwards not on an approval yet';
+    subEl.textContent = (testAsOf() ? 'TEST TIME ' + testAsOf().replace('T', ' ') + ' · ' : '') + 'Outwards booked before ' + cutTxt + ' · daily cut-off 12:00 pm';
     bodyEl.innerHTML = '<p>Create an approval for <b>' + pending.length + ' outward' + (pending.length > 1 ? 's' : '') + '</b>?</p>' +
       '<div class="apr-split">' + TYPES.filter(function (t) { return c[t.key]; }).map(function (t) {
         return '<span class="apr-chip">' + esc(t.key) + ' <b>' + c[t.key] + '</b>' + (t.gp ? ' · GP' : '') + '</span>'; }).join('') + '</div>' +
@@ -6744,7 +6752,7 @@ function drawCaseMark(PDFLib, page, font, mark, spot, rotation) {
     try {
       var res = await fetch(window.TM_WORKER + '?action=ccApprovalCreate', {
         method: 'POST', headers: hdrs(true),
-        body: JSON.stringify({ action: 'ccApprovalCreate', ids: pending.map(function (o) { return o.id; }), gatepasses: gatepasses })
+        body: JSON.stringify({ action: 'ccApprovalCreate', ids: pending.map(function (o) { return o.id; }), gatepasses: gatepasses, asOf: testAsOf() || undefined })
       }).then(function (r) { return r.json(); });
       if (!res || !res.ok) throw new Error((res && res.error) || 'failed');
       await buildApprovalPdf(res.approval_no, res.by, res.orders || []);

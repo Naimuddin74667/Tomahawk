@@ -2421,9 +2421,19 @@ export default {
         await ensureDelhiveryTable(env.DB);
         await env.DB.prepare("CREATE TABLE IF NOT EXISTS cc_approvals (approval_no TEXT PRIMARY KEY, item_count INTEGER, by_user TEXT, created_at TEXT DEFAULT (datetime('now')))").run();
         // created_at is UTC — 02-Dec-2026 00:00 IST = 01-Dec 18:30 UTC.
+        // Daily cut-off 12:00 noon IST (04-Dec-2026): a sheet takes only outwards booked before the
+        // latest noon (yesterday 12:00 pm → today 11:59 am, plus anything older missed). Booked after
+        // noon → tomorrow's sheet. cutoff = latest 12:00 IST as D1 UTC text ("YYYY-MM-DD 06:30:00").
+        // TEMP (04-Dec-2026, testing): ?asOf=YYYY-MM-DDTHH:MM (IST) pretends "now" is that time. Remove after testing.
+        const asOfRaw = String(url.searchParams.get('asOf') || (body && body.asOf) || '');
+        const asOfMs = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(asOfRaw) ? Date.parse(asOfRaw + ':00+05:30') : NaN;
+        const istNow = new Date((isNaN(asOfMs) ? Date.now() : asOfMs) + 330 * 60000);
+        const noon = new Date(Date.UTC(istNow.getUTCFullYear(), istNow.getUTCMonth(), istNow.getUTCDate(), 6, 30, 0));
+        if (istNow.getUTCHours() < 12) noon.setUTCDate(noon.getUTCDate() - 1);
+        const cutoff = noon.toISOString().replace('T', ' ').slice(0, 19);
         const PENDING_SQL = "SELECT * FROM delhivery_orders WHERE COALESCE(direction, 'forward') = 'forward' AND delhivery_ok = 1 " +
           "AND approval_no IS NULL AND cancelled_at IS NULL AND COALESCE(track_stage, '') <> 'Cancelled' " +
-          "AND created_at >= '2026-12-01 18:30:00'";
+          "AND created_at >= '2026-12-01 18:30:00' AND created_at < '" + cutoff + "'";
         const clean = r => { const o = Object.assign({}, r); delete o.refund_token_hash; return o; };
         // Resolution remark per row: Request ID, else the case (reverse) ID, else its own ID
         const withRes = async rows => {
@@ -2439,7 +2449,7 @@ export default {
         };
         if (request.method === 'GET' && action === 'ccApprovalPending') {
           const rows = (await env.DB.prepare(PENDING_SQL + ' ORDER BY created_at ASC').all()).results || [];
-          return json({ ok: true, orders: await withRes(rows) });
+          return json({ ok: true, orders: await withRes(rows), cutoff });
         }
         // Analysis page (04-Dec-2026): every approval sheet, every outward since 02-Dec
         // (approved or still pending), and every refund with its approval trail.
@@ -2457,7 +2467,7 @@ export default {
           const refunds = (await env.DB.prepare("SELECT order_id, claim_id, created_at, received_at, refund_approved_amount, refund_approved_by, refund_approved_at, " +
             "bank_submitted_at, refunded_at, refunded_by, refund_utr FROM delhivery_orders WHERE direction = 'reverse' AND delhivery_ok = 1 " +
             "AND (resolution = 'refund' OR refunded_at IS NOT NULL OR refund_approved_at IS NOT NULL) ORDER BY created_at").all()).results || [];
-          return json({ ok: true, approvals, outwards, refunds });
+          return json({ ok: true, approvals, outwards, refunds, cutoff });
         }
         // Dashboard ?apr=APR-… → reprint one sheet
         if (request.method === 'GET' && action === 'ccApprovalGet') {
@@ -2473,7 +2483,7 @@ export default {
           const user = authResult.user || (await resolveSession(request, env.DB));
           const who = (user && user.username) || 'admin';
           // Next daily serial (IST date)
-          const ist = new Date(Date.now() + 330 * 60000);
+          const ist = istNow;   // = real IST now, or the TEMP asOf test time
           const dd = String(ist.getUTCDate()).padStart(2, '0'), mm = String(ist.getUTCMonth() + 1).padStart(2, '0'), yy = String(ist.getUTCFullYear()).slice(2);
           const prefix = 'APR-' + dd + mm + yy;
           const last = await env.DB.prepare('SELECT approval_no FROM cc_approvals WHERE approval_no LIKE ? ORDER BY approval_no DESC LIMIT 1').bind(prefix + '%').first();
@@ -2483,7 +2493,7 @@ export default {
           const marks = ids.map(() => '?').join(',');
           // Gatepass no. per row (Replacement / FOC) — { "<id>": "GP…" }; the Dashboard requires them.
           const gps = (body && body.gatepasses) || {};
-          await env.DB.prepare('UPDATE delhivery_orders SET approval_no = ? WHERE id IN (' + marks + ') AND approval_no IS NULL').bind(no, ...ids).run();
+          await env.DB.prepare('UPDATE delhivery_orders SET approval_no = ? WHERE id IN (' + marks + ') AND approval_no IS NULL AND created_at < ?').bind(no, ...ids, cutoff).run();
           const gpStmts = Object.keys(gps).map(Number).filter(id => ids.indexOf(id) !== -1 && String(gps[id] || '').trim())
             .map(id => env.DB.prepare('UPDATE delhivery_orders SET gatepass_no = ? WHERE id = ? AND approval_no = ?').bind(String(gps[id]).trim().slice(0, 40), id, no));
           if (gpStmts.length) await env.DB.batch(gpStmts);
