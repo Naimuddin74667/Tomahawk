@@ -1220,6 +1220,19 @@ html[data-theme="light"] { --todo: #ECECE6; --todo-ink: #8A8A83; }
 .an-csv { font: inherit; font-size: 12px; font-weight: 600; color: var(--text2); background: none; border: 0; cursor: pointer; text-decoration: underline; text-underline-offset: 3px; }
 .an-csv:hover { color: var(--hero-deep); }
 .an-empty { padding: 26px; text-align: center; color: var(--text2); font-size: 13px; }
+/* Approvals section (04-Dec-2026) */
+.an-sub { font-size: 12px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; color: var(--text2); margin: 18px 0 8px; }
+.an-kpi.warn { border-color: var(--hero); background: var(--hero-soft); }
+.ap-row { cursor: pointer; }
+.ap-row:hover td { background: var(--surface2); }
+.ap-row td:first-child b::before { content: '▸ '; color: var(--text2); font-weight: 400; }
+.ap-row.open td:first-child b::before { content: '▾ '; }
+.ap-det td { background: var(--surface2); padding: 6px 10px 12px; }
+.ap-det .an-tbl td, .ap-det .an-tbl th { padding: 5px 8px; font-size: 12px; }
+.ap-pill { display: inline-block; font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--border); color: var(--text2); white-space: nowrap; }
+.ap-pill.ok { color: var(--green); border-color: color-mix(in srgb, var(--green) 45%, transparent); }
+.ap-pill.wait { color: var(--hero-deep); border-color: var(--hero); background: var(--hero-soft); }
+.ap-pdf { font-size: 12px; font-weight: 600; color: var(--hero-deep); text-decoration: underline; text-underline-offset: 3px; }
 @media (max-width: 1200px) { .an-kpis { grid-template-columns: repeat(3, minmax(0, 1fr)); } .an-stages { grid-template-columns: repeat(3, minmax(0, 1fr)); } .an-grid2 { grid-template-columns: 1fr; } }
 </style>
 
@@ -1261,7 +1274,25 @@ html[data-theme="light"] { --todo: #ECECE6; --todo-ink: #8A8A83; }
     <div class="an-stages" id="an-stages"></div>
   </div>
 
-  <!-- 3. Products & issues -->
+  <!-- 3. Approvals (04-Dec-2026) -->
+  <div class="panel an-sec">
+    <div class="panel-head-row"><div class="panel-title">Approvals</div><span><button class="an-csv" data-csv="approvals">Outward CSV</button> &nbsp; <button class="an-csv" data-csv="refunds">Refund CSV</button></span></div>
+    <div id="ap-wrap">
+      <div class="an-sub" style="margin-top:0">Outward approvals <span style="text-transform:none;letter-spacing:0;font-weight:400">· Replacement / FOC / Spare part / Repair send-backs, from 02 Dec 2026</span></div>
+      <div class="an-kpis" id="ap-kpis"></div>
+      <div class="an-grid2">
+        <div><div class="an-muted" style="margin-bottom:6px">Approved outwards by type</div><div id="ap-types"></div></div>
+        <div><div class="an-muted" style="margin-bottom:6px">Outwards booked vs approved</div><div class="an-chart" style="height:200px"><canvas id="ap-chart"></canvas></div></div>
+      </div>
+      <div class="an-sub">Waiting for approval</div><div id="ap-pending"></div>
+      <div class="an-sub">Approval sheets <span style="text-transform:none;letter-spacing:0;font-weight:400">· click a row to see its outwards</span></div><div id="ap-history"></div>
+      <div class="an-sub">Refund approvals <span style="text-transform:none;letter-spacing:0;font-weight:400">· Admin / Shikhar only</span></div>
+      <div class="an-kpis" id="rf-kpis"></div>
+      <div id="rf-table"></div>
+    </div>
+  </div>
+
+  <!-- 4. Products & issues -->
   <div class="panel an-sec">
     <div class="panel-head-row"><div class="panel-title">Products &amp; issues</div><button class="an-csv" data-csv="products">Download CSV</button></div>
     <div class="an-grid2">
@@ -1270,7 +1301,7 @@ html[data-theme="light"] { --todo: #ECECE6; --todo-ink: #8A8A83; }
     </div>
   </div>
 
-  <!-- 4. Couriers -->
+  <!-- 5. Couriers -->
   <div class="panel an-sec">
     <div class="panel-head-row"><div class="panel-title">Couriers</div><button class="an-csv" data-csv="couriers">Download CSV</button></div>
     <div id="an-couriers"></div>
@@ -1289,7 +1320,7 @@ html[data-theme="light"] { --todo: #ECECE6; --todo-ink: #8A8A83; }
 // ══════════════════════════════════════════════════════════════════
 (function () {
   var SLA_DAYS = 15, DAY = 86400000, IST = 330 * 60000;
-  var data = null, range = '30d', custom = null, trendChart = null, csv = {};
+  var data = null, apr = null, range = '30d', custom = null, trendChart = null, aprChart = null, csv = {};
 
   function ts(v) { if (!v) return null; var t = Date.parse(String(v).replace(' ', 'T') + (/Z|[+-]\d\d:?\d\d$/.test(v) ? '' : 'Z')); return isNaN(t) ? null : t; }
   function istDay(t) { var d = new Date(t + IST); return d.toISOString().slice(0, 10); }
@@ -1322,7 +1353,14 @@ html[data-theme="light"] { --todo: #ECECE6; --todo-ink: #8A8A83; }
     var from = istDay(p.pStart != null ? p.pStart : p.start);
     document.getElementById('an-period').textContent = 'Loading…';
     var s = window.TM_getSession() || {};
-    var res = await fetch(window.TM_WORKER + '?action=ccAnalyticsData&from=' + from, { headers: { 'X-Tomahawk-Session': s.token || '' } }).then(function (r) { return r.json(); });
+    var H = { headers: { 'X-Tomahawk-Session': s.token || '' } };
+    var both = await Promise.all([
+      fetch(window.TM_WORKER + '?action=ccAnalyticsData&from=' + from, H).then(function (r) { return r.json(); }),
+      // Approvals are few — fetched whole; a failure here doesn't stop the rest of the page
+      fetch(window.TM_WORKER + '?action=ccApprovalList', H).then(function (r) { return r.json(); }).catch(function () { return null; })
+    ]);
+    var res = both[0];
+    apr = both[1] && both[1].ok ? both[1] : null;
     if (!res || !res.ok) { document.getElementById('an-period').textContent = 'Could not load: ' + ((res && res.error) || 'error'); return; }
     data = res;
     render();
@@ -1428,6 +1466,180 @@ html[data-theme="light"] { --todo: #ECECE6; --todo-ink: #8A8A83; }
       (worst >= 0 ? ' · slowest stage highlighted' : '');
   }
 
+  // ── APPROVALS (04-Dec-2026) ──────────────────────────────────────
+  // Outward: one APR sheet tags many forward shipments; "approved at" = the
+  // sheet's created_at. Waiting = booked since 02-Dec, not on a sheet yet
+  // (shown as of now, whatever the period). Refund: approve → bank details
+  // → paid, from the reverse leg's refund_* columns.
+  var AP_TYPES = [
+    { key: 'Replacement', gp: true }, { key: 'FOC', gp: true }, { key: 'Spare part', gp: false },
+    { key: 'Repair', gp: false }, { key: 'Other', gp: true }
+  ];
+  // Same rule as the Dashboard approval sheet
+  function apType(o) {
+    var t = String(o.job_type || '').toLowerCase(), p = String(o.order_id || '').toUpperCase().split('-')[0];
+    if (/spare/.test(t)) return 'Spare part';
+    if (/repair/.test(t) || p === 'FRPR' || p === 'RPR') return 'Repair';
+    if (/replace/.test(t) || p === 'FRPL' || p === 'RPL' || p === 'REP') return 'Replacement';
+    if (t === 'foc' || p === 'FOC') return 'FOC';
+    return 'Other';
+  }
+  function apGp(k) { return AP_TYPES.filter(function (x) { return x.key === k; })[0].gp; }
+  function fdt(t) { return t == null ? '—' : new Date(t).toLocaleString('en-IN', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Kolkata' }); }
+  function fday(t) { return t == null ? '—' : new Date(t).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: '2-digit', timeZone: 'Asia/Kolkata' }); }
+  function inr(n) { return '₹' + Math.round(Number(n) || 0).toLocaleString('en-IN'); }
+  function kpi(label, val, prev, cur, lowerIsBetter, warn, p) {
+    return '<div class="an-kpi' + (warn ? ' warn' : '') + '"><b>' + esc(val) + '</b><span>' + esc(label) + '</span>' +
+      (p && p.pStart != null && prev !== undefined ? delta(cur, prev, lowerIsBetter) : '') + '</div>';
+  }
+
+  function approvals(p) {
+    var wrap = document.getElementById('ap-wrap');
+    if (!apr) { wrap.innerHTML = '<div class="an-empty">Approvals couldn’t load — refresh to try again.</div>'; csv.approvals = []; csv.refunds = []; return; }
+    var sheetAt = {}, sheetBy = {};
+    apr.approvals.forEach(function (a) { sheetAt[a.approval_no] = ts(a.created_at); sheetBy[a.approval_no] = a.by_user || ''; });
+    var O = apr.outwards.map(function (o) {
+      var x = Object.assign({}, o); x.type = apType(o); x.booked = ts(o.created_at); x.approved = o.approval_no ? sheetAt[o.approval_no] || null : null;
+      x.wait = x.approved && x.booked ? days(x.approved - x.booked) : null; return x;
+    });
+
+    function stats(a, b) {
+      var sheets = apr.approvals.filter(function (s) { return inP(ts(s.created_at), a, b); });
+      var ok = O.filter(function (o) { return inP(o.approved, a, b); });
+      var w = ok.map(function (o) { return o.wait; }).filter(function (x) { return x != null && x >= 0; });
+      var gp = {}; ok.forEach(function (o) { if (o.gatepass_no) gp[o.gatepass_no] = 1; });
+      var by = {}; sheets.forEach(function (s) { if (s.by_user) by[s.by_user] = 1; });
+      return { sheets: sheets, ok: ok, n: sheets.length, items: ok.length, wait: avg(w), med: median(w), gp: Object.keys(gp).length, by: Object.keys(by) };
+    }
+    var c = stats(p.start, p.end), pr = p.pStart != null ? stats(p.pStart, p.pEnd) : {};
+    var waiting = O.filter(function (o) { return !o.approval_no; }).sort(function (x, y) { return x.booked - y.booked; });
+    var oldest = waiting.length ? days(Date.now() - waiting[0].booked) : 0;
+    document.getElementById('ap-kpis').innerHTML = [
+      kpi('Approval sheets', c.n, pr.n, c.n, false, false, p),
+      kpi('Outwards approved', c.items, pr.items, c.items, false, false, p),
+      kpi('Waiting now' + (waiting.length ? ' · oldest ' + fmtDays(oldest) : ''), waiting.length, undefined, 0, false, oldest > 1, p),
+      kpi('Avg wait to approve' + (c.med != null ? ' · median ' + fmtDays(c.med) : ''), fmtDays(c.wait), pr.wait, c.wait, true, false, p),
+      kpi('Gatepasses entered', c.gp, pr.gp, c.gp, false, false, p),
+      kpi('Approved by', c.by.length ? c.by.join(', ') : '—', undefined, 0, false, false, p)
+    ].join('');
+
+    // By type (approved in period)
+    var tc = {}; c.ok.forEach(function (o) { tc[o.type] = (tc[o.type] || 0) + 1; });
+    var trows = AP_TYPES.filter(function (t) { return tc[t.key]; }).map(function (t) { return [t.key + (t.gp ? ' · gatepass' : ' · no gatepass'), tc[t.key], pct(tc[t.key], c.items)]; })
+      .sort(function (a, b) { return b[1] - a[1]; });
+    document.getElementById('ap-types').innerHTML = trows.length ? barTable(trows, 'Type').replace('>Requests<', '>Outwards<') : '<div class="an-empty">Nothing approved in this period</div>';
+
+    // Chart: booked vs approved per day (weeks / months for long periods)
+    var first = Math.max(p.start, Date.parse('2026-12-01T18:30:00Z')), span = days(p.end - first), unit = span <= 62 ? 'day' : span <= 370 ? 'week' : 'month';
+    function key(t) {
+      var d = istDay(t); if (unit === 'day') return d; if (unit === 'month') return d.slice(0, 7);
+      var x = new Date(d + 'T00:00:00Z'), wd = (x.getUTCDay() + 6) % 7; x.setUTCDate(x.getUTCDate() - wd); return x.toISOString().slice(0, 10);
+    }
+    var B = {}, order = [];
+    for (var t = istMidnight(first); t < p.end; t += DAY) { var k0 = key(t); if (!B[k0]) { B[k0] = { b: 0, a: 0 }; order.push(k0); } }
+    O.forEach(function (o) {
+      if (inP(o.booked, first, p.end) && B[key(o.booked)]) B[key(o.booked)].b++;
+      if (inP(o.approved, first, p.end) && B[key(o.approved)]) B[key(o.approved)].a++;
+    });
+    var css = getComputedStyle(document.documentElement), tx = css.getPropertyValue('--text2').trim() || '#888', gr = css.getPropertyValue('--border').trim() || '#ddd';
+    if (aprChart) aprChart.destroy();
+    aprChart = new Chart(document.getElementById('ap-chart'), {
+      type: 'bar',
+      data: { labels: order.map(function (k) { return unit === 'month' ? k : k.slice(5).split('-').reverse().join('/'); }), datasets: [
+        { label: 'Outwards booked', data: order.map(function (k) { return B[k].b; }), backgroundColor: '#F7A600', borderRadius: 3 },
+        { label: 'Approved', data: order.map(function (k) { return B[k].a; }), backgroundColor: '#16a34a', borderRadius: 3 }
+      ] },
+      options: { responsive: true, maintainAspectRatio: false, animation: false,
+        plugins: { legend: { labels: { color: tx, boxWidth: 12, font: { size: 11 } } } },
+        scales: { x: { ticks: { color: tx, font: { size: 10 }, maxRotation: 0, autoSkip: true }, grid: { display: false } },
+                  y: { beginAtZero: true, ticks: { color: tx, precision: 0, font: { size: 10 } }, grid: { color: gr } } } }
+    });
+
+    // Waiting list (as of now)
+    document.getElementById('ap-pending').innerHTML = !waiting.length ? '<div class="an-empty" style="padding:14px">Nothing waiting — every outward is on an approval sheet.</div>' :
+      '<table class="an-tbl"><thead><tr><th>Shipment</th><th>Request</th><th>Customer</th><th>Type</th><th>UC SKU</th><th class="num">Qty</th><th>Booked</th><th class="num">Waiting</th></tr></thead><tbody>' +
+      waiting.map(function (o) {
+        var age = days(Date.now() - o.booked);
+        return '<tr><td><b>' + esc(o.order_id) + '</b></td><td>' + esc(o.claim_id || '—') + '</td><td>' + esc(o.name || '—') + '</td><td>' + esc(o.type) +
+          (apGp(o.type) ? ' <span class="ap-pill wait">GP</span>' : '') + '</td><td>' + esc(o.sku || '—') + '</td><td class="num">' + esc(o.qty || '') + '</td><td>' + fdt(o.booked) +
+          '</td><td class="num">' + (age > 1 ? '<b style="color:var(--hero-deep)">' + fmtDays(age) + '</b>' : fmtDays(age)) + '</td></tr>';
+      }).join('') + '</tbody></table>';
+
+    // Sheet history (period), newest first; row click → its outwards
+    var hist = c.sheets.slice().sort(function (a, b) { return ts(b.created_at) - ts(a.created_at); });
+    document.getElementById('ap-history').innerHTML = !hist.length ? '<div class="an-empty" style="padding:14px">No approval sheets in this period</div>' :
+      '<table class="an-tbl"><thead><tr><th>Approval No.</th><th>Created</th><th>By</th><th class="num">Items</th><th class="num">Repl.</th><th class="num">FOC</th><th class="num">Spare</th><th class="num">Repair</th><th>Gatepass Nos.</th><th class="num">Avg wait</th><th></th></tr></thead><tbody>' +
+      hist.map(function (sh, i) {
+        var rows = O.filter(function (o) { return o.approval_no === sh.approval_no; });
+        var n = function (k) { return rows.filter(function (o) { return o.type === k; }).length || '—'; };
+        var gps = {}; rows.forEach(function (o) { if (o.gatepass_no) gps[o.gatepass_no] = 1; });
+        var w = avg(rows.map(function (o) { return o.wait; }).filter(function (x) { return x != null && x >= 0; }));
+        return '<tr class="ap-row" data-i="' + i + '"><td><b>' + esc(sh.approval_no) + '</b></td><td>' + fdt(ts(sh.created_at)) + '</td><td>' + esc(sh.by_user || '—') +
+          '</td><td class="num">' + rows.length + '</td><td class="num">' + n('Replacement') + '</td><td class="num">' + n('FOC') + '</td><td class="num">' + n('Spare part') +
+          '</td><td class="num">' + n('Repair') + '</td><td>' + (Object.keys(gps).map(esc).join(', ') || '—') + '</td><td class="num">' + fmtDays(w) +
+          '</td><td class="num"><a class="ap-pdf" href="../Dashboard/?apr=' + encodeURIComponent(sh.approval_no) + '" target="_blank" rel="noopener">PDF</a></td></tr>' +
+          '<tr class="ap-det" data-d="' + i + '" hidden><td colspan="11"><table class="an-tbl"><thead><tr><th>Shipment</th><th>Request</th><th>Customer</th><th>Type</th><th>UC SKU</th><th class="num">Qty</th><th>Gatepass</th><th>Booked</th><th class="num">Wait</th></tr></thead><tbody>' +
+          rows.map(function (o) {
+            return '<tr><td>' + esc(o.order_id) + '</td><td>' + esc(o.claim_id || '—') + '</td><td>' + esc(o.name || '—') + '</td><td>' + esc(o.type) + '</td><td>' + esc(o.sku || '—') +
+              '</td><td class="num">' + esc(o.qty || '') + '</td><td>' + (apGp(o.type) ? esc(o.gatepass_no || '—') : 'N/A') + '</td><td>' + fdt(o.booked) + '</td><td class="num">' + fmtDays(o.wait) + '</td></tr>';
+          }).join('') + '</tbody></table></td></tr>';
+      }).join('') + '</tbody></table>';
+    document.querySelectorAll('#ap-history .ap-row').forEach(function (r) {
+      r.addEventListener('click', function (e) {
+        if (e.target.closest('a')) return;
+        var d = document.querySelector('#ap-history [data-d="' + r.dataset.i + '"]'); d.hidden = !d.hidden; r.classList.toggle('open', !d.hidden);
+      });
+    });
+    csv.approvals = [['Approval No.', 'Created', 'By', 'Shipment', 'Request', 'Customer', 'Type', 'UC SKU', 'Qty', 'Gatepass', 'Booked', 'Wait (days)']].concat(
+      hist.reduce(function (acc, sh) {
+        return acc.concat(O.filter(function (o) { return o.approval_no === sh.approval_no; }).map(function (o) {
+          return [sh.approval_no, fdt(ts(sh.created_at)), sh.by_user || '', o.order_id, o.claim_id || '', o.name || '', o.type, o.sku || '', o.qty || '',
+            apGp(o.type) ? o.gatepass_no || '' : 'N/A', fdt(o.booked), o.wait == null ? '' : o.wait.toFixed(1)];
+        }));
+      }, []));
+
+    refundsPart(p);
+  }
+
+  function refundsPart(p) {
+    var R = apr.refunds.map(function (r) {
+      var x = Object.assign({}, r); x.ap = ts(r.refund_approved_at); x.bank = ts(r.bank_submitted_at); x.paid = ts(r.refunded_at); x.start = ts(r.received_at) || ts(r.created_at);
+      x.status = x.paid ? 'Refunded' : !x.ap ? 'Waiting for approval' : !x.bank ? 'Waiting for bank details' : 'Waiting for payment';
+      return x;
+    });
+    function stats(a, b) {
+      var ap = R.filter(function (r) { return inP(r.ap, a, b); }), pd = R.filter(function (r) { return inP(r.paid, a, b); });
+      var w = pd.filter(function (r) { return r.ap; }).map(function (r) { return days(r.paid - r.ap); }).filter(function (x) { return x >= 0; });
+      return { ap: ap.length, apAmt: ap.reduce(function (s, r) { return s + (Number(r.refund_approved_amount) || 0); }, 0),
+        pd: pd.length, pdAmt: pd.reduce(function (s, r) { return s + (Number(r.refund_approved_amount) || 0); }, 0), w: avg(w) };
+    }
+    var c = stats(p.start, p.end), pr = p.pStart != null ? stats(p.pStart, p.pEnd) : {};
+    var cnt = function (st) { return R.filter(function (r) { return r.status === st; }).length; };
+    var wAp = cnt('Waiting for approval');
+    document.getElementById('rf-kpis').innerHTML = [
+      kpi('Waiting for approval (now)', wAp, undefined, 0, false, wAp > 0, p),
+      kpi('Approved · ' + inr(c.apAmt), c.ap, pr.ap, c.ap, false, false, p),
+      kpi('Waiting for bank details (now)', cnt('Waiting for bank details'), undefined, 0, false, false, p),
+      kpi('Waiting for payment (now)', cnt('Waiting for payment'), undefined, 0, false, false, p),
+      kpi('Refunded · ' + inr(c.pdAmt), c.pd, pr.pd, c.pd, false, false, p),
+      kpi('Avg approval → refunded', fmtDays(c.w), pr.w, c.w, true, false, p)
+    ].join('');
+    // Open ones always; finished ones only if approved / paid in the period
+    var list = R.filter(function (r) { return r.status !== 'Refunded' || inP(r.paid, p.start, p.end) || inP(r.ap, p.start, p.end); })
+      .sort(function (a, b) { return (a.status === 'Refunded') - (b.status === 'Refunded') || (b.ap || b.start || 0) - (a.ap || a.start || 0); });
+    document.getElementById('rf-table').innerHTML = !list.length ? '<div class="an-empty" style="padding:14px">No refunds in this period</div>' :
+      '<table class="an-tbl"><thead><tr><th>Case</th><th>Request</th><th>Status</th><th class="num">Approved amount</th><th>Approved by</th><th>Approved on</th><th>Bank details</th><th>Refunded on</th><th>UTR</th></tr></thead><tbody>' +
+      list.map(function (r) {
+        var cls = r.status === 'Refunded' ? 'ok' : 'wait';
+        return '<tr><td><b>' + esc(r.order_id) + '</b></td><td>' + esc(r.claim_id || '—') + '</td><td><span class="ap-pill ' + cls + '">' + esc(r.status) + '</span></td><td class="num">' +
+          (r.refund_approved_amount != null ? inr(r.refund_approved_amount) : '—') + '</td><td>' + esc(r.refund_approved_by || '—') + '</td><td>' + fday(r.ap) + '</td><td>' + fday(r.bank) +
+          '</td><td>' + fday(r.paid) + '</td><td>' + esc(r.refund_utr || '—') + '</td></tr>';
+      }).join('') + '</tbody></table>';
+    csv.refunds = [['Case', 'Request', 'Status', 'Approved amount', 'Approved by', 'Approved on', 'Bank details', 'Refunded on', 'Refunded by', 'UTR']].concat(list.map(function (r) {
+      return [r.order_id, r.claim_id || '', r.status, r.refund_approved_amount == null ? '' : r.refund_approved_amount, r.refund_approved_by || '', fday(r.ap), fday(r.bank), fday(r.paid), r.refunded_by || '', r.refund_utr || ''];
+    }));
+  }
+
   function barTable(rows, label) {
     if (!rows.length) return '<div class="an-empty">No requests in this period</div>';
     var max = rows[0][1];
@@ -1480,7 +1692,7 @@ html[data-theme="light"] { --todo: #ECECE6; --todo-ink: #8A8A83; }
     var f = function (t) { return new Date(t + IST).toISOString().slice(0, 10).split('-').reverse().join('/'); };
     document.getElementById('an-period').textContent = (p.all ? 'All time' : f(p.start) + ' – ' + f(Math.max(p.start, p.end - 1))) +
       (p.pStart != null ? ' · compared with ' + f(p.pStart) + ' – ' + f(p.pEnd - 1) : '') + ' · updated ' + new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' });
-    overview(p, cases); turnaround(p, cases); products(p); couriers(p, cases);
+    overview(p, cases); turnaround(p, cases); approvals(p); products(p); couriers(p, cases);
   }
 
   function downloadCsv(name) {

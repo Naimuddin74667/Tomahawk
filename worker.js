@@ -1487,6 +1487,8 @@ const ACTION_TIERS = {
   ccNotesList: 'viewer_read', ccNoteAdd: 'manager_up',
   // Outward approval sheet (02-Dec-2026) — list un-approved forwards / tag them with an APR- no.
   ccApprovalPending: 'viewer_read', ccApprovalCreate: 'manager_up',
+  // Analysis page approvals section + Dashboard reprint by APR no. (04-Dec-2026)
+  ccApprovalList: 'viewer_read', ccApprovalGet: 'viewer_read',
   // Resolution remark — final verdict given to the customer, one per request / case (02-Dec-2026)
   ccResolutionGet: 'viewer_read', ccResolutionSave: 'manager_up',
   // Customer Care → Bot Replies: automatic email replies log + review (25-Nov-2026)
@@ -1547,7 +1549,7 @@ const ACTION_TIERS = {
 
 // Actions that need a valid session + role even when enforce_auth = '0'.
 // Only add actions whose frontend already sends X-Tomahawk-Session.
-const ALWAYS_GATED = new Set(['ccDeliveredDate', 'mailBotList', 'mailBotZohoOpen', 'mailBotThread', 'mailBotRefine', 'mailBotRedraft', 'mailBotLearn', 'mailBotLessons', 'mailBotLessonDelete', 'mailBotRate', 'mailBotTest', 'mailBotSend', 'mailBotTemplates', 'ccNotesList', 'ccNoteAdd', 'ccApprovalPending', 'ccApprovalCreate', 'ccResolutionGet', 'ccResolutionSave', 'ccDrnToWrn', 'ccClaimsList', 'ccClaimGet', 'ccClaimFiles', 'ccClaimAction', 'ccInvoiceRequest', 'ccMediaRequest', 'ccCloseRequest', 'ccAnalyticsData',
+const ALWAYS_GATED = new Set(['ccDeliveredDate', 'mailBotList', 'mailBotZohoOpen', 'mailBotThread', 'mailBotRefine', 'mailBotRedraft', 'mailBotLearn', 'mailBotLessons', 'mailBotLessonDelete', 'mailBotRate', 'mailBotTest', 'mailBotSend', 'mailBotTemplates', 'ccNotesList', 'ccNoteAdd', 'ccApprovalPending', 'ccApprovalCreate', 'ccApprovalList', 'ccApprovalGet', 'ccResolutionGet', 'ccResolutionSave', 'ccDrnToWrn', 'ccClaimsList', 'ccClaimGet', 'ccClaimFiles', 'ccClaimAction', 'ccInvoiceRequest', 'ccMediaRequest', 'ccCloseRequest', 'ccAnalyticsData',
   'ccPaymentInfo', 'ccPaymentCreate', 'ccPaymentGet', 'ccPaymentVoid', 'ccPaymentFinal', 'ccPaymentSkipRepair', 'ccPaymentWaive', 'ccLogisticsQuote', 'ccVersion',
   'shopShipList', 'shopShipRefresh', 'shopShipReceived']);
 
@@ -2403,7 +2405,7 @@ export default {
       //   shipment booked from 02-Dec-2026 that isn't on a sheet yet is listed,
       //   and Create tags them with one approval no. APR-DDMMYYNN (IST date,
       //   NN = daily serial) so the next sheet never repeats them.
-      if (action === 'ccApprovalPending' || act === 'ccApprovalCreate') {
+      if (action === 'ccApprovalPending' || act === 'ccApprovalCreate' || action === 'ccApprovalList' || action === 'ccApprovalGet') {
         await ensureDelhiveryTable(env.DB);
         await env.DB.prepare("CREATE TABLE IF NOT EXISTS cc_approvals (approval_no TEXT PRIMARY KEY, item_count INTEGER, by_user TEXT, created_at TEXT DEFAULT (datetime('now')))").run();
         // created_at is UTC — 02-Dec-2026 00:00 IST = 01-Dec 18:30 UTC.
@@ -2426,6 +2428,32 @@ export default {
         if (request.method === 'GET' && action === 'ccApprovalPending') {
           const rows = (await env.DB.prepare(PENDING_SQL + ' ORDER BY created_at ASC').all()).results || [];
           return json({ ok: true, orders: await withRes(rows) });
+        }
+        // Analysis page (04-Dec-2026): every approval sheet, every outward since 02-Dec
+        // (approved or still pending), and every refund with its approval trail.
+        if (request.method === 'GET' && action === 'ccApprovalList') {
+          const approvals = (await env.DB.prepare('SELECT * FROM cc_approvals ORDER BY created_at').all()).results || [];
+          const out = (await env.DB.prepare("SELECT id, order_id, claim_id, job_type, created_at, approval_no, gatepass_no, payload_json FROM delhivery_orders " +
+            "WHERE COALESCE(direction, 'forward') = 'forward' AND delhivery_ok = 1 AND cancelled_at IS NULL AND COALESCE(track_stage, '') <> 'Cancelled' " +
+            "AND (approval_no IS NOT NULL OR created_at >= '2026-12-01 18:30:00') ORDER BY created_at").all()).results || [];
+          const outwards = out.map(r => {
+            let sh = {}; try { sh = (JSON.parse(r.payload_json || '{}').shipments || [])[0] || {}; } catch (e) {}
+            return { id: r.id, order_id: r.order_id, claim_id: r.claim_id, job_type: r.job_type, created_at: r.created_at,
+              approval_no: r.approval_no, gatepass_no: r.gatepass_no, name: sh.name || '',
+              sku: String(sh.products_desc || '').replace(/^[A-Za-z ]+\s-\s/, '').split(' - ')[0], qty: sh.quantity || '' };
+          });
+          const refunds = (await env.DB.prepare("SELECT order_id, claim_id, created_at, received_at, refund_approved_amount, refund_approved_by, refund_approved_at, " +
+            "bank_submitted_at, refunded_at, refunded_by, refund_utr FROM delhivery_orders WHERE direction = 'reverse' AND delhivery_ok = 1 " +
+            "AND (resolution = 'refund' OR refunded_at IS NOT NULL OR refund_approved_at IS NOT NULL) ORDER BY created_at").all()).results || [];
+          return json({ ok: true, approvals, outwards, refunds });
+        }
+        // Dashboard ?apr=APR-… → reprint one sheet
+        if (request.method === 'GET' && action === 'ccApprovalGet') {
+          const no = String(url.searchParams.get('no') || '').trim();
+          const apr = await env.DB.prepare('SELECT * FROM cc_approvals WHERE approval_no = ?').bind(no).first();
+          if (!apr) return json({ ok: false, error: 'Approval not found' }, 404);
+          const rows = (await env.DB.prepare('SELECT * FROM delhivery_orders WHERE approval_no = ? ORDER BY created_at ASC').bind(no).all()).results || [];
+          return json({ ok: true, approval: apr, orders: await withRes(rows) });
         }
         if (request.method === 'POST' && act === 'ccApprovalCreate') {
           const ids = ((body && body.ids) || []).map(Number).filter(n => n > 0).slice(0, 300);

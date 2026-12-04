@@ -6761,7 +6761,7 @@ function drawCaseMark(PDFLib, page, font, mark, spot, rotation) {
   //   details strip (approval no. first) · black-header table grouped by type ·
   //   total row · signatures at the bottom · footer with page numbers.
   //   Helvetica has no ₹, so amounts print as "Rs.".
-  async function buildApprovalPdf(no, by, orders) {
+  async function buildApprovalPdf(no, by, orders, createdAt) {
     await loadScriptOnce(JSPDF_URL, 'jspdf');
     var logo = null;
     try { logo = await logoPngFromHeader(); } catch (e) { logo = null; }
@@ -6792,7 +6792,7 @@ function drawCaseMark(PDFLib, page, font, mark, spot, rotation) {
 
     // ── Details: one open line — Approval No. · Created · Outwards (02-Dec-2026)
     var split = orders.length + '  (' + groups.map(function (g) { return g.t.key + ' ' + g.rows.length; }).join(', ') + ')';
-    var cells = [['Approval No.', no, 48], ['Created', dt(), 56], ['Outwards', split, CW - 48 - 56]];
+    var cells = [['Approval No.', no, 48], ['Created', dt(createdAt), 56], ['Outwards', split, CW - 48 - 56]];
     doc.setDrawColor(180); doc.setLineWidth(0.2); doc.line(M, y, M + CW, y); doc.line(M, y + 15, M + CW, y + 15);
     var cx = M;
     cells.forEach(function (c, i) {
@@ -6900,6 +6900,22 @@ function drawCaseMark(PDFLib, page, font, mark, spot, rotation) {
     }
     doc.save(no + '.pdf');
   }
+
+  // Reprint (04-Dec-2026): Analysis page links here as ?apr=APR-… → the same sheet downloads again.
+  (function reprint() {
+    var no = new URLSearchParams(location.search).get('apr');
+    if (!no) return;
+    (function go() {
+      if (!(window.TM_getSession && window.TM_getSession() && window.TM_WORKER)) return setTimeout(go, 150);
+      fetch(window.TM_WORKER + '?action=ccApprovalGet&no=' + encodeURIComponent(no), { headers: hdrs(false) }).then(function (r) { return r.json(); })
+        .then(function (res) {
+          if (!res || !res.ok) throw new Error((res && res.error) || 'failed');
+          return buildApprovalPdf(res.approval.approval_no, res.approval.by_user, res.orders || [], res.approval.created_at);
+        })
+        .catch(function (e) { alert('Could not reprint ' + no + ': ' + e.message); })
+        .then(function () { history.replaceState(null, '', location.pathname); });
+    })();
+  })();
 })();
 </script>
 </body>
