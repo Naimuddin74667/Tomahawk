@@ -7479,7 +7479,7 @@ function deriveDelhiveryStage(s, direction) {
   if (type === 'DL' && /rto|return/.test(status)) stage = 'RTO Delivered';   // returned parcel delivered back to us
   else if (type === 'DL') stage = 'Delivered';
   else if (type === 'RT' || /rto|returned/.test(status)) stage = 'RTO';
-  else if (type === 'CN' || /cancel/.test(status)) stage = 'Cancelled';
+  else if (type === 'CN' || /cancel/.test(status) || preCancel(status, instr)) stage = 'Cancelled';
   else if (/lost/.test(status)) stage = 'Lost';
   else if (status === 'delivered') stage = 'Delivered';
   else if (status === 'dispatched' || /out for delivery/.test(instr)) stage = 'Out For Delivery';
@@ -7490,6 +7490,14 @@ function deriveDelhiveryStage(s, direction) {
 }
 
 
+// 04-Dec-2026: a shipment cancelled BEFORE pickup (e.g. FWRN-261026-02) can keep
+// Status "Manifested" / "Not Picked" in the tracking API, with the cancel only
+// in Instructions ("Seller cancelled the order") — the Delhivery One panel
+// already shows it Cancelled. Treat that as Cancelled too.
+function preCancel(status, instr) {
+  return /cancel/.test(instr) && /^(manifested|not picked|open|scheduled|pending pickup)?$/.test(status);
+}
+
 // Reverse-pickup stage from the same Delhivery fields (see note above
 // deriveDelhiveryStage). Order matters: finished states first.
 function deriveReverseStage(status, type, instr, scans) {
@@ -7498,7 +7506,7 @@ function deriveReverseStage(status, type, instr, scans) {
     /picked/.test(status) || scans.some(d => /picked up|pickup completed|shipment picked/.test(scanText(d)));
   if (type === 'DL' || status === 'delivered' || status === 'dto') return 'Delivered';
   if (type === 'RT' || /rto|returned/.test(status)) return 'RTO';
-  if (type === 'CN' || /cancel/.test(status)) return 'Cancelled';
+  if (type === 'CN' || /cancel/.test(status) || (!pickedUp && preCancel(status, instr))) return 'Cancelled';
   if (/lost/.test(status)) return 'Lost';
   if (!pickedUp) {
     if (status === 'dispatched' || /out for pickup/.test(instr)) return 'Out For Pickup';
