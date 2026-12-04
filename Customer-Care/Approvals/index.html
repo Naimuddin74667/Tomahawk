@@ -1221,6 +1221,9 @@ html[data-theme="light"] { --todo: #ECECE6; --todo-ink: #8A8A83; }
 .an-csv:hover { color: var(--hero-deep); }
 .an-empty { padding: 26px; text-align: center; color: var(--text2); font-size: 13px; }
 /* Approvals page cards (04-Dec-2026) */
+/* Fixed column widths: long text is cut with … (full text on hover) */
+.ap-fixed { table-layout: fixed; }
+.ap-fixed td, .ap-fixed th { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 /* Fit-to-screen: header + cards fixed, list panel takes the rest of the window */
 body.cc-fit .an-head { margin-bottom: 10px; flex-shrink: 0; }
 body.cc-fit .ap-cards { margin-bottom: 10px; flex-shrink: 0; }
@@ -1533,12 +1536,15 @@ body.cc-fit .an-tbl.case-table td { padding-top: 4px; padding-bottom: 4px; verti
       ['UC SKU', function (o) { return esc(o.sku || '—'); }, 'sku'],
       ['Qty', function (o) { return esc(o.qty || ''); }, 'qty', 1],
       ['Booked', function (o) { return when(o.booked); }, 'booked']];
+    // Fixed widths (%) so the columns stay put on every page; only the data changes
+    var W = view === 'pending' ? [13, 13, 19, 10, 29, 5, 11] : [10, 10, 13, 8, 16, 4, 9, 10, 10, 6, 4];
+    base.forEach(function (c, i) { c.w = W[i]; });
     if (view === 'pending') return base;
     return base.concat([
       ['Approval No.', function (o) { return '<b>' + esc(o.approval_no) + '</b>'; }, 'approval_no'],
       ['Approved', function (o) { return when(o.approvedAt) + (o.approvedBy ? ' · ' + esc(o.approvedBy) : ''); }, 'approvedAt'],
       ['Gatepass', function (o) { return needsGp(o.type) ? esc(o.gatepass_no || '—') : 'N/A'; }, 'gatepass_no'],
-      ['', function (o) { return '<button class="an-csv ap-row-pdf" data-apr="' + esc(o.approval_no) + '">PDF</button>'; }, null, 1]]);
+      ['', function (o) { return '<button class="an-csv ap-row-pdf" data-apr="' + esc(o.approval_no) + '">PDF</button>'; }, null, 1]]).map(function (c, i) { c.w = W[i]; return c; });
   }
 
   function show() {
@@ -1554,8 +1560,8 @@ body.cc-fit .an-tbl.case-table td { padding-top: 4px; padding-bottom: 4px; verti
     document.getElementById('pager-ind').textContent = total ? ((page - 1) * PAGE_SIZE + 1) + '\u2013' + Math.min(page * PAGE_SIZE, total) + ' of ' + total + ' \u00b7 Page ' + page + ' of ' + totalPages : '';
     document.getElementById('ap-list').innerHTML = !list.length
       ? '<div class="an-empty">' + (view === 'pending' ? 'Nothing pending — every outward is approved.' : 'Nothing approved yet.') + '</div>'
-      : '<table class="an-tbl case-table"><thead><tr>' + C.map(function (c) { return '<th' + (c[3] ? ' class="num"' : '') + '>' + c[0] + '</th>'; }).join('') + '</tr></thead><tbody>' +
-        list.map(function (o) { return '<tr>' + C.map(function (c) { return '<td' + (c[3] ? ' class="num"' : '') + '>' + c[1](o) + '</td>'; }).join('') + '</tr>'; }).join('') +
+      : '<table class="an-tbl case-table ap-fixed"><colgroup>' + C.map(function (c) { return '<col style="width:' + c.w + '%">'; }).join('') + '</colgroup><thead><tr>' + C.map(function (c) { return '<th' + (c[3] ? ' class="num"' : '') + '>' + c[0] + '</th>'; }).join('') + '</tr></thead><tbody>' +
+        list.map(function (o) { return '<tr>' + C.map(function (c) { return '<td' + (c[3] ? ' class="num"' : '') + (c[2] && o[c[2]] != null ? ' title="' + esc(c[2] === 'booked' || c[2] === 'approvedAt' ? when(o[c[2]]) : o[c[2]]) + '"' : '') + '>' + c[1](o) + '</td>'; }).join('') + '</tr>'; }).join('') +
         // Pad a short page to 10 equal rows so the table fills the panel (same as the Dashboard)
         new Array(PAGE_SIZE - list.length + 1).join('<tr aria-hidden="true"><td colspan="' + C.length + '">&nbsp;</td></tr>') + '</tbody></table>';
   }
