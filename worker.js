@@ -2271,6 +2271,18 @@ export default {
         try { return json(await orderTrack(env, url.searchParams.get('order'), url.searchParams.get('phone'))); }
         catch (e) { console.error('orderTrack failed:', e.message); return json({ ok: false, error: 'Something went wrong — please try again later.' }, 500); }
       }
+      // ── SHOPIFY SCOPES CHECK (public, read-only) — 04-Dec-2026 ──
+      // Shows which permissions the "Tomahawk Worker" Shopify app has right
+      // now. Clears the cached ~24 h token first, so newly released scopes
+      // show (and start working) straight away. Returns scope names only.
+      if (request.method === 'GET' && action === 'shopifyScopes') {
+        const ip = request.headers.get('CF-Connecting-IP') || 'unknown';
+        if (!(await warrantyRateOk(env.DB, 'sscopes:' + ip, 20))) {
+          return json({ ok: false, error: 'Too many checks — please try again in an hour.' }, 429);
+        }
+        try { return json(await shopifyScopes(env)); }
+        catch (e) { console.error('shopifyScopes failed:', e.message); return json({ ok: false, error: e.message.slice(0, 300) }, 500); }
+      }
       // ── CANCEL MY ORDER (public, Shopify website orders) — 06-Nov-2026 ──
       // POST { action:'orderCancel', order:'3144', phone? | email?, reason, note? }
       // Cancels in Shopify (restock + refund if prepaid) only while no parcel
@@ -10008,6 +10020,21 @@ async function shopifyGql(env, query, variables) {
     throw new Error('Shopify ' + r.status + ' ' + JSON.stringify((j && j.errors) || j).slice(0, 300));
   }
   return j.data;
+}
+
+// Live access scopes of the Shopify app + whether Walk-in Sale can work.
+async function shopifyScopes(env) {
+  if (!shopifyConfigured(env)) return { ok: false, code: 'not_configured', error: 'Shopify not configured on the Worker' };
+  if (!env.SHOPIFY_ADMIN_TOKEN) {
+    await env.DB.prepare('CREATE TABLE IF NOT EXISTS shopify_token (id INTEGER PRIMARY KEY, token TEXT, expires_at INTEGER)').run();
+    await env.DB.prepare('DELETE FROM shopify_token WHERE id = 1').run(); // force a fresh token
+  }
+  const d = await shopifyGql(env, '{ currentAppInstallation { accessScopes { handle } } }');
+  const scopes = ((d.currentAppInstallation && d.currentAppInstallation.accessScopes) || []).map(x => x.handle).sort();
+  const need = ['write_draft_orders', 'read_products'];
+  const has = h => scopes.includes(h) || (h.startsWith('read_') && scopes.includes('write_' + h.slice(5)));
+  const missing = need.filter(h => !has(h));
+  return { ok: true, walk_in_ready: missing.length === 0, missing, scopes };
 }
 
 async function orderCancel(env, b) {
