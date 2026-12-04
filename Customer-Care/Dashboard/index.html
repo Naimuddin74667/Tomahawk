@@ -4501,14 +4501,15 @@ function drawCaseMark(PDFLib, page, font, mark, spot, rotation) {
   //   1 Request Verified · 2 Pickup Scheduled · 3 Picked Up · 4 Received ·
   //   5 Inspection & Repair · 6 Dispatched · 7 Delivered
   // Other endings: Not covered / Closed (request), Refund (replaces 6–7).
+  // [name once done, icon, name while pending] — 04-Dec-2026
   var STEP_DEFS = [
-    ['Request Verified', '<path d="M12 3l7 3v5c0 4.5-3 8.2-7 10-4-1.8-7-5.5-7-10V6z"/><path d="M8.5 12l2.5 2.5 4.5-5"/>'],
-    ['Pickup Booked', '<rect x="3.5" y="5" width="17" height="15" rx="2"/><path d="M3.5 10h17M8 3v4M16 3v4"/><path d="M9 15l2 2 4-4"/>'],
-    ['Picked Up', '<path d="M21 7H10v10h11zM10 10H6l-3 3v4h7"/><circle cx="7" cy="18" r="1.6"/><circle cx="17" cy="18" r="1.6"/>'],
-    ['Received', '<path d="M3 10l9-6 9 6v10H3z"/><path d="M8 20v-6h8v6"/><path d="M10.5 16.5l1.5 1.5 2.5-2.5"/>'],
-    ['Inspect & Repair', '<path d="M14.5 6.5a4 4 0 0 0-5.3 5.3L4 17l3 3 5.2-5.2a4 4 0 0 0 5.3-5.3l-2.6 2.6-2.4-.6-.6-2.4z"/>'],
-    ['Dispatched', '<path d="M3 7h11v10H3zM14 10h4l3 3v4h-7"/><circle cx="7" cy="18" r="1.6"/><circle cx="17" cy="18" r="1.6"/>'],
-    ['Delivered', '<path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z"/><path d="M4 7.5l8 4.5 8-4.5M12 12v9"/><path d="M15 16l1.4 1.4 2.6-2.6"/>']
+    ['Request Verified', '<path d="M12 3l7 3v5c0 4.5-3 8.2-7 10-4-1.8-7-5.5-7-10V6z"/><path d="M8.5 12l2.5 2.5 4.5-5"/>', 'Verify Request'],
+    ['Pickup Booked', '<rect x="3.5" y="5" width="17" height="15" rx="2"/><path d="M3.5 10h17M8 3v4M16 3v4"/><path d="M9 15l2 2 4-4"/>', 'Book Pickup'],
+    ['Picked Up', '<path d="M21 7H10v10h11zM10 10H6l-3 3v4h7"/><circle cx="7" cy="18" r="1.6"/><circle cx="17" cy="18" r="1.6"/>', 'Pickup Pending'],
+    ['Received', '<path d="M3 10l9-6 9 6v10H3z"/><path d="M8 20v-6h8v6"/><path d="M10.5 16.5l1.5 1.5 2.5-2.5"/>', 'Delivered to Us'],
+    ['Inspect & Repair', '<path d="M14.5 6.5a4 4 0 0 0-5.3 5.3L4 17l3 3 5.2-5.2a4 4 0 0 0 5.3-5.3l-2.6 2.6-2.4-.6-.6-2.4z"/>', 'Inspect & Repair'],
+    ['Dispatched', '<path d="M3 7h11v10H3zM14 10h4l3 3v4h-7"/><circle cx="7" cy="18" r="1.6"/><circle cx="17" cy="18" r="1.6"/>', 'Pending Dispatch'],
+    ['Delivered', '<path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z"/><path d="M4 7.5l8 4.5 8-4.5M12 12v9"/><path d="M15 16l1.4 1.4 2.6-2.6"/>', 'Out For Delivery']
   ];
   var PICKED_STAGES = ['Picked', 'In Transit', 'At Last Mile', 'Out For Delivery', 'Delivered'];
   function shortWhen(t) { var s = fmtWhen(t); return s ? s.replace(/,.*$/, '') : ''; }
@@ -4590,13 +4591,16 @@ function drawCaseMark(PDFLib, page, font, mark, spot, rotation) {
     else if (r && !rvOk && (r.status === 'not_covered' || r.status === 'closed')) outcome = { label: r.status === 'not_covered' ? 'Not covered' : 'Closed', tone: 'gray' };
     // FOC case (free part sent, nothing picked up): steps 2–5 not needed (07-Nov-2026)
     var focOnly = !rv && fw && String(fw.job_type || '').toUpperCase() === 'FOC';
+    // Step 5 once done says what was done: Refunded / Replaced / Repaired (04-Dec-2026)
+    var step5Done = rv && (rv.refunded_at || rv.resolution === 'refund') ? 'Refunded'
+      : /^replac/i.test((rv && rv.job_type) || '') || /^replac/i.test((fw && fw.job_type) || '') ? 'Replaced' : 'Repaired';
     var steps = done.map(function (d, i) {
       var st = d ? 'done' : i === cur ? (warn ? 'warn' : 'cur') : 'todo';
       if (outcome && !d) st = 'skip';
-      if (focOnly && i >= 1 && i <= 4) return { state: 'skip', note: 'Not needed · FOC', redo: '' };
+      if (focOnly && i >= 1 && i <= 4) return { state: 'skip', note: 'Not needed · FOC', redo: '', label: STEP_DEFS[i][2] };
       // Re-sent after an RTO → Dispatched card turns red/black (06-Nov-2026)
       var redo = i === 5 && d && c && c.attempt > 1 ? ordinal(c.attempt) + ' attempt — sent again after an RTO' : '';
-      return { state: st, note: notes[i] || '', redo: redo };
+      return { state: st, note: notes[i] || '', redo: redo, label: d ? (i === 4 ? step5Done : STEP_DEFS[i][0]) : STEP_DEFS[i][2] };
     });
     return { steps: steps, cur: cur === -1 ? 7 : cur, outcome: outcome };
   }
@@ -4608,12 +4612,12 @@ function drawCaseMark(PDFLib, page, font, mark, spot, rotation) {
       m.steps.map(function (s, i) {
         return '<div class="stp-st stp-' + s.state + (s.redo ? ' stp-redo" title="' + esc(s.redo) : '') + '"><div class="stp-chev"><span class="stp-n">0' + (i + 1) + '</span>' +
           '<svg class="stp-ico" viewBox="0 0 24 24">' + STEP_DEFS[i][1] + '</svg>' + (s.state === 'done' ? '<span class="stp-tick">&#10003;</span>' : '') + '</div>' +
-          '<div class="stp-lbl"><b>' + esc(STEP_DEFS[i][0]) + '</b><span>' + esc(s.note) + '</span></div></div>';
+          '<div class="stp-lbl"><b>' + esc(s.label || STEP_DEFS[i][0]) + '</b><span>' + esc(s.note) + '</span></div></div>';
       }).join('') + '</div></div>';
   }
   function stepsMini(m) {
     var at = m.cur >= 7 ? 6 : m.cur, s = m.steps[at];
-    var label = m.outcome ? m.outcome.label : m.cur >= 7 ? 'Delivered' : (s && s.state === 'warn' && s.note) ? s.note : STEP_DEFS[at][0];
+    var label = m.outcome ? m.outcome.label : m.cur >= 7 ? 'Delivered' : (s && s.state === 'warn' && s.note) ? s.note : (s && s.label) || STEP_DEFS[at][2];
     // Bar only (04-Nov-2026) — the "Step n/7 · name" text moved into the hover tooltip
     var tip = (m.outcome ? '' : 'Step ' + Math.min(m.cur + 1, 7) + '/7 · ') + label + (s && s.note ? ' — ' + s.note : '');
     return '<div class="stp-mini" title="' + esc(tip) + '"><span class="stp-bar">' + m.steps.map(function (x) {
