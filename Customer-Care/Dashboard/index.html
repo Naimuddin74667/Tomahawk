@@ -4517,6 +4517,8 @@ function drawCaseMark(PDFLib, page, font, mark, spot, rotation) {
 
   // c = case (or null), r = request (or null), pay = { logistics, repair, final } when known.
   // → { steps: [{ state: done|cur|todo|warn|skip, note }], cur: index, outcome: {label, tone} | null }
+  // Step notes: keep courier stages short so they fit one line (04-Dec-2026)
+  function stepShort(t) { return t === 'Out For Delivery' ? 'OFD' : t; }
   function computeSteps(c, r, pay) {
     var rv = (c && c.reverse) || (r ? reqPickupLeg(r) : null), fw = c && c.forward;
     // Courier cancelled the pickup before collecting it → Step 2 is open again (re-book), 25-Nov-2026
@@ -4545,7 +4547,7 @@ function drawCaseMark(PDFLib, page, font, mark, spot, rotation) {
     notes[0] = !r ? 'Manual case' : verEv ? shortWhen(verEv.at) + ' · ' + (verEv.by || '') : shortWhen(r.created_at) + ' · auto';
     // Step 2 = when booked (+ amount paid); the courier goes with Step 3 so each note stays on one line.
     notes[1] = rvOk ? shortWhen(rv.created_at) + (self ? ' · self-shipped' : ' · booked') : '';
-    notes[2] = rvOk ? courierName(rv) + ' · ' + (rv.received_at || rs === 'Delivered' || PICKED_STAGES.indexOf(rs) === -1 ? 'Collected' : (PICKUP_LABEL[rs] || rs)) : '';
+    notes[2] = rvOk ? courierName(rv) + ' · ' + (rv.received_at || rs === 'Delivered' || PICKED_STAGES.indexOf(rs) === -1 ? 'Collected' : stepShort(PICKUP_LABEL[rs] || rs)) : '';
     notes[3] = rvOk && rv.received_at ? shortWhen(rv.received_at) + (recvEarly(rv) ? ' · before courier scan' : rv.received_by ? ' · ' + rv.received_by : '') : '';
     notes[4] = rvOk && rv.repair_done_at ? shortWhen(rv.repair_done_at) + (rv.repair_done_by ? ' · ' + rv.repair_done_by : '') +
       (payWaived(pay) ? ' · Free service' : pay && pay.repair && pay.repair.status === 'skipped' ? ' · Not repaired' : '') : '';
@@ -4564,11 +4566,11 @@ function drawCaseMark(PDFLib, page, font, mark, spot, rotation) {
     }
     if (cur === 2) {
       if (rs === 'RTO' || rs === 'Lost' || rs === 'Cancelled') { notes[2] = 'Pickup ' + rs + ' · re-book'; warn = true; }
-      else notes[2] = courierName(rv) + ' · ' + (PICKUP_LABEL[rs] || rs || 'Booked');
+      else notes[2] = courierName(rv) + ' · ' + stepShort(PICKUP_LABEL[rs] || rs || 'Booked');
     }
     // Step 4 while the parcel is on its way: "In Transit" (or the later courier stage).
     if (cur === 3) notes[3] = rs === 'Delivered' ? 'Delivered to us · confirm receipt'
-      : !rs || rs === 'Picked' ? 'In Transit' : (PICKUP_LABEL[rs] || rs);
+      : !rs || rs === 'Picked' ? 'In Transit' : stepShort(PICKUP_LABEL[rs] || rs);
     if (cur === 4) {
       var rp = pay && pay.repair;
       if (oow && pay) notes[4] = rp && rp.status === 'pending' ? 'Waiting for repair payment · ' + rupees(rp.total)
@@ -4583,7 +4585,7 @@ function drawCaseMark(PDFLib, page, font, mark, spot, rotation) {
       else if (isRtoStage(fs) && fw.received_at) { notes[6] = 'RTO back with us · send again or close'; warn = true; }
       else if (fs === 'RTO Delivered') { notes[6] = 'Returned to us (RTO) · mark Received'; warn = true; }
       else if (fs === 'RTO' || fs === 'Lost') { notes[6] = (fs === 'RTO' ? 'RTO · returning to us' : 'Lost by courier'); warn = true; }
-      else notes[6] = DISPATCH_LABEL[fs] || fs || 'Booked';
+      else notes[6] = stepShort(DISPATCH_LABEL[fs] || fs || 'Booked');
     }
     // Other endings
     if (fwOk && fw.rto_closed_at && isRtoStage(fs)) outcome = { label: 'Closed after RTO', tone: 'gray' };
