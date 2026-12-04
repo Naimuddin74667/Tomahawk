@@ -1227,6 +1227,12 @@ html[data-theme="light"] { --todo: #ECECE6; --todo-ink: #8A8A83; }
 .ap-card span { font-size: 12.5px; color: var(--text2); }
 .ap-card:hover { border-color: var(--hero); }
 .ap-card.on { border-color: var(--hero); background: var(--hero-soft); }
+/* Pagination footer — same as the Dashboard */
+.pager { display: none; align-items: center; justify-content: center; gap: 1rem; padding: 12px 0 0; border-top: 1px solid var(--border); margin-top: 4px; }
+.pager-btn { padding: 5px 10px; font-size: 11px; font-weight: 700; border-radius: 10px; background: transparent; color: var(--text); border: 1px solid var(--border); cursor: pointer; font-family: inherit; }
+.pager-btn:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
+.pager-btn:disabled { opacity: .4; cursor: not-allowed; }
+.pager-ind { font-size: 11px; color: var(--text2); font-family: 'DM Mono', monospace; white-space: nowrap; }
 .ap-pdf { font-size: 12px; font-weight: 600; color: var(--hero-deep); text-decoration: underline; text-underline-offset: 3px; }
 @media (max-width: 1200px) { .an-kpis { grid-template-columns: repeat(3, minmax(0, 1fr)); } .an-stages { grid-template-columns: repeat(3, minmax(0, 1fr)); } .an-grid2 { grid-template-columns: 1fr; } }
 </style>
@@ -1248,6 +1254,11 @@ html[data-theme="light"] { --todo: #ECECE6; --todo-ink: #8A8A83; }
   <div class="panel an-sec">
     <div class="panel-head-row"><div class="panel-title" id="ap-title">Pending Approval</div><button class="an-csv" id="ap-pdf">Download PDF</button></div>
     <div id="ap-list"></div>
+    <div class="pager" id="pager">
+      <button class="pager-btn" id="pager-prev">&#8592; Prev</button>
+      <span class="pager-ind" id="pager-ind"></span>
+      <button class="pager-btn" id="pager-next">Next &#8594;</button>
+    </div>
   </div>
 </div>
 
@@ -1293,7 +1304,7 @@ html[data-theme="light"] { --todo: #ECECE6; --todo-ink: #8A8A83; }
 // ("Generate Approval"); PDF here re-downloads a sheet via the Dashboard.
 // ══════════════════════════════════════════════════════════════════
 (function () {
-  var view = 'pending', rows = { pending: [], approved: [] };
+  var view = 'pending', rows = { pending: [], approved: [] }, page = 1, PAGE_SIZE = 10;
   function ts(v) { if (!v) return null; var t = Date.parse(String(v).replace(' ', 'T') + (/Z|[+-]\d\d:?\d\d$/.test(v) ? '' : 'Z')); return isNaN(t) ? null : t; }
   function esc(s) { return String(s == null ? '' : s).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); }
   function when(t) { return t == null ? '—' : new Date(t).toLocaleString('en-IN', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Kolkata' }); }
@@ -1528,7 +1539,14 @@ html[data-theme="light"] { --todo: #ECECE6; --todo-ink: #8A8A83; }
   function show() {
     document.querySelectorAll('.ap-card').forEach(function (c) { c.classList.toggle('on', c.dataset.v === view); });
     document.getElementById('ap-title').textContent = view === 'pending' ? 'Pending Approval' : 'Approved';
-    var list = rows[view], C = cols();
+    var all = rows[view], C = cols(), total = all.length, totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
+    if (page > totalPages) page = totalPages;
+    var list = all.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
+    // Pager: hidden when everything fits on one page
+    document.getElementById('pager').style.display = totalPages > 1 ? 'flex' : 'none';
+    document.getElementById('pager-prev').disabled = page <= 1;
+    document.getElementById('pager-next').disabled = page >= totalPages;
+    document.getElementById('pager-ind').textContent = total ? ((page - 1) * PAGE_SIZE + 1) + '\u2013' + Math.min(page * PAGE_SIZE, total) + ' of ' + total + ' \u00b7 Page ' + page + ' of ' + totalPages : '';
     document.getElementById('ap-list').innerHTML = !list.length
       ? '<div class="an-empty">' + (view === 'pending' ? 'Nothing pending — every outward is approved.' : 'Nothing approved yet.') + '</div>'
       : '<table class="an-tbl"><thead><tr>' + C.map(function (c) { return '<th' + (c[3] ? ' class="num"' : '') + '>' + c[0] + '</th>'; }).join('') + '</tr></thead><tbody>' +
@@ -1558,7 +1576,9 @@ html[data-theme="light"] { --todo: #ECECE6; --todo-ink: #8A8A83; }
     } catch (e) { alert('PDF not created: ' + e.message); }
   }
 
-  document.querySelectorAll('.ap-card').forEach(function (c) { c.addEventListener('click', function () { view = c.dataset.v; show(); }); });
+  document.querySelectorAll('.ap-card').forEach(function (c) { c.addEventListener('click', function () { view = c.dataset.v; page = 1; show(); }); });
+  document.getElementById('pager-prev').addEventListener('click', function () { page--; show(); });
+  document.getElementById('pager-next').addEventListener('click', function () { page++; show(); });
   document.getElementById('ap-pdf').addEventListener('click', downloadPdf);
   document.getElementById('ap-list').addEventListener('click', function (e) {
     var b = e.target.closest('.ap-row-pdf'); if (!b) return;
