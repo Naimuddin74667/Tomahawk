@@ -1229,6 +1229,28 @@ html[data-theme="light"] { --todo: #ECECE6; --todo-ink: #8A8A83; }
 .ap-due { font-size: 11px; font-weight: 700; color: var(--hero-deep); }
 .ap-next { font-size: 11px; font-weight: 600; color: var(--text2); }
 .ap-fixed td, .ap-fixed th { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* Create Approval wizard */
+.ap-create-wrap { margin-left: auto; display: flex; flex-direction: column; align-items: flex-end; justify-content: center; gap: 4px; }
+.ap-create { padding: 10px 18px; border-radius: 10px; font: inherit; font-weight: 700; font-size: 13px; cursor: pointer; }
+.ap-draft-note { font-size: 11.5px; color: var(--text2); }
+.cw-steps { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 14px; }
+.cw-step { font-size: 11.5px; font-weight: 700; padding: 5px 12px; border-radius: 999px; border: 1px solid var(--border); color: var(--text2); }
+.cw-step.on { border-color: var(--hero); background: var(--hero-soft); color: var(--text); }
+.cw-step.done { color: var(--green); border-color: color-mix(in srgb, var(--green) 45%, transparent); }
+.cw-tbl { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+.cw-tbl th { text-align: left; font-size: 10.5px; letter-spacing: .05em; text-transform: uppercase; color: var(--text2); padding: 6px 8px; border-bottom: 1px solid var(--border); }
+.cw-tbl td { padding: 6px 8px; border-bottom: 1px solid var(--border); vertical-align: middle; }
+.cw-tbl input[type=text] { width: 100%; font: inherit; font-size: 12.5px; padding: 6px 9px; border-radius: 6px; border: 1px solid var(--border); background: var(--surface2); color: var(--text); }
+.cw-tbl input.bad { border-color: #dc2626; }
+.cw-scroll { max-height: 52vh; overflow: auto; }
+.cw-all { display: flex; gap: 8px; align-items: center; margin-bottom: 10px; font-size: 12px; color: var(--text2); }
+.cw-all input { font: inherit; font-size: 12.5px; padding: 6px 9px; border-radius: 6px; border: 1px solid var(--border); background: var(--surface2); color: var(--text); width: 220px; }
+.cw-foot { display: flex; gap: 8px; align-items: center; margin-top: 16px; }
+.cw-foot button { padding: 8px 16px; border-radius: 8px; font: inherit; font-weight: 600; cursor: pointer; }
+.cw-sum { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 10px; margin-bottom: 12px; }
+.cw-sum div { border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; font-size: 12px; color: var(--text2); }
+.cw-sum b { display: block; font-size: 20px; color: var(--hero); }
+.cw-miss { color: #dc2626; font-size: 12.5px; margin-top: 8px; }
 /* Fit-to-screen: header + cards fixed, list panel takes the rest of the window */
 body.cc-fit .an-head { margin-bottom: 10px; flex-shrink: 0; }
 body.cc-fit .ap-cards { margin-bottom: 10px; flex-shrink: 0; }
@@ -1267,6 +1289,27 @@ body.cc-fit .an-tbl.case-table td { padding-top: 4px; padding-bottom: 4px; verti
   <div class="ap-cards">
     <button class="ap-card on" data-v="pending"><b id="ap-n-pending">—</b><span>Pending Approval</span></button>
     <button class="ap-card" data-v="approved"><b id="ap-n-approved">—</b><span>Approved</span></button>
+    <div class="ap-create-wrap">
+      <button class="btn-confirm-yes ap-create" id="ap-create">+ Create Approval</button>
+      <span class="ap-draft-note" id="ap-draft-note"></span>
+    </div>
+  </div>
+  <!-- Create Approval wizard (04-Dec-2026): select → per-type details → review; Save as draft on every step -->
+  <div class="modal-backdrop" id="cw-modal" hidden>
+    <div class="modal" style="max-width:980px">
+      <div class="modal-head">
+        <div><div class="modal-title">Create Approval</div><div class="modal-sub" id="cw-sub"></div></div>
+        <button class="modal-close" id="cw-close" title="Close">&#10005;</button>
+      </div>
+      <div class="cw-steps" id="cw-steps"></div>
+      <div id="cw-body"></div>
+      <div class="cw-foot">
+        <button class="btn-confirm-no" id="cw-draft">Save as draft</button>
+        <span style="flex:1"></span>
+        <button class="btn-confirm-no" id="cw-back">&#8592; Back</button>
+        <button class="btn-confirm-yes" id="cw-next">Next &#8594;</button>
+      </div>
+    </div>
   </div>
   <div class="panel an-sec">
     <div class="panel-head-row"><div class="panel-title" id="ap-title">Pending Approval</div><button class="an-csv" id="ap-pdf">Download PDF</button></div>
@@ -1296,7 +1339,7 @@ body.cc-fit .an-tbl.case-table td { padding-top: 4px; padding-bottom: 4px; verti
 <script>
 (function () {
   var el = document.getElementById('cc-busy'), msgEl = document.getElementById('cc-busy-msg'), n = 0, timer = null, live = [];
-  var M = { ccApprovalList: 'Loading approvals…', ccApprovalPending: 'Making the PDF…', ccApprovalGet: 'Making the PDF…' };
+  var M = { ccApprovalList: 'Loading approvals…', ccApprovalPending: 'Loading outwards…', ccApprovalGet: 'Making the PDF…', ccApprovalCreate: 'Creating the approval…', ccApprovalDraftSave: 'Saving the draft…', ccApprovalDraftGet: 'Loading…', ccApprovalDraftDelete: 'Discarding the draft…' };
   var SKIP = /[?&]action=(ccVersion|validateSession)\b/;
   function showMsg() { msgEl.textContent = live.length ? live[live.length - 1].t : ''; }
   function up() { if (++n === 1) timer = setTimeout(function () { el.classList.add('on'); }, 200); }
@@ -1335,7 +1378,7 @@ body.cc-fit .an-tbl.case-table td { padding-top: 4px; padding-bottom: 4px; verti
     if (t === 'foc' || p === 'FOC') return 'FOC';
     return 'Other';
   }
-  function needsGp(type) { return type !== 'Repair' && type !== 'Spare part' && type !== 'Collected · Repair'; }
+  function needsGp() { return true; }   // every outward needs a gatepass (FOC may say 'Not needed')
 
   // ── Approval sheet PDF — copied from the Dashboard (same house template, 02-Dec-2026) ──
   var JSPDF_URL = 'https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js';
@@ -1366,15 +1409,16 @@ body.cc-fit .an-tbl.case-table td { padding-top: 4px; padding-bottom: 4px; verti
     });
   }
   var TYPES = [
-    // need = what the warehouse must do (sheet section heading)
-    { key: 'Replacement', gp: true,  mark: 'GP', need: 'GATEPASS + PURCHASE / PUTAWAY' },
-    { key: 'FOC',         gp: true,  mark: 'GP', need: 'GATEPASS NEEDED' },
-    { key: 'Spare part',  gp: false, mark: 'SP', need: 'NO GATEPASS' },
-    { key: 'Repair',      gp: false, mark: 'RP', need: 'NO GATEPASS' },
-    // Customer collected at our warehouse (no courier) — still goes out, so still approved (04-Dec-2026)
-    { key: 'Collected · Replacement', gp: true,  mark: 'GP', need: 'GATEPASS NEEDED' },
-    { key: 'Collected · Repair',      gp: false, mark: 'RP', need: 'NO GATEPASS' },
-    { key: 'Other',       gp: true,  mark: 'GP', need: 'GATEPASS NEEDED' }
+    // need = what the warehouse must do (sheet section heading). Rules (04-Dec-2026):
+    // gp = UC gatepass no. required · pa = purchase / putaway no. required · nn = gatepass may be "Not needed"
+    { key: 'Replacement', gp: true, pa: true,  mark: 'GP', need: 'GATEPASS + PURCHASE / PUTAWAY' },
+    { key: 'FOC',         gp: true, nn: true,  mark: 'GP', need: 'GATEPASS (OR NOT NEEDED)' },
+    { key: 'Spare part',  gp: true,            mark: 'SP', need: 'GATEPASS NEEDED' },
+    { key: 'Repair',      gp: true,            mark: 'RP', need: 'GATEPASS NEEDED' },
+    // Customer collected at our warehouse (no courier) — still goes out, so still approved
+    { key: 'Collected · Replacement', gp: true, pa: true, mark: 'GP', need: 'GATEPASS + PURCHASE / PUTAWAY' },
+    { key: 'Collected · Repair',      gp: true,           mark: 'RP', need: 'GATEPASS NEEDED' },
+    { key: 'Other',       gp: true,            mark: 'GP', need: 'GATEPASS NEEDED' }
   ];
   function typeInfo(k) { return TYPES.filter(function (x) { return x.key === k; })[0]; }
   function sh(o) { try { return (JSON.parse(o.payload_json || '{}').shipments || [])[0] || {}; } catch (e) { return {}; } }
@@ -1405,7 +1449,7 @@ body.cc-fit .an-tbl.case-table td { padding-top: 4px; padding-bottom: 4px; verti
     var groups = TYPES.map(function (t) { return { t: t, rows: orders.filter(function (o) { return typeOf(o) === t.key; }) }; })
       .filter(function (g) { return g.rows.length; });
     var totVal = 0, gpCount = 0;
-    orders.forEach(function (o) { totVal += parseFloat(sh(o).total_amount) || 0; if (typeInfo(typeOf(o)).gp) gpCount++; });
+    orders.forEach(function (o) { totVal += parseFloat(sh(o).total_amount) || 0; if (typeInfo(typeOf(o)).gp && o.gatepass_no !== 'Not needed') gpCount++; });
 
     // ── Header: logo + title
     if (logo) doc.addImage(logo, 'PNG', M, y, 52, 9.7); else T('TOMAHAWK', M, y + 8, 18, true);
@@ -1427,7 +1471,7 @@ body.cc-fit .an-tbl.case-table td { padding-top: 4px; padding-bottom: 4px; verti
 
     // ── Table: Sr · Request ID / Customer · UC SKU · Remark · Value
     var cols = [{ h: 'Sr', w: 9, c: 1 }, { h: 'Request ID / Customer', w: 42 }, { h: 'UC SKU', w: 44 },
-      { h: 'Remark', w: 46 }, { h: 'Gatepass No.', w: 23, c: 1 }, { h: 'Value', w: 18, c: 1 }];
+      { h: 'Remark', w: 42 }, { h: 'GP / Putaway', w: 27, c: 1 }, { h: 'Value', w: 18, c: 1 }];
     function headRow() {
       doc.setFillColor(0); doc.rect(M, y, CW, 8, 'F'); doc.setTextColor(255);
       var x = M; cols.forEach(function (c) { T(c.h, c.c ? x + c.w / 2 : x + 2.5, y + 5.3, 8, true, c.c ? 'center' : null); x += c.w; });
@@ -1476,9 +1520,10 @@ body.cc-fit .an-tbl.case-table td { padding-top: 4px; padding-bottom: 4px; verti
           else if (ci === 1) { T(o.claim_id || o.order_id || '-', x + 2.5, top, 9.5, true); T(cust, x + 2.5, top + 4, 7.5, false); }
           else if (ci === 2) pL.forEach(function (l, li) { T(l, x + 2.5, top + li * 3.8, 9, true); });
           else if (ci === 3) rL.forEach(function (l, li) { T(l, x + 2.5, top + li * 3.4, 8, false); });
-          else if (ci === 4) {   // long gatepass nos. wrap onto 2 lines, centred
-            if (!g.t.gp) T('N/A', cxm, mid, 7.5, false, 'center');
-            else { var gl = lines(o.gatepass_no || '-', c.w - 3, 8, true, 2); gl.forEach(function (l, li) { T(l, cxm, mid - (gl.length - 1) * 1.7 + li * 3.4, 8, true, 'center'); }); }
+          else if (ci === 4) {   // gatepass no. (+ "PA <putaway no.>" for Replacement), centred, up to 3 lines
+            var gl = lines(o.gatepass_no || '-', c.w - 3, 8, true, 2);
+            if (g.t.pa) { var pv = o.putaway_no || '-'; gl = gl.concat(lines(/^pa/i.test(pv) ? pv : 'PA ' + pv, c.w - 3, 7.5, false, 1)); }
+            gl.forEach(function (l, li) { T(l, cxm, mid - (gl.length - 1) * 1.7 + li * 3.4, 8, li < gl.length - (g.t.pa ? 1 : 0), 'center'); });
           }
           else if (ci === 5) T(val ? Math.round(val).toLocaleString('en-IN') : '-', cxm, mid, 9, true, 'center');
           x += c.w;
@@ -1501,7 +1546,7 @@ body.cc-fit .an-tbl.case-table td { padding-top: 4px; padding-bottom: 4px; verti
     T(rs(totVal), W - M - 2.5, y + 6.5, 11, true, 'right');
     doc.line(M, y + 10, W - M, y + 10);
     y += 15;
-    T('Replacement & FOC: gatepass (Replacement also purchase / putaway).  Repair: no gatepass.  Collected = taken by customer at our warehouse.  Value in Rs.', M, y, 7.5, false);
+    T('Gatepass for all (FOC may be Not needed).  Replacement also purchase / putaway (PA).  Collected = taken at our warehouse.  Value in Rs.', M, y, 7.5, false);
 
     // ── Signatures
     var sy = 268, sw = (CW - 30) / 2;
@@ -1578,13 +1623,14 @@ body.cc-fit .an-tbl.case-table td { padding-top: 4px; padding-bottom: 4px; verti
       ['Booked', function (o) { return when(o.booked); }, 'booked']];
     if (view === 'pending') base.push(['Batch', function (o) { return o.due ? '<span class="ap-due">Due now</span>' : '<span class="ap-next">Next batch</span>'; }, null]);
     // Fixed widths (%) so the columns stay put on every page; only the data changes
-    var W = view === 'pending' ? [12, 12, 17, 9, 26, 4, 10, 10] : [10, 10, 13, 8, 16, 4, 9, 10, 10, 6, 4];
+    var W = view === 'pending' ? [12, 12, 17, 9, 26, 4, 10, 10] : [10, 9, 12, 8, 15, 4, 9, 10, 9, 6, 5, 3];
     base.forEach(function (c, i) { c.w = W[i]; });
     if (view === 'pending') return base;
     return base.concat([
       ['Approval No.', function (o) { return '<b>' + esc(o.approval_no) + '</b>'; }, 'approval_no'],
       ['Approved', function (o) { return when(o.approvedAt) + (o.approvedBy ? ' · ' + esc(o.approvedBy) : ''); }, 'approvedAt'],
       ['Gatepass', function (o) { return needsGp(o.type) ? esc(o.gatepass_no || '—') : 'N/A'; }, 'gatepass_no'],
+      ['Putaway', function (o) { return typeInfo(o.type).pa ? esc(o.putaway_no || '—') : 'N/A'; }, 'putaway_no'],
       ['', function (o) { return '<button class="an-csv ap-row-pdf" data-apr="' + esc(o.approval_no) + '">PDF</button>'; }, null, 1]]).map(function (c, i) { c.w = W[i]; return c; });
   }
 
@@ -1641,7 +1687,186 @@ body.cc-fit .an-tbl.case-table td { padding-top: 4px; padding-bottom: 4px; verti
     sheetPdf(b.dataset.apr).catch(function (err) { alert('PDF not created: ' + err.message); });
   });
   // Wait for the auth script to set TM_getSession, then load
-  (function start() { if (window.TM_getSession && window.TM_getSession()) load(); else setTimeout(start, 100); })();
+
+  // ══ CREATE APPROVAL WIZARD (04-Dec-2026) ══════════════════════════
+  // Steps: 1 Select (due outwards, all ticked) → Replacement (gatepass +
+  // purchase/putaway) → FOC (gatepass or Not needed) → Repair & spares
+  // (gatepass) → Review → Create & download PDF. Steps with no ticked
+  // rows are skipped. "Save as draft" stores ticks + typed nos. in D1
+  // (one shared draft) so anyone can finish it later.
+  var CW = { rows: [], sel: {}, det: {}, step: 0 }, draftInfo = null;
+  var cwModal = document.getElementById('cw-modal'), cwBody = document.getElementById('cw-body');
+  function jhdrs() { var h = hdrs(); h['Content-Type'] = 'application/json'; return h; }
+  function grp(o) { var t = typeInfo(typeOf(o)); return t.pa ? 'repl' : t.nn ? 'foc' : 'rep'; }
+  function cwSelected() { return CW.rows.filter(function (o) { return CW.sel[o.id]; }); }
+  var STEP_NAMES = { select: 'Select outwards', repl: 'Replacement', foc: 'FOC', rep: 'Repair & spares', review: 'Review' };
+  function cwSteps() {
+    var g = {}; cwSelected().forEach(function (o) { g[grp(o)] = 1; });
+    return ['select'].concat(['repl', 'foc', 'rep'].filter(function (k) { return g[k]; })).concat(['review']);
+  }
+  function d(o) { return CW.det[o.id] || (CW.det[o.id] = { gp: '', pa: '', nn: false }); }
+  // What's still missing for one row (empty = complete)
+  function missing(o) {
+    var t = typeInfo(typeOf(o)), x = d(o), m = [];
+    if (t.gp && !(t.nn && x.nn) && !String(x.gp).trim()) m.push('gatepass');
+    if (t.pa && !String(x.pa).trim()) m.push('purchase / putaway');
+    return m;
+  }
+  function skuOf(o) { var x = sh(o); return String(x.products_desc || '').replace(/^[A-Za-z ]+\s-\s/, '').split(' - ')[0]; }
+  function rowHead(o) { return '<td><b>' + esc(o.claim_id || o.order_id) + '</b><div style="font-size:11px;color:var(--text2)">' + esc(sh(o).name || '') + '</div></td><td>' + esc(typeOf(o)) + '</td><td>' + esc(skuOf(o)) + '</td>'; }
+
+  async function cwOpen() {
+    if (window.TM_ROLE === 'viewer') { alert('Only Admin / Manager can create an approval.'); return; }
+    cwModal.hidden = false; cwBody.innerHTML = '<p style="color:var(--text2)">Loading outwards…</p>';
+    document.getElementById('cw-steps').innerHTML = '';
+    try {
+      var res = await fetch(window.TM_WORKER + '?action=ccApprovalPending', { headers: hdrs() }).then(function (r) { return r.json(); });
+      if (!res || !res.ok) throw new Error((res && res.error) || 'failed');
+      CW = { rows: res.orders || [], sel: {}, det: {}, step: 0 };
+      document.getElementById('cw-sub').textContent = 'Outwards booked before ' + (res.cutoff ? when(ts(res.cutoff)) : '12:00 pm') + ' · daily cut-off 12:00 pm';
+      if (!CW.rows.length) { cwBody.innerHTML = '<p>No outwards due for approval. Anything booked after the 12:00 pm cut-off goes on the next approval.</p>'; cwButtons(); return; }
+      var dr = draftInfo && draftInfo.data, ids = CW.rows.map(function (o) { return String(o.id); });
+      if (dr && dr.sel) {   // continue the saved draft (rows no longer due are dropped)
+        dr.sel.forEach(function (id) { if (ids.indexOf(String(id)) !== -1) CW.sel[id] = true; });
+        Object.keys(dr.det || {}).forEach(function (id) { if (ids.indexOf(String(id)) !== -1) CW.det[id] = dr.det[id]; });
+        CW.step = Math.min(dr.step || 0, cwSteps().length - 1);
+      } else CW.rows.forEach(function (o) { CW.sel[o.id] = true; });
+    } catch (e) { cwBody.innerHTML = '<p style="color:#dc2626">Couldn’t load: ' + esc(e.message) + '</p>'; return; }
+    cwRender();
+  }
+  function cwClose() { cwModal.hidden = true; }
+
+  function cwRender() {
+    var steps = cwSteps(); if (CW.step > steps.length - 1) CW.step = steps.length - 1;
+    var key = steps[CW.step];
+    document.getElementById('cw-steps').innerHTML = steps.map(function (k, i) {
+      return '<span class="cw-step' + (i === CW.step ? ' on' : i < CW.step ? ' done' : '') + '">' + (i + 1) + '. ' + STEP_NAMES[k] + '</span>'; }).join('');
+    var html = '';
+    if (key === 'select') {
+      var n = cwSelected().length;
+      html = '<div class="cw-all"><label><input type="checkbox" id="cw-selall"' + (n === CW.rows.length ? ' checked' : '') + '> Select all</label><span>' + n + ' of ' + CW.rows.length + ' ticked · untick anything that should wait</span></div>' +
+        '<div class="cw-scroll"><table class="cw-tbl"><thead><tr><th style="width:34px"></th><th>Request / Customer</th><th>Type</th><th>UC SKU</th><th>Booked</th></tr></thead><tbody>' +
+        CW.rows.map(function (o) {
+          return '<tr><td><input type="checkbox" class="cw-sel" data-id="' + o.id + '"' + (CW.sel[o.id] ? ' checked' : '') + '></td>' + rowHead(o) + '<td>' + when(ts(o.out_at || o.created_at)) + '</td></tr>'; }).join('') +
+        '</tbody></table></div>';
+    } else if (key === 'review') {
+      var sel = cwSelected(), byType = {};
+      sel.forEach(function (o) { var k = typeOf(o); byType[k] = (byType[k] || 0) + 1; });
+      var miss = sel.filter(function (o) { return missing(o).length; });
+      html = '<div class="cw-sum">' + Object.keys(byType).map(function (k) { return '<div><b>' + byType[k] + '</b>' + esc(k) + '</div>'; }).join('') + '<div><b>' + sel.length + '</b>Total outwards</div></div>' +
+        '<div class="cw-scroll"><table class="cw-tbl"><thead><tr><th>Request / Customer</th><th>Type</th><th>UC SKU</th><th>Gatepass</th><th>Purchase / Putaway</th></tr></thead><tbody>' +
+        sel.map(function (o) { var x = d(o), t = typeInfo(typeOf(o));
+          return '<tr>' + rowHead(o) + '<td>' + esc(t.nn && x.nn ? 'Not needed' : x.gp || '—') + '</td><td>' + (t.pa ? esc(x.pa || '—') : 'N/A') + '</td></tr>'; }).join('') +
+        '</tbody></table></div>' +
+        (miss.length ? '<div class="cw-miss">' + miss.length + ' row(s) still missing details — go Back and fill them.</div>' : '');
+    } else {
+      var list = cwSelected().filter(function (o) { return grp(o) === key; });
+      var pa = key === 'repl', nn = key === 'foc';
+      html = '<div class="cw-all">Same for all: gatepass <input id="cw-all-gp" placeholder="UC Gatepass No.">' +
+        (pa ? ' putaway <input id="cw-all-pa" placeholder="Purchase / Putaway No.">' : '') + '</div>' +
+        '<div class="cw-scroll"><table class="cw-tbl"><thead><tr><th>Request / Customer</th><th>Type</th><th>UC SKU</th><th>UC Gatepass No.</th>' +
+        (pa ? '<th>Purchase / Putaway No.</th>' : '') + (nn ? '<th style="width:110px">Not needed</th>' : '') + '</tr></thead><tbody>' +
+        list.map(function (o) { var x = d(o);
+          return '<tr>' + rowHead(o) +
+            '<td><input type="text" class="cw-in" data-id="' + o.id + '" data-f="gp" value="' + esc(x.gp) + '"' + (nn && x.nn ? ' disabled' : '') + ' placeholder="Gatepass no."></td>' +
+            (pa ? '<td><input type="text" class="cw-in" data-id="' + o.id + '" data-f="pa" value="' + esc(x.pa) + '" placeholder="Putaway no."></td>' : '') +
+            (nn ? '<td><label><input type="checkbox" class="cw-nn" data-id="' + o.id + '"' + (x.nn ? ' checked' : '') + '> Not needed</label></td>' : '') + '</tr>'; }).join('') +
+        '</tbody></table></div>';
+    }
+    cwBody.innerHTML = html;
+    cwBind(key);
+    cwButtons();
+  }
+  function byId(id) { return CW.rows.filter(function (o) { return String(o.id) === String(id); })[0]; }
+  function cwBind(key) {
+    cwBody.querySelectorAll('.cw-sel').forEach(function (c) { c.addEventListener('change', function () { CW.sel[c.dataset.id] = c.checked; cwRender(); }); });
+    var all = document.getElementById('cw-selall');
+    if (all) all.addEventListener('change', function () { CW.rows.forEach(function (o) { CW.sel[o.id] = all.checked; }); cwRender(); });
+    cwBody.querySelectorAll('.cw-in').forEach(function (i) { i.addEventListener('input', function () { d(byId(i.dataset.id))[i.dataset.f] = i.value; i.classList.remove('bad'); }); });
+    cwBody.querySelectorAll('.cw-nn').forEach(function (c) { c.addEventListener('change', function () { d(byId(c.dataset.id)).nn = c.checked; cwRender(); }); });
+    [['cw-all-gp', 'gp'], ['cw-all-pa', 'pa']].forEach(function (p) {
+      var el = document.getElementById(p[0]); if (!el) return;
+      el.addEventListener('input', function () {
+        cwBody.querySelectorAll('.cw-in[data-f="' + p[1] + '"]').forEach(function (i) { if (i.disabled) return; i.value = el.value; d(byId(i.dataset.id))[p[1]] = el.value; i.classList.remove('bad'); });
+      });
+    });
+  }
+  function cwButtons() {
+    var steps = cwSteps(), last = CW.step === steps.length - 1, empty = !CW.rows.length;
+    document.getElementById('cw-back').style.visibility = CW.step > 0 && !empty ? 'visible' : 'hidden';
+    var nx = document.getElementById('cw-next');
+    nx.style.display = empty ? 'none' : '';
+    nx.disabled = false;
+    nx.innerHTML = last ? 'Create &amp; download PDF' : 'Next &#8594;';
+    document.getElementById('cw-draft').style.display = empty ? 'none' : '';
+  }
+  // Block Next while this step has empty required boxes (marked red)
+  function cwStepOk() {
+    var key = cwSteps()[CW.step], bad = 0;
+    if (key === 'select') { if (!cwSelected().length) { alert('Tick at least one outward.'); return false; } return true; }
+    cwBody.querySelectorAll('.cw-in').forEach(function (i) {
+      var o = byId(i.dataset.id), m = missing(o), need = i.dataset.f === 'gp' ? m.indexOf('gatepass') !== -1 : m.indexOf('purchase / putaway') !== -1;
+      if (need) { i.classList.add('bad'); bad++; }
+    });
+    if (bad) { alert('Fill the boxes marked red (or tick Not needed for FOC).'); return false; }
+    return true;
+  }
+  async function cwNext() {
+    var steps = cwSteps();
+    if (CW.step < steps.length - 1) { if (!cwStepOk()) return; CW.step++; cwRender(); return; }
+    var sel = cwSelected();
+    if (sel.some(function (o) { return missing(o).length; })) { alert('Some rows are still missing details — go Back and fill them.'); return; }
+    var details = {};
+    sel.forEach(function (o) { var x = d(o), t = typeInfo(typeOf(o));
+      details[o.id] = { gp: t.nn && x.nn ? 'Not needed' : String(x.gp).trim(), putaway: t.pa ? String(x.pa).trim() : '' }; });
+    var nx = document.getElementById('cw-next'); nx.disabled = true; nx.textContent = 'Creating…';
+    try {
+      var res = await fetch(window.TM_WORKER + '?action=ccApprovalCreate', { method: 'POST', headers: jhdrs(),
+        body: JSON.stringify({ action: 'ccApprovalCreate', ids: sel.map(function (o) { return o.id; }), details: details }) }).then(function (r) { return r.json(); });
+      if (!res || !res.ok) throw new Error((res && res.error) || 'failed');
+      await buildApprovalPdf(res.approval_no, res.by, res.orders || []);
+      draftInfo = null; cwClose(); load();
+      alert(res.approval_no + ' created for ' + (res.orders || []).length + ' outwards — PDF downloaded.');
+    } catch (e) { nx.disabled = false; nx.textContent = 'Create & download PDF'; alert('Approval not created: ' + e.message); }
+  }
+  async function cwSaveDraft() {
+    var data = { sel: Object.keys(CW.sel).filter(function (k) { return CW.sel[k]; }), det: CW.det, step: CW.step };
+    try {
+      var res = await fetch(window.TM_WORKER + '?action=ccApprovalDraftSave', { method: 'POST', headers: jhdrs(),
+        body: JSON.stringify({ action: 'ccApprovalDraftSave', data: data }) }).then(function (r) { return r.json(); });
+      if (!res || !res.ok) throw new Error((res && res.error) || 'failed');
+      cwClose(); await loadDraft();
+      alert('Draft saved — use Continue draft to finish it.');
+    } catch (e) { alert('Draft not saved: ' + e.message); }
+  }
+  async function loadDraft() {
+    try {
+      var res = await fetch(window.TM_WORKER + '?action=ccApprovalDraftGet', { headers: hdrs() }).then(function (r) { return r.json(); });
+      draftInfo = res && res.ok ? res.draft : null;
+    } catch (e) { draftInfo = null; }
+    var btn = document.getElementById('ap-create'), note = document.getElementById('ap-draft-note');
+    btn.textContent = draftInfo ? 'Continue draft' : '+ Create Approval';
+    note.innerHTML = draftInfo ? 'Draft by ' + esc(draftInfo.by || '—') + ' · ' + when(ts(draftInfo.updated_at)) + ' · <a href="#" id="ap-draft-discard">Discard</a>' : '';
+    var dis = document.getElementById('ap-draft-discard');
+    if (dis) dis.addEventListener('click', async function (e) {
+      e.preventDefault(); if (!confirm('Discard the saved draft?')) return;
+      await fetch(window.TM_WORKER + '?action=ccApprovalDraftDelete', { method: 'POST', headers: jhdrs(), body: JSON.stringify({ action: 'ccApprovalDraftDelete' }) }).catch(function () {});
+      loadDraft();
+    });
+  }
+  document.getElementById('ap-create').addEventListener('click', cwOpen);
+  document.getElementById('cw-close').addEventListener('click', cwClose);
+  document.getElementById('cw-back').addEventListener('click', function () { if (CW.step > 0) { CW.step--; cwRender(); } });
+  document.getElementById('cw-next').addEventListener('click', cwNext);
+  document.getElementById('cw-draft').addEventListener('click', cwSaveDraft);
+
+  // Wait for the auth script to set TM_getSession, then load (+ draft). ?create=1 (Dashboard button) opens the wizard.
+  (function start() {
+    if (!(window.TM_getSession && window.TM_getSession())) return setTimeout(start, 100);
+    load(); loadDraft().then(function () {
+      if (/[?&]create=1/.test(location.search)) { history.replaceState(null, '', location.pathname); cwOpen(); }
+    });
+  })();
 })();
 </script>
 

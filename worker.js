@@ -1489,6 +1489,8 @@ const ACTION_TIERS = {
   ccApprovalPending: 'viewer_read', ccApprovalCreate: 'manager_up',
   // Analysis page approvals section + Dashboard reprint by APR no. (04-Dec-2026)
   ccApprovalList: 'viewer_read', ccApprovalGet: 'viewer_read',
+  // Create Approval draft — one shared draft (04-Dec-2026)
+  ccApprovalDraftGet: 'viewer_read', ccApprovalDraftSave: 'manager_up', ccApprovalDraftDelete: 'manager_up',
   // Resolution remark — final verdict given to the customer, one per request / case (02-Dec-2026)
   ccResolutionGet: 'viewer_read', ccResolutionSave: 'manager_up',
   // Customer Care → Bot Replies: automatic email replies log + review (25-Nov-2026)
@@ -1549,7 +1551,7 @@ const ACTION_TIERS = {
 
 // Actions that need a valid session + role even when enforce_auth = '0'.
 // Only add actions whose frontend already sends X-Tomahawk-Session.
-const ALWAYS_GATED = new Set(['ccDeliveredDate', 'mailBotList', 'mailBotZohoOpen', 'mailBotThread', 'mailBotRefine', 'mailBotRedraft', 'mailBotLearn', 'mailBotLessons', 'mailBotLessonDelete', 'mailBotRate', 'mailBotTest', 'mailBotSend', 'mailBotTemplates', 'ccNotesList', 'ccNoteAdd', 'ccApprovalPending', 'ccApprovalCreate', 'ccApprovalList', 'ccApprovalGet', 'ccResolutionGet', 'ccResolutionSave', 'ccDrnToWrn', 'ccClaimsList', 'ccClaimGet', 'ccClaimFiles', 'ccClaimAction', 'ccInvoiceRequest', 'ccMediaRequest', 'ccCloseRequest', 'ccAnalyticsData',
+const ALWAYS_GATED = new Set(['ccDeliveredDate', 'mailBotList', 'mailBotZohoOpen', 'mailBotThread', 'mailBotRefine', 'mailBotRedraft', 'mailBotLearn', 'mailBotLessons', 'mailBotLessonDelete', 'mailBotRate', 'mailBotTest', 'mailBotSend', 'mailBotTemplates', 'ccNotesList', 'ccNoteAdd', 'ccApprovalPending', 'ccApprovalCreate', 'ccApprovalList', 'ccApprovalGet', 'ccApprovalDraftGet', 'ccApprovalDraftSave', 'ccApprovalDraftDelete', 'ccResolutionGet', 'ccResolutionSave', 'ccDrnToWrn', 'ccClaimsList', 'ccClaimGet', 'ccClaimFiles', 'ccClaimAction', 'ccInvoiceRequest', 'ccMediaRequest', 'ccCloseRequest', 'ccAnalyticsData',
   'ccPaymentInfo', 'ccPaymentCreate', 'ccPaymentGet', 'ccPaymentVoid', 'ccPaymentFinal', 'ccPaymentSkipRepair', 'ccPaymentWaive', 'ccLogisticsQuote', 'ccVersion',
   'shopShipList', 'shopShipRefresh', 'shopShipReceived']);
 
@@ -2417,6 +2419,24 @@ export default {
       //   shipment booked from 02-Dec-2026 that isn't on a sheet yet is listed,
       //   and Create tags them with one approval no. APR-DDMMYYNN (IST date,
       //   NN = daily serial) so the next sheet never repeats them.
+      // ── Create Approval draft (04-Dec-2026): one shared draft row (key 'current') holding the
+      //   wizard state as JSON — ticked shipments + typed gatepass / putaway nos. Cleared on Create.
+      if (action === 'ccApprovalDraftGet' || act === 'ccApprovalDraftSave' || act === 'ccApprovalDraftDelete') {
+        await env.DB.prepare("CREATE TABLE IF NOT EXISTS cc_approval_draft (k TEXT PRIMARY KEY, data_json TEXT, by_user TEXT, updated_at TEXT DEFAULT (datetime('now')))").run();
+        if (request.method === 'GET') {
+          const d = await env.DB.prepare("SELECT * FROM cc_approval_draft WHERE k = 'current'").first();
+          let data = null; try { data = d ? JSON.parse(d.data_json || 'null') : null; } catch (e) {}
+          return json({ ok: true, draft: d ? { data, by: d.by_user, updated_at: d.updated_at } : null });
+        }
+        if (act === 'ccApprovalDraftDelete') { await env.DB.prepare("DELETE FROM cc_approval_draft WHERE k = 'current'").run(); return json({ ok: true }); }
+        const user = authResult.user || (await resolveSession(request, env.DB));
+        const txt = JSON.stringify((body && body.data) || {});
+        if (txt.length > 200000) return json({ ok: false, error: 'Draft too large' }, 400);
+        await env.DB.prepare("INSERT INTO cc_approval_draft (k, data_json, by_user, updated_at) VALUES ('current', ?, ?, datetime('now')) " +
+          "ON CONFLICT(k) DO UPDATE SET data_json = excluded.data_json, by_user = excluded.by_user, updated_at = excluded.updated_at")
+          .bind(txt, (user && user.username) || 'unknown').run();
+        return json({ ok: true });
+      }
       if (action === 'ccApprovalPending' || act === 'ccApprovalCreate' || action === 'ccApprovalList' || action === 'ccApprovalGet') {
         await ensureDelhiveryTable(env.DB);
         await env.DB.prepare("CREATE TABLE IF NOT EXISTS cc_approvals (approval_no TEXT PRIMARY KEY, item_count INTEGER, by_user TEXT, created_at TEXT DEFAULT (datetime('now')))").run();
@@ -2457,13 +2477,13 @@ export default {
         // (approved or still pending), and every refund with its approval trail.
         if (request.method === 'GET' && action === 'ccApprovalList') {
           const approvals = (await env.DB.prepare('SELECT * FROM cc_approvals ORDER BY created_at').all()).results || [];
-          const out = (await env.DB.prepare("SELECT id, order_id, claim_id, job_type, direction, " + OUT_AT + " AS out_at, approval_no, gatepass_no, payload_json FROM delhivery_orders " +
+          const out = (await env.DB.prepare("SELECT id, order_id, claim_id, job_type, direction, " + OUT_AT + " AS out_at, approval_no, gatepass_no, putaway_no, payload_json FROM delhivery_orders " +
             "WHERE " + OUT_ROWS + " AND (approval_no IS NOT NULL OR " + OUT_AT + " >= '2026-11-30 18:30:00') ORDER BY out_at").all()).results || [];
           const outwards = out.map(r => {
             let sh = {}; try { sh = (JSON.parse(r.payload_json || '{}').shipments || [])[0] || {}; } catch (e) {}
             // created_at here = when it went out (booked, or collected by the customer)
             return { id: r.id, order_id: r.order_id, claim_id: r.claim_id, job_type: r.job_type, direction: r.direction || 'forward', created_at: r.out_at,
-              approval_no: r.approval_no, gatepass_no: r.gatepass_no, name: sh.name || '',
+              approval_no: r.approval_no, gatepass_no: r.gatepass_no, putaway_no: r.putaway_no, name: sh.name || '',
               sku: String(sh.products_desc || '').replace(/^[A-Za-z ]+\s-\s/, '').split(' - ')[0], qty: sh.quantity || '' };
           });
           const refunds = (await env.DB.prepare("SELECT order_id, claim_id, created_at, received_at, refund_approved_amount, refund_approved_by, refund_approved_at, " +
@@ -2496,12 +2516,18 @@ export default {
           // Gatepass no. per row (Replacement / FOC) — { "<id>": "GP…" }; the Dashboard requires them.
           const gps = (body && body.gatepasses) || {};
           await env.DB.prepare('UPDATE delhivery_orders SET approval_no = ? WHERE id IN (' + marks + ') AND approval_no IS NULL AND ' + OUT_ROWS + ' AND ' + OUT_AT + ' < ?').bind(no, ...ids, cutoff).run();
+          // Create Approval wizard (04-Dec-2026) sends details { "<id>": { gp, putaway } }; older callers send gatepasses only.
+          const det = (body && body.details) || {};
+          Object.keys(det).forEach(id => { if (det[id] && det[id].gp && !gps[id]) gps[id] = det[id].gp; });
           const gpStmts = Object.keys(gps).map(Number).filter(id => ids.indexOf(id) !== -1 && String(gps[id] || '').trim())
-            .map(id => env.DB.prepare('UPDATE delhivery_orders SET gatepass_no = ? WHERE id = ? AND approval_no = ?').bind(String(gps[id]).trim().slice(0, 40), id, no));
+            .map(id => env.DB.prepare('UPDATE delhivery_orders SET gatepass_no = ? WHERE id = ? AND approval_no = ?').bind(String(gps[id]).trim().slice(0, 40), id, no))
+            .concat(Object.keys(det).map(Number).filter(id => ids.indexOf(id) !== -1 && String((det[id] || {}).putaway || '').trim())
+              .map(id => env.DB.prepare('UPDATE delhivery_orders SET putaway_no = ? WHERE id = ? AND approval_no = ?').bind(String(det[id].putaway).trim().slice(0, 40), id, no)));
           if (gpStmts.length) await env.DB.batch(gpStmts);
           const rows = (await env.DB.prepare('SELECT * FROM delhivery_orders WHERE approval_no = ? ORDER BY created_at ASC').bind(no).all()).results || [];
           if (!rows.length) return json({ ok: false, error: 'These shipments are already on another approval' }, 409);
           await env.DB.prepare('INSERT INTO cc_approvals (approval_no, item_count, by_user) VALUES (?, ?, ?)').bind(no, rows.length, who).run();
+          try { await env.DB.prepare("DELETE FROM cc_approval_draft WHERE k = 'current'").run(); } catch (e) { /* no draft table yet */ }
           return json({ ok: true, approval_no: no, by: who, orders: await withRes(rows) });
         }
       }
@@ -7367,8 +7393,10 @@ const ensureDelhiveryTable = onceEnsure('ensureDelhiveryTable', async function e
                      // Outward approval (02-Dec-2026): APR-DDMMYYNN of the approval sheet this
                      // forward shipment was listed on (Dashboard "Generate Approval").
                      'approval_no TEXT',
-                     // UC gatepass no. entered on the approval (Replacement / FOC — new stock going out)
-                     'gatepass_no TEXT']) {
+                     // UC gatepass no. entered on the approval ('Not needed' allowed for FOC only)
+                     'gatepass_no TEXT',
+                     // Purchase / putaway no. of the returned unit — Replacement only (04-Dec-2026)
+                     'putaway_no TEXT']) {
     try { await DB.prepare(`ALTER TABLE delhivery_orders ADD COLUMN ${col}`).run(); } catch (e) { /* column already exists */ }
   }
   // Indexes (26-Nov-2026, D1 quota fix) — tracking UPDATE ... WHERE waybill = ?,
