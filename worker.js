@@ -2420,7 +2420,7 @@ export default {
       if (action === 'ccApprovalPending' || act === 'ccApprovalCreate' || action === 'ccApprovalList' || action === 'ccApprovalGet') {
         await ensureDelhiveryTable(env.DB);
         await env.DB.prepare("CREATE TABLE IF NOT EXISTS cc_approvals (approval_no TEXT PRIMARY KEY, item_count INTEGER, by_user TEXT, created_at TEXT DEFAULT (datetime('now')))").run();
-        // created_at is UTC — 02-Dec-2026 00:00 IST = 01-Dec 18:30 UTC.
+        // created_at is UTC — outwards from 01-Dec-2026 00:00 IST (= 30-Nov 18:30 UTC).
         // Daily cut-off 12:00 noon IST (04-Dec-2026): a sheet takes only outwards booked before the
         // latest noon (yesterday 12:00 pm → today 11:59 am, plus anything older missed). Booked after
         // noon → tomorrow's sheet. cutoff = latest 12:00 IST as D1 UTC text ("YYYY-MM-DD 06:30:00").
@@ -2433,7 +2433,7 @@ export default {
         const cutoff = noon.toISOString().replace('T', ' ').slice(0, 19);
         const PENDING_SQL = "SELECT * FROM delhivery_orders WHERE COALESCE(direction, 'forward') = 'forward' AND delhivery_ok = 1 " +
           "AND approval_no IS NULL AND cancelled_at IS NULL AND COALESCE(track_stage, '') <> 'Cancelled' " +
-          "AND created_at >= '2026-12-01 18:30:00' AND created_at < '" + cutoff + "'";
+          "AND created_at >= '2026-11-30 18:30:00' AND created_at < '" + cutoff + "'";
         const clean = r => { const o = Object.assign({}, r); delete o.refund_token_hash; return o; };
         // Resolution remark per row: Request ID, else the case (reverse) ID, else its own ID
         const withRes = async rows => {
@@ -2457,7 +2457,7 @@ export default {
           const approvals = (await env.DB.prepare('SELECT * FROM cc_approvals ORDER BY created_at').all()).results || [];
           const out = (await env.DB.prepare("SELECT id, order_id, claim_id, job_type, created_at, approval_no, gatepass_no, payload_json FROM delhivery_orders " +
             "WHERE COALESCE(direction, 'forward') = 'forward' AND delhivery_ok = 1 AND cancelled_at IS NULL AND COALESCE(track_stage, '') <> 'Cancelled' " +
-            "AND (approval_no IS NOT NULL OR created_at >= '2026-12-01 18:30:00') ORDER BY created_at").all()).results || [];
+            "AND (approval_no IS NOT NULL OR created_at >= '2026-11-30 18:30:00') ORDER BY created_at").all()).results || [];
           const outwards = out.map(r => {
             let sh = {}; try { sh = (JSON.parse(r.payload_json || '{}').shipments || [])[0] || {}; } catch (e) {}
             return { id: r.id, order_id: r.order_id, claim_id: r.claim_id, job_type: r.job_type, created_at: r.created_at,
