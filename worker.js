@@ -1315,7 +1315,7 @@ const ACTION_TIERS = {
   blinkitListDN: 'viewer_read', blinkitCheckDN: 'viewer_read',
   bk_libLoad: 'viewer_read',
   blinkitSaveInv: 'manager_up', blinkitSaveReceivedQty: 'manager_up',
-  blinkitSaveCreditNote: 'manager_up', blinkitSaveStatusNote: 'manager_up', blinkitSaveDN: 'manager_up',
+  blinkitSaveCreditNote: 'manager_up', blinkitSaveStatusNote: 'manager_up', blinkitSaveDN: 'manager_up', blinkitDeleteCreditNote: 'manager_up',
   bk_libSave: 'manager_up', blinkitDeleteInvoiceByRO: 'manager_up',
   fkLedgerLoad: 'viewer_read', fkWarehouseMapLoad: 'viewer_read', fkLibLoad: 'viewer_read',
   fkLedgerSave: 'manager_up', fkLibSave: 'manager_up',
@@ -5036,6 +5036,27 @@ export default {
             await env.DB.prepare(`UPDATE blinkit_dn SET cn_number = ? WHERE dn_id = ?`).bind(cn_number, dn_id).run();
           }
           return json({ ok: true });
+        }
+
+        // ── BLINKIT CREDIT NOTE — delete (undo an accidental manual CN) ──
+        // Only manual CNs: one built from a Discrepancy Note is removed by
+        // re-uploading the DN instead. If the CN was a full cancellation it
+        // had set Received Qty to 0, so that is cleared back to blank.
+        if (act === 'blinkitDeleteCreditNote') {
+          await ensureBlinkitTables(env.DB);
+          const cnNo = String((body && body.cn_number) || '').trim();
+          if (!cnNo) return json({ ok: false, error: 'cn_number required' }, 400);
+          const cn = await env.DB.prepare('SELECT cn_number, inv_number, total_qty, dn_id FROM blinkit_credit_notes WHERE cn_number = ?').bind(cnNo).first();
+          if (!cn) return json({ ok: false, error: 'Credit Note ' + cnNo + ' not found' }, 404);
+          if (cn.dn_id) return json({ ok: false, error: 'This Credit Note was made from Discrepancy Note ' + cn.dn_id + ' — re-upload the DN instead of deleting it' }, 400);
+          const inv = await env.DB.prepare('SELECT total_qty, received_qty FROM blinkit_invoices WHERE inv_number = ?').bind(cn.inv_number).first();
+          await env.DB.prepare('DELETE FROM blinkit_credit_notes WHERE cn_number = ?').bind(cnNo).run();
+          let receivedReset = false;
+          if (inv && Number(inv.total_qty) > 0 && Number(cn.total_qty) >= Number(inv.total_qty) && Number(inv.received_qty) === 0) {
+            await env.DB.prepare('UPDATE blinkit_invoices SET received_qty = NULL, received_at = NULL WHERE inv_number = ?').bind(cn.inv_number).run();
+            receivedReset = true;
+          }
+          return json({ ok: true, inv_number: cn.inv_number, received_reset: receivedReset });
         }
 
         // ── BLINKIT DISCREPANCY NOTE — save parsed DN ─────────

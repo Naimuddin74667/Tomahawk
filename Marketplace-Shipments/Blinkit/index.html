@@ -1211,6 +1211,7 @@ html .site-header { background: var(--tmh-bg); }
       <button class="btn btn-secondary btn-sm" id="roDetailDnBtn" style="width:auto" onclick="roLedgerDnUploadClick()">&#128196; Upload Discrepancy Note</button>
       <input type="file" id="roDetailDnFile" accept=".pdf" style="display:none" onchange="roLedgerDnFileSelected(this)">
       <button class="btn btn-secondary btn-sm" id="roDetailCnBtn" style="width:auto" onclick="roLedgerCreateCnClick()">&#128462; Create Credit Note</button>
+      <button class="btn btn-secondary btn-sm" id="roDetailCnDelBtn" style="width:auto;color:var(--rd);border-color:var(--rd);display:none" onclick="roLedgerDeleteCnClick()" title="Undo a Credit Note made by mistake">&#10005; Delete Credit Note</button>
     </div>
   </div>
 </div>
@@ -4778,6 +4779,7 @@ function roLedgerOpenDetail(roNumber) {
     cnBtn.style.color = cnExisting ? 'var(--accent)' : '';
     cnBtn.style.borderColor = cnExisting ? 'var(--accent)' : '';
   }
+  document.getElementById('roDetailCnDelBtn').style.display = cnExisting ? '' : 'none';
 
   document.getElementById('roDetailModal').classList.add('show');
 }
@@ -4789,6 +4791,31 @@ function roLedgerCreateCnClick() {
   if (!inv || !inv.inv_number) { toast('No invoice for this RO yet', 'err'); return; }
   closeRoDetailModal();
   openCnModal(inv.inv_number, g.ro_number, inv.total_qty || 0);
+}
+// Undo a Credit Note made by mistake. The Worker refuses CNs that came from
+// a Discrepancy Note, and clears Received Qty back to blank if the CN was a
+// full cancellation (that's what had set it to 0).
+function roLedgerDeleteCnClick() {
+  var g = _roDetailCurrent; if (!g) return;
+  var inv = _roLedgerInvMap[g.ro_number];
+  var cn = inv && _cnByInv[inv.inv_number] && _cnByInv[inv.inv_number][0];
+  if (!cn) return;
+  if (!confirm('Delete Credit Note ' + cn.cn_number + ' for invoice ' + inv.inv_number + '?\n\nThis removes it for good. Its PDF will no longer be available.')) return;
+  var btn = document.getElementById('roDetailCnDelBtn');
+  btn.disabled = true;
+  fetch(WORKER_URL + '?action=blinkitDeleteCreditNote', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action: 'blinkitDeleteCreditNote', cn_number: cn.cn_number })
+  }).then(function (r) { return r.json(); }).then(function (d) {
+    btn.disabled = false;
+    if (!d.ok) throw new Error(d.error || 'Delete failed');
+    delete _cnByInv[inv.inv_number];
+    try { localStorage.removeItem('blinkit_cn_html_' + cn.cn_number); } catch (e) {}
+    if (d.received_reset) inv.received_qty = null;
+    toast('Credit Note ' + cn.cn_number + ' deleted', 'ok');
+    if (document.getElementById('roLedgerTbody')) roLedgerRender();
+    roLedgerOpenDetail(g.ro_number);   // refresh the open detail
+  }).catch(function (e) { btn.disabled = false; toast(e.message, 'err'); });
 }
 function closeRoDetailModal() {
   document.getElementById('roDetailModal').classList.remove('show');
