@@ -6664,9 +6664,13 @@ function drawCaseMark(PDFLib, page, font, mark, spot, rotation) {
     { key: 'FOC',         gp: true,  mark: 'GP', need: 'GATEPASS NEEDED' },
     { key: 'Spare part',  gp: false, mark: 'SP', need: 'NO GATEPASS' },
     { key: 'Repair',      gp: false, mark: 'RP', need: 'NO GATEPASS' },
+    // Customer collected at our warehouse (no courier) — still goes out, so still approved (04-Dec-2026)
+    { key: 'Collected · Replacement', gp: true,  mark: 'GP', need: 'GATEPASS NEEDED' },
+    { key: 'Collected · Repair',      gp: false, mark: 'RP', need: 'NO GATEPASS' },
     { key: 'Other',       gp: true,  mark: 'GP', need: 'GATEPASS NEEDED' }
   ];
   function typeOf(o) {
+    if (o.direction === 'reverse') return /replac/i.test(o.job_type || '') ? 'Collected · Replacement' : 'Collected · Repair';   // customer collected
     var t = String(o.job_type || '').toLowerCase();
     var p = String(o.order_id || '').toUpperCase().split('-')[0];
     if (/spare/.test(t)) return 'Spare part';
@@ -6798,7 +6802,7 @@ function drawCaseMark(PDFLib, page, font, mark, spot, rotation) {
     y += 14; doc.setLineWidth(0.9); doc.line(M, y, W - M, y); doc.setLineWidth(0.25); y += 5;
 
     // ── Details: one open line — Approval No. · Created · Outwards (02-Dec-2026)
-    var split = orders.length + '  (' + groups.map(function (g) { return g.t.key + ' ' + g.rows.length; }).join(', ') + ')';
+    var split = orders.length + '  (' + groups.map(function (g) { return g.t.key.replace('Collected · Replacement', 'Coll. Repl.').replace('Collected · Repair', 'Coll. Repair') + ' ' + g.rows.length; }).join(', ') + ')';
     var cells = [['Approval No.', no, 48], ['Created', dt(createdAt), 56], ['Outwards', split, CW - 48 - 56]];
     doc.setDrawColor(180); doc.setLineWidth(0.2); doc.line(M, y, M + CW, y); doc.line(M, y + 15, M + CW, y + 15);
     var cx = M;
@@ -6886,7 +6890,7 @@ function drawCaseMark(PDFLib, page, font, mark, spot, rotation) {
     T(rs(totVal), W - M - 2.5, y + 6.5, 11, true, 'right');
     doc.line(M, y + 10, W - M, y + 10);
     y += 15;
-    T('Replacement & FOC need a gatepass; Replacement also needs purchase / putaway of the returned unit.  Repair: no gatepass.  Value in Rs.', M, y, 7.5, false);
+    T('Replacement & FOC: gatepass (Replacement also purchase / putaway).  Repair: no gatepass.  Collected = taken by customer at our warehouse.  Value in Rs.', M, y, 7.5, false);
 
     // ── Signatures
     var sy = 268, sw = (CW - 30) / 2;
