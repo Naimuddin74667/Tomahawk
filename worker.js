@@ -7215,6 +7215,17 @@ async function purgeUnwantedOrders(DB) {
         DB.prepare("UPDATE delhivery_orders SET cancelled_at = COALESCE(cancelled_at, datetime('now')), track_stage = 'Cancelled', track_status = 'Cancelled in Tomahawk (test reset)', linked_order_id = NULL WHERE order_id = 'FRPR-23092601'")
       ]);
     }
+    // 04-Dec-2026 (admin request): WRN-261026-02 — replacement send-back
+    // FWRN-261026-02 was cancelled with Delhivery (TCS-4B out of stock, customer
+    // wants a refund). Cancel that leg on our side and undo Step 5, so the case
+    // is back at Received and "Refund instead" can be used. Runs ONCE ever.
+    const m2 = await DB.prepare("INSERT OR IGNORE INTO worker_migrations (name) VALUES ('wrn-261026-02_back_to_received_v1')").run();
+    if (m2.meta && m2.meta.changes) {
+      await DB.batch([
+        DB.prepare("UPDATE delhivery_orders SET cancelled_at = COALESCE(cancelled_at, datetime('now')), track_stage = 'Cancelled', track_status = 'Cancelled with Delhivery (04 Dec) — refund instead', tracked_at = datetime('now') WHERE order_id = 'FWRN-261026-02'"),
+        DB.prepare("UPDATE delhivery_orders SET repair_done_at = NULL, repair_done_by = NULL WHERE order_id = 'RWRN-261026-02' AND direction = 'reverse'")
+      ]);
+    }
   } catch (e) { delhiveryPurgeDone = false; }
 }
 
