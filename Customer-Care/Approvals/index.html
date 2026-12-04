@@ -1223,6 +1223,7 @@ html[data-theme="light"] { --todo: #ECECE6; --todo-ink: #8A8A83; }
 /* Approvals page cards (04-Dec-2026) */
 /* Fixed column widths: long text is cut with … (full text on hover) */
 .ap-fixed { table-layout: fixed; }
+.ap-sel { font: inherit; font-size: 12px; font-weight: 600; padding: 6px 10px; border-radius: 999px; border: 1px solid var(--border); background: var(--surface); color: var(--text); cursor: pointer; }
 .ap-test { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 700; color: #dc2626; border: 1px dashed #dc2626; border-radius: 999px; padding: 3px 4px 3px 12px; }
 .ap-test input { font: inherit; font-size: 12px; padding: 3px 6px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface); color: var(--text); }
 .ap-due { font-size: 11px; font-weight: 700; color: var(--hero-deep); }
@@ -1256,9 +1257,8 @@ body.cc-fit .an-tbl.case-table td { padding-top: 4px; padding-bottom: 4px; verti
       <div class="an-period" id="ap-updated">Loading…</div>
     </div>
     <div class="an-ranges">
-      <!-- TEMP (04-Dec-2026): test the 12:00 pm cut-off as if it were another date/time. Also used by
-           Generate Approval on the Dashboard (same browser tab session). Remove after testing. -->
-      <span class="ap-test">Test day <input type="date" id="ap-asof"> <button class="an-range" id="ap-asof-clear">Today</button></span>
+      <!-- Batch filter: one 12-to-12 window (D-1 12:00 pm → D 11:59 am) -->
+      <select id="ap-batch" class="ap-sel"><option value="">All batches</option></select>
       <a class="an-range" href="../Dashboard/" style="text-decoration:none">&#8592; Dashboard</a>
     </div>
   </div>
@@ -1321,7 +1321,7 @@ body.cc-fit .an-tbl.case-table td { padding-top: 4px; padding-bottom: 4px; verti
 // ("Generate Approval"); PDF here re-downloads a sheet via the Dashboard.
 // ══════════════════════════════════════════════════════════════════
 (function () {
-  var view = 'pending', rows = { pending: [], approved: [] }, page = 1, PAGE_SIZE = 10, cutLabel = '';
+  var view = 'pending', rows = { pending: [], approved: [] }, all = [], page = 1, PAGE_SIZE = 10, cutLabel = '', batch = '';
   function ts(v) { if (!v) return null; var t = Date.parse(String(v).replace(' ', 'T') + (/Z|[+-]\d\d:?\d\d$/.test(v) ? '' : 'Z')); return isNaN(t) ? null : t; }
   function esc(s) { return String(s == null ? '' : s).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); }
   function when(t) { return t == null ? '—' : new Date(t).toLocaleString('en-IN', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Kolkata' }); }
@@ -1334,9 +1334,6 @@ body.cc-fit .an-tbl.case-table td { padding-top: 4px; padding-bottom: 4px; verti
     if (t === 'foc' || p === 'FOC') return 'FOC';
     return 'Other';
   }
-  // TEMP test time (IST "YYYY-MM-DDTHH:MM"), shared with the Dashboard through localStorage
-  function asOf() { try { return localStorage.getItem('cc_test_asof') || ''; } catch (e) { return ''; } }
-  function asOfQ() { return asOf() ? '&asOf=' + encodeURIComponent(asOf()) : ''; }
   function needsGp(type) { return type !== 'Repair' && type !== 'Spare part'; }
 
   // ── Approval sheet PDF — copied from the Dashboard (same house template, 02-Dec-2026) ──
@@ -1524,23 +1521,46 @@ body.cc-fit .an-tbl.case-table td { padding-top: 4px; padding-bottom: 4px; verti
 
   async function load() {
     var s = window.TM_getSession() || {};
-    var res = await fetch(window.TM_WORKER + '?action=ccApprovalList' + asOfQ(), { headers: { 'X-Tomahawk-Session': s.token || '' } })
+    var res = await fetch(window.TM_WORKER + '?action=ccApprovalList', { headers: { 'X-Tomahawk-Session': s.token || '' } })
       .then(function (r) { return r.json(); }).catch(function () { return null; });
     if (!res || !res.ok) { document.getElementById('ap-updated').textContent = 'Could not load: ' + ((res && res.error) || 'error'); return; }
     var sheet = {}; (res.approvals || []).forEach(function (a) { sheet[a.approval_no] = a; });
-    var all = (res.outwards || []).map(function (o) {
+    all = (res.outwards || []).map(function (o) {
       var a = o.approval_no ? sheet[o.approval_no] || {} : null;
       return Object.assign({}, o, { type: typeOf(o), booked: ts(o.created_at), approvedAt: a ? ts(a.created_at) : null, approvedBy: a ? a.by_user || '' : '' });
     });
     // Daily cut-off 12:00 noon: due = booked before the latest noon (goes on the next sheet); next = after it (tomorrow's sheet)
     var cut = ts(res.cutoff);
     all.forEach(function (o) { o.due = !o.approval_no && (!cut || o.booked < cut); });
-    rows.pending = all.filter(function (o) { return !o.approval_no; }).sort(function (a, b) { return (b.due - a.due) || (a.booked - b.booked); });
     cutLabel = cut ? when(cut) : '';
-    rows.approved = all.filter(function (o) { return o.approval_no; }).sort(function (a, b) { return (b.approvedAt - a.approvedAt) || (a.booked - b.booked); });
+    fillBatches();
+    refresh();
+  }
+
+  // 12-to-12 windows: value = D (YYYY-MM-DD) = D-1 12:00 pm → D 11:59 am IST. Newest first, from 01 Dec.
+  var NOON_UTC = 6.5 * 3600000;   // 12:00 IST = 06:30 UTC
+  function batchEnd(d) { return Date.parse(d + 'T00:00:00Z') + NOON_UTC; }
+  function fillBatches() {
+    var sel = document.getElementById('ap-batch'), keep = sel.value, opts = ['<option value="">All batches</option>'];
+    var d = new Date(Date.now() + 330 * 60000); if (d.getUTCHours() >= 12) d.setUTCDate(d.getUTCDate() + 1);   // current open window ends next noon
+    var fmt = function (t) { return new Date(t).toLocaleString('en-IN', { day: '2-digit', month: 'short', timeZone: 'Asia/Kolkata' }); };
+    for (var k = 0; k < 60; k++) {
+      var key = d.toISOString().slice(0, 10), end = batchEnd(key), start = end - 86400000;
+      if (end <= Date.parse('2026-12-01T06:30:00Z') - 86400000) break;
+      opts.push('<option value="' + key + '">' + (k === 0 ? 'Current · ' : '') + fmt(start) + ' 12 pm → ' + fmt(end) + ' 11:59 am</option>');
+      d.setUTCDate(d.getUTCDate() - 1);
+    }
+    sel.innerHTML = opts.join(''); sel.value = keep;
+  }
+  function inBatch(o) { if (!batch) return true; var end = batchEnd(batch); return o.booked >= end - 86400000 && o.booked < end; }
+
+  function refresh() {
+    var list = all.filter(inBatch);
+    rows.pending = list.filter(function (o) { return !o.approval_no; }).sort(function (a, b) { return (b.due - a.due) || (a.booked - b.booked); });
+    rows.approved = list.filter(function (o) { return o.approval_no; }).sort(function (a, b) { return (b.approvedAt - a.approvedAt) || (a.booked - b.booked); });
     document.getElementById('ap-n-pending').textContent = rows.pending.length;
     document.getElementById('ap-n-approved').textContent = rows.approved.length;
-    document.getElementById('ap-updated').textContent = (asOf() ? 'TEST DAY ' + asOf().slice(0, 10).split('-').reverse().join('/') + ' · ' : '') + 'Outwards from 01 Dec 2026 · daily cut-off 12:00 pm' + (cutLabel ? ' (due now = booked before ' + cutLabel + ')' : '') + ' · updated ' + new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' });
+    document.getElementById('ap-updated').textContent = 'Outwards from 01 Dec 2026 · daily cut-off 12:00 pm' + (cutLabel ? ' (due now = booked before ' + cutLabel + ')' : '') + ' · updated ' + new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' });
     show();
   }
 
@@ -1596,7 +1616,7 @@ body.cc-fit .an-tbl.case-table td { padding-top: 4px; padding-bottom: 4px; verti
     if (!list.length) { alert('Nothing to download.'); return; }
     try {
       if (view === 'pending') {
-        var res = await fetch(window.TM_WORKER + '?action=ccApprovalPending' + asOfQ(), { headers: hdrs() }).then(function (r) { return r.json(); });
+        var res = await fetch(window.TM_WORKER + '?action=ccApprovalPending', { headers: hdrs() }).then(function (r) { return r.json(); });
         if (!res || !res.ok) throw new Error((res && res.error) || 'failed');
         await buildApprovalPdf('PENDING', '', res.orders || []);
       } else {
@@ -1610,14 +1630,8 @@ body.cc-fit .an-tbl.case-table td { padding-top: 4px; padding-bottom: 4px; verti
   document.getElementById('pager-prev').addEventListener('click', function () { page--; show(); });
   document.getElementById('pager-next').addEventListener('click', function () { page++; show(); });
   document.getElementById('ap-pdf').addEventListener('click', downloadPdf);
-  // TEMP test time controls
-  // Picking a day D = the approval made at 12:00 pm on D: covers D-1 12:00 pm → D 11:59 am (+ older missed)
-  var asEl = document.getElementById('ap-asof'); asEl.value = asOf().slice(0, 10);
-  asEl.addEventListener('change', function () {
-    try { if (asEl.value) localStorage.setItem('cc_test_asof', asEl.value + 'T12:00'); else localStorage.removeItem('cc_test_asof'); } catch (e) {}
-    load();
-  });
-  document.getElementById('ap-asof-clear').addEventListener('click', function () { asEl.value = ''; try { localStorage.removeItem('cc_test_asof'); } catch (e) {} load(); });
+  try { localStorage.removeItem('cc_test_asof'); } catch (e) {}   // old TEMP test day, no longer used
+  document.getElementById('ap-batch').addEventListener('change', function () { batch = this.value; page = 1; refresh(); });
   document.getElementById('ap-list').addEventListener('click', function (e) {
     var b = e.target.closest('.ap-row-pdf'); if (!b) return;
     sheetPdf(b.dataset.apr).catch(function (err) { alert('PDF not created: ' + err.message); });
