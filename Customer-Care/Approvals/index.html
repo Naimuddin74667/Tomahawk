@@ -1370,6 +1370,8 @@ body.cc-fit .an-tbl.case-table td { padding-top: 4px; padding-bottom: 4px; verti
   function when(t) { return t == null ? '—' : new Date(t).toLocaleString('en-IN', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Kolkata' }); }
   // Same type rule as the Dashboard approval sheet; gp = needs a UC gatepass
   function typeOf(o) {
+    // reverse leg: refund (listed only) unless the customer collected the product in person
+    if (o.direction === 'reverse' && !o.handed_over_at && (o.refund_approved_at || o.refunded_at)) return 'Refund';
     if (o.direction === 'reverse') return /replac/i.test(o.job_type || '') ? 'Collected · Replacement' : 'Collected · Repair';   // customer collected
     var t = String(o.job_type || '').toLowerCase(), p = String(o.order_id || '').toUpperCase().split('-')[0];
     if (/spare/.test(t)) return 'Spare part';
@@ -1378,7 +1380,7 @@ body.cc-fit .an-tbl.case-table td { padding-top: 4px; padding-bottom: 4px; verti
     if (t === 'foc' || p === 'FOC') return 'FOC';
     return 'Other';
   }
-  function needsGp() { return true; }   // every outward needs a gatepass (FOC may say 'Not needed')
+  function needsGp(type) { return type !== 'Refund'; }   // every outward needs a gatepass (FOC may say 'Not needed'); refunds are listed only
 
   // ── Approval sheet PDF — copied from the Dashboard (same house template, 02-Dec-2026) ──
   var JSPDF_URL = 'https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js';
@@ -1418,7 +1420,9 @@ body.cc-fit .an-tbl.case-table td { padding-top: 4px; padding-bottom: 4px; verti
     // Customer collected at our warehouse (no courier) — still goes out, so still approved
     { key: 'Collected · Replacement', gp: true, pa: true, mark: 'GP', need: 'GATEPASS + PURCHASE / PUTAWAY' },
     { key: 'Collected · Repair',      gp: true,           mark: 'RP', need: 'GATEPASS NEEDED' },
-    { key: 'Other',       gp: true,            mark: 'GP', need: 'GATEPASS NEEDED' }
+    { key: 'Other',       gp: true,            mark: 'GP', need: 'GATEPASS NEEDED' },
+    // Refund: listed for the record only — no gatepass / action until the refund approval is defined
+    { key: 'Refund',      gp: false, none: true, mark: 'RF', need: 'LISTED ONLY · NO ACTION' }
   ];
   function typeInfo(k) { return TYPES.filter(function (x) { return x.key === k; })[0]; }
   function sh(o) { try { return (JSON.parse(o.payload_json || '{}').shipments || [])[0] || {}; } catch (e) { return {}; } }
@@ -1449,7 +1453,7 @@ body.cc-fit .an-tbl.case-table td { padding-top: 4px; padding-bottom: 4px; verti
     var groups = TYPES.map(function (t) { return { t: t, rows: orders.filter(function (o) { return typeOf(o) === t.key; }) }; })
       .filter(function (g) { return g.rows.length; });
     var totVal = 0, gpCount = 0;
-    orders.forEach(function (o) { totVal += parseFloat(sh(o).total_amount) || 0; if (typeInfo(typeOf(o)).gp && o.gatepass_no !== 'Not needed') gpCount++; });
+    orders.forEach(function (o) { totVal += (typeInfo(typeOf(o)).none ? parseFloat(o.refund_approved_amount) : parseFloat(sh(o).total_amount)) || 0; if (typeInfo(typeOf(o)).gp && o.gatepass_no !== 'Not needed') gpCount++; });
 
     // ── Header: logo + title
     if (logo) doc.addImage(logo, 'PNG', M, y, 52, 9.7); else T('TOMAHAWK', M, y + 8, 18, true);
@@ -1457,7 +1461,7 @@ body.cc-fit .an-tbl.case-table td { padding-top: 4px; padding-bottom: 4px; verti
     y += 14; doc.setLineWidth(0.9); doc.line(M, y, W - M, y); doc.setLineWidth(0.25); y += 5;
 
     // ── Details: one open line — Approval No. · Created · Outwards (02-Dec-2026)
-    var split = orders.length + '  (' + groups.map(function (g) { return g.t.key.replace('Collected · Replacement', 'Coll. Repl.').replace('Collected · Repair', 'Coll. Repair') + ' ' + g.rows.length; }).join(', ') + ')';
+    var split = orders.length + '  (' + groups.map(function (g) { return ({ 'Replacement': 'Repl.', 'Spare part': 'Spare', 'Collected · Replacement': 'Coll. Repl.', 'Collected · Repair': 'Coll. Repair' }[g.t.key] || g.t.key) + ' ' + g.rows.length; }).join(', ') + ')';
     var cells = [['Approval No.', no, 48], ['Created', dt(createdAt), 56], ['Outwards', split, CW - 48 - 56]];
     doc.setDrawColor(180); doc.setLineWidth(0.2); doc.line(M, y, M + CW, y); doc.line(M, y + 15, M + CW, y + 15);
     var cx = M;
@@ -1485,7 +1489,7 @@ body.cc-fit .an-tbl.case-table td { padding-top: 4px; padding-bottom: 4px; verti
     }
     // ── One clear section per type: numbered heading + rule → own table → subtotal
     groups.forEach(function (g, gi) {
-      var gv = g.rows.reduce(function (a, o) { return a + (parseFloat(sh(o).total_amount) || 0); }, 0);
+      var gv = g.rows.reduce(function (a, o) { return a + ((g.t.none ? parseFloat(o.refund_approved_amount) : parseFloat(sh(o).total_amount)) || 0); }, 0);
       if (y + 14 + 8 + 12 > 250) { curSec = null; newPage(); }
       curSec = (gi + 1) + '. ' + g.t.key.toUpperCase();
       T(curSec, M, y + 5, 13, true);
@@ -1495,7 +1499,7 @@ body.cc-fit .an-tbl.case-table td { padding-top: 4px; padding-bottom: 4px; verti
       headRow();
       var n = 0;
       g.rows.forEach(function (o, k) {
-        var s = sh(o), val = parseFloat(s.total_amount) || 0, q = parseInt(s.quantity, 10) || 1; n++;
+        var s = sh(o), val = g.t.none ? parseFloat(o.refund_approved_amount) || 0 : parseFloat(s.total_amount) || 0, q = parseInt(s.quantity, 10) || 1; n++;
         // products_desc = "<Type> - <UC SKU>[ - extra note]" (Create-Pickup / send back).
         // UC SKU column gets the SKU only; the extra note + case reason go to Remark.
         var desc = String(s.products_desc || '').replace(/^[A-Za-z ]+\s-\s/, '').trim(), extra = '';
@@ -1521,7 +1525,7 @@ body.cc-fit .an-tbl.case-table td { padding-top: 4px; padding-bottom: 4px; verti
           else if (ci === 2) pL.forEach(function (l, li) { T(l, x + 2.5, top + li * 3.8, 9, true); });
           else if (ci === 3) rL.forEach(function (l, li) { T(l, x + 2.5, top + li * 3.4, 8, false); });
           else if (ci === 4) {   // gatepass no. (+ "PA <putaway no.>" for Replacement), centred, up to 3 lines
-            var gl = lines(o.gatepass_no || '-', c.w - 3, 8, true, 2);
+            var gl = lines(g.t.none ? 'No action' : o.gatepass_no || '-', c.w - 3, 8, !g.t.none, 2);
             if (g.t.pa) { var pv = o.putaway_no || '-'; gl = gl.concat(lines(/^pa/i.test(pv) ? pv : 'PA ' + pv, c.w - 3, 7.5, false, 1)); }
             gl.forEach(function (l, li) { T(l, cxm, mid - (gl.length - 1) * 1.7 + li * 3.4, 8, li < gl.length - (g.t.pa ? 1 : 0), 'center'); });
           }
@@ -1546,7 +1550,7 @@ body.cc-fit .an-tbl.case-table td { padding-top: 4px; padding-bottom: 4px; verti
     T(rs(totVal), W - M - 2.5, y + 6.5, 11, true, 'right');
     doc.line(M, y + 10, W - M, y + 10);
     y += 15;
-    T('Gatepass for all (FOC may be Not needed).  Replacement also purchase / putaway (PA).  Collected = taken at our warehouse.  Value in Rs.', M, y, 7.5, false);
+    T('Gatepass for all (FOC may be Not needed).  Replacement also purchase / putaway (PA).  Collected = taken at our warehouse.  Refund: listed only.  Value in Rs.', M, y, 7.5, false);
 
     // ── Signatures
     var sy = 268, sw = (CW - 30) / 2;
@@ -1697,7 +1701,7 @@ body.cc-fit .an-tbl.case-table td { padding-top: 4px; padding-bottom: 4px; verti
   var CW = { rows: [], sel: {}, det: {}, step: 0 }, draftInfo = null;
   var cwModal = document.getElementById('cw-modal'), cwBody = document.getElementById('cw-body');
   function jhdrs() { var h = hdrs(); h['Content-Type'] = 'application/json'; return h; }
-  function grp(o) { var t = typeInfo(typeOf(o)); return t.pa ? 'repl' : t.nn ? 'foc' : 'rep'; }
+  function grp(o) { var t = typeInfo(typeOf(o)); return t.none ? 'none' : t.pa ? 'repl' : t.nn ? 'foc' : 'rep'; }
   function cwSelected() { return CW.rows.filter(function (o) { return CW.sel[o.id]; }); }
   var STEP_NAMES = { select: 'Select outwards', repl: 'Replacement', foc: 'FOC', rep: 'Repair & spares', review: 'Review' };
   function cwSteps() {
@@ -1756,7 +1760,7 @@ body.cc-fit .an-tbl.case-table td { padding-top: 4px; padding-bottom: 4px; verti
       html = '<div class="cw-sum">' + Object.keys(byType).map(function (k) { return '<div><b>' + byType[k] + '</b>' + esc(k) + '</div>'; }).join('') + '<div><b>' + sel.length + '</b>Total outwards</div></div>' +
         '<div class="cw-scroll"><table class="cw-tbl"><thead><tr><th>Request / Customer</th><th>Type</th><th>UC SKU</th><th>Gatepass</th><th>Purchase / Putaway</th></tr></thead><tbody>' +
         sel.map(function (o) { var x = d(o), t = typeInfo(typeOf(o));
-          return '<tr>' + rowHead(o) + '<td>' + esc(t.nn && x.nn ? 'Not needed' : x.gp || '—') + '</td><td>' + (t.pa ? esc(x.pa || '—') : 'N/A') + '</td></tr>'; }).join('') +
+          return '<tr>' + rowHead(o) + '<td>' + (t.none ? 'No action' : esc(t.nn && x.nn ? 'Not needed' : x.gp || '—')) + '</td><td>' + (t.pa ? esc(x.pa || '—') : 'N/A') + '</td></tr>'; }).join('') +
         '</tbody></table></div>' +
         (miss.length ? '<div class="cw-miss">' + miss.length + ' row(s) still missing details — go Back and fill them.</div>' : '');
     } else {
@@ -1818,7 +1822,7 @@ body.cc-fit .an-tbl.case-table td { padding-top: 4px; padding-bottom: 4px; verti
     if (sel.some(function (o) { return missing(o).length; })) { alert('Some rows are still missing details — go Back and fill them.'); return; }
     var details = {};
     sel.forEach(function (o) { var x = d(o), t = typeInfo(typeOf(o));
-      details[o.id] = { gp: t.nn && x.nn ? 'Not needed' : String(x.gp).trim(), putaway: t.pa ? String(x.pa).trim() : '' }; });
+      details[o.id] = { gp: t.none ? '' : t.nn && x.nn ? 'Not needed' : String(x.gp).trim(), putaway: t.pa ? String(x.pa).trim() : '' }; });
     var nx = document.getElementById('cw-next'); nx.disabled = true; nx.textContent = 'Creating…';
     try {
       var res = await fetch(window.TM_WORKER + '?action=ccApprovalCreate', { method: 'POST', headers: jhdrs(),

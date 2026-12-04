@@ -2451,9 +2451,13 @@ export default {
         // Anything that leaves the warehouse (04-Dec-2026): every forward shipment, and every case the
         // customer collected in person (reverse leg with handed_over_at). OUT_AT = when it went out:
         // forward → booked time, collected → hand-over time (ISO in D1, normalised with datetime()).
-        const OUT_AT = "(CASE WHEN direction = 'reverse' THEN datetime(handed_over_at) ELSE created_at END)";
+        // Refunds (04-Dec-2026) are only LISTED on the sheet (no gatepass / action) — their time is when
+        // Shikhar approved them (else when paid). Refund approval itself stays separate, to be defined later.
+        const OUT_AT = "(CASE WHEN direction = 'reverse' AND handed_over_at IS NOT NULL THEN datetime(handed_over_at) " +
+          "WHEN direction = 'reverse' THEN datetime(COALESCE(refund_approved_at, refunded_at)) ELSE created_at END)";
         const OUT_ROWS = "delhivery_ok = 1 AND cancelled_at IS NULL AND COALESCE(track_stage, '') <> 'Cancelled' " +
-          "AND (COALESCE(direction, 'forward') = 'forward' OR (direction = 'reverse' AND handed_over_at IS NOT NULL))";
+          "AND (COALESCE(direction, 'forward') = 'forward' OR (direction = 'reverse' AND (handed_over_at IS NOT NULL " +
+          "OR refund_approved_at IS NOT NULL OR refunded_at IS NOT NULL)))";
         const PENDING_SQL = "SELECT *, " + OUT_AT + " AS out_at FROM delhivery_orders WHERE " + OUT_ROWS + " AND approval_no IS NULL " +
           "AND " + OUT_AT + " >= '2026-11-30 18:30:00' AND " + OUT_AT + " < '" + cutoff + "'";
         const clean = r => { const o = Object.assign({}, r); delete o.refund_token_hash; return o; };
@@ -2477,12 +2481,13 @@ export default {
         // (approved or still pending), and every refund with its approval trail.
         if (request.method === 'GET' && action === 'ccApprovalList') {
           const approvals = (await env.DB.prepare('SELECT * FROM cc_approvals ORDER BY created_at').all()).results || [];
-          const out = (await env.DB.prepare("SELECT id, order_id, claim_id, job_type, direction, " + OUT_AT + " AS out_at, approval_no, gatepass_no, putaway_no, payload_json FROM delhivery_orders " +
+          const out = (await env.DB.prepare("SELECT id, order_id, claim_id, job_type, direction, handed_over_at, refund_approved_at, refunded_at, refund_approved_amount, " + OUT_AT + " AS out_at, approval_no, gatepass_no, putaway_no, payload_json FROM delhivery_orders " +
             "WHERE " + OUT_ROWS + " AND (approval_no IS NOT NULL OR " + OUT_AT + " >= '2026-11-30 18:30:00') ORDER BY out_at").all()).results || [];
           const outwards = out.map(r => {
             let sh = {}; try { sh = (JSON.parse(r.payload_json || '{}').shipments || [])[0] || {}; } catch (e) {}
             // created_at here = when it went out (booked, or collected by the customer)
             return { id: r.id, order_id: r.order_id, claim_id: r.claim_id, job_type: r.job_type, direction: r.direction || 'forward', created_at: r.out_at,
+              handed_over_at: r.handed_over_at, refund_approved_at: r.refund_approved_at, refunded_at: r.refunded_at, refund_approved_amount: r.refund_approved_amount,
               approval_no: r.approval_no, gatepass_no: r.gatepass_no, putaway_no: r.putaway_no, name: sh.name || '',
               sku: String(sh.products_desc || '').replace(/^[A-Za-z ]+\s-\s/, '').split(' - ')[0], qty: sh.quantity || '' };
           });
