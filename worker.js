@@ -576,6 +576,17 @@ async function ensureFbaGpConfirmTable(DB) {
   )`).run();
 }
 
+// Shipment marked cancelled by an admin (5 Dec 2026) — for shipments that are
+// dead on our side while Amazon still shows them open. Moves it to "cancelled"
+// (only visible under All). Undo deletes the row.
+async function ensureFbaCancelTable(DB) {
+  await DB.prepare(`CREATE TABLE IF NOT EXISTS fba_manual_cancel (
+    shipment_id  TEXT PRIMARY KEY,
+    cancelled_by TEXT,
+    cancelled_at TEXT DEFAULT (datetime('now'))
+  )`).run();
+}
+
 async function fbaTrackerData(env, opts) {
   opts = opts || {};
   await ensureFbaTrackerTable(env.DB);
@@ -683,6 +694,8 @@ async function fbaTrackerData(env, opts) {
   const supaAppt = new Map(ships.filter(s => s.appointment_id || s.appointment_start).map(s => [s.shipment_id, s]));
   await ensureFbaGpConfirmTable(env.DB);
   const gpConfirm = new Map(((await env.DB.prepare('SELECT * FROM fba_gp_confirm').all()).results || []).map(a => [a.shipment_id, a]));
+  await ensureFbaCancelTable(env.DB);
+  const manCancel = new Map(((await env.DB.prepare('SELECT * FROM fba_manual_cancel').all()).results || []).map(a => [a.shipment_id, a]));
   const stageMap = await loadAmazonFbaStageMap(env.DB);
 
   // Bundle stock = how many full bundles the children allow, per warehouse.
@@ -726,6 +739,10 @@ async function fbaTrackerData(env, opts) {
       gp_confirm: (function () {
         const c = gpConfirm.get(r.shipment_id);
         return c ? { qty: Number(c.gp_qty), by: c.confirmed_by || '', at: c.confirmed_at || '' } : null;
+      })(),
+      manual_cancel: (function () {
+        const c = manCancel.get(r.shipment_id);
+        return c ? { by: c.cancelled_by || '', at: c.cancelled_at || '' } : null;
       })()
     };
   });
@@ -1393,6 +1410,7 @@ const ACTION_TIERS = {
   // Linkings review (01-Dec-2026): Amazon XDQP seller SKU ↔ UC SKU, battery check + confirm
   lcLinkLoad: 'viewer_read', lcLinkConfirm: 'manager_up',
   fbaSetAppt: 'manager_up',
+  fbaSetCancelled: 'admin_only', // admin marks an FBA shipment cancelled (or undo)
   fbaGpConfirm: 'manager_up', // confirm UC gatepasses are right despite a qty/SKU mismatch
   // — FBA Tracker auto gatepass: plan = read-only preview of the G4/E3/Hold
   //   split; create = pushes the gatepasses into UC via SK's API.
@@ -3907,6 +3925,21 @@ export default {
           await env.DB.prepare(`INSERT INTO fba_gp_confirm (shipment_id, gp_qty, confirmed_by, confirmed_at)
             VALUES (?, ?, ?, datetime('now')) ON CONFLICT(shipment_id) DO UPDATE SET gp_qty = excluded.gp_qty,
             confirmed_by = excluded.confirmed_by, confirmed_at = datetime('now')`).bind(sid, qty, who).run();
+          return json({ ok: true, by: who });
+        }
+
+        // ── FBA TRACKER — admin marks a shipment cancelled (undo:true clears it) ──
+        if (action === 'fbaSetCancelled') {
+          await ensureFbaCancelTable(env.DB);
+          const sid = String((body && body.shipment_id) || '').trim().toUpperCase();
+          if (!/^FBA[0-9A-Z]{9}$/.test(sid)) return json({ ok: false, error: 'Valid FBA shipment_id required' }, 400);
+          if (body && body.undo) {
+            await env.DB.prepare('DELETE FROM fba_manual_cancel WHERE shipment_id = ?').bind(sid).run();
+            return json({ ok: true, undone: true });
+          }
+          const who = (authResult && authResult.user && (authResult.user.display_name || authResult.user.username)) || '';
+          await env.DB.prepare(`INSERT INTO fba_manual_cancel (shipment_id, cancelled_by, cancelled_at) VALUES (?, ?, datetime('now'))
+            ON CONFLICT(shipment_id) DO UPDATE SET cancelled_by = excluded.cancelled_by, cancelled_at = datetime('now')`).bind(sid, who).run();
           return json({ ok: true, by: who });
         }
 

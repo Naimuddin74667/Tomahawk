@@ -622,7 +622,8 @@ html .site-header { background: var(--tmh-bg); }
     azWarehouseMapSave: 'manager', azWarehouseMapDelete: 'manager',
     azLedgerDeleteAll: 'admin',
     amazonCheckFcEmails: 'manager', amazonSetFcStatus: 'manager', amazonDeleteFcLog: 'admin',
-    fbaGpCreate: 'manager', fbaSetAppt: 'manager', fbaGpConfirm: 'manager'
+    fbaGpCreate: 'manager', fbaSetAppt: 'manager', fbaGpConfirm: 'manager',
+    fbaSetCancelled: 'admin'
   };
   function actionAllowed(action, role) {
     var min = ACTION_ROLE_MIN[action];
@@ -2047,7 +2048,8 @@ var FBA_STATUS_LABEL = {
 };
 var FBA_STAGE_COLOR = { created: 'var(--text)', transit: '#5b9fe3', fc: '#5bc0de', closed: '#6dc87a', cancelled: 'var(--muted)' };
 
-function fbaStage(s) { return FBA_STAGE_OF[s.status] || 'created'; }
+// Admin "Mark cancelled" (manual_cancel) wins over whatever Amazon says.
+function fbaStage(s) { return s.manual_cancel ? 'cancelled' : (FBA_STAGE_OF[s.status] || 'created'); }
 function fbaHtml(s) { return String(s == null ? '' : s).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); }
 function fbaNum(n) { return (n == null || isNaN(n)) ? '—' : Number(n).toLocaleString('en-IN'); }
 function fbaSum(items, key) { return items.reduce(function (t, it) { return t + (Number(it[key]) || 0); }, 0); }
@@ -2318,6 +2320,11 @@ function fbaPackStatus(s) {
 }
 
 function fbaStatusHtml(s) {
+  if (s.manual_cancel) {
+    return '<span style="font-weight:700;color:#ff8080">Cancelled</span>' +
+      '<div class="fba-sub">by ' + fbaHtml(s.manual_cancel.by || 'admin') + ' · ' + fbaHtml(fbaAgo(s.manual_cancel.at)) +
+      ' · Amazon: ' + fbaHtml(FBA_STATUS_LABEL[s.status] || s.status) + '</div>';
+  }
   var sub = [];
   if (s.status_since && s.status_since !== s.first_seen_at) sub.push('since ' + fbaHtml(fbaAgo(s.status_since)));
   if (s.from_history) sub.push('<span title="No longer in the Amazon mirror — shown from our saved copy">history</span>');
@@ -2504,7 +2511,7 @@ function fbaOpenDetail(shipmentId) {
     cell('Gatepass', fbaGatepassHtml(s, true) + (s.gatepasses.length ? '<div class="fba-sub">' + fbaNum(fbaGpQty(s)) + ' units on gatepass</div>' : '')) +
     cell('Appointment', fbaApptHtml(s));
 
-  document.getElementById('fba-di-checks').innerHTML = fbaChecksHtml(s._checks) + fbaHoldHtml(fbaHoldLeft(s), s.auto_gp) + fbaGpConfirmHtml(s);
+  document.getElementById('fba-di-checks').innerHTML = (s.manual_cancel ? '' : fbaChecksHtml(s._checks) + fbaHoldHtml(fbaHoldLeft(s), s.auto_gp) + fbaGpConfirmHtml(s)) + fbaCancelHtml(s);
 
   var showRecv = s._stage === 'fc' || s._stage === 'closed';
   document.getElementById('fba-di-body').innerHTML = (s.items || []).map(function (it) {
@@ -2539,6 +2546,31 @@ function fbaCloseDetail() {
 function fbaGpCode(code) { return /^GP/i.test(String(code || '')) ? fcSimplifyGatepassCode(code) : String(code || '\u2014'); }
 
 // Detail pop-up: Confirm button on a gatepass mismatch, or who confirmed it.
+// Admin-only: mark the shipment cancelled on our side (or undo).
+function fbaCancelHtml(s) {
+  if (window.TM_ROLE !== 'admin') return '';
+  var sid = fcEsc(s.shipment_id);
+  return s.manual_cancel
+    ? '<div style="margin-top:.6rem"><button class="fba-icon-btn" onclick="fbaSetCancelled(\'' + sid + '\', true)">&#8635; Undo cancel</button></div>'
+    : '<div style="margin-top:.6rem"><button class="fba-icon-btn" style="color:#ff8080;border-color:#ff8080" onclick="fbaSetCancelled(\'' + sid + '\')">&#10005; Mark shipment cancelled</button>' +
+      '<span style="font-size:11px;color:var(--muted);margin-left:.6rem">Admin only · moves it to All (incl. cancelled)</span></div>';
+}
+function fbaSetCancelled(shipmentId, undo) {
+  if (!undo && !confirm('Mark ' + shipmentId + ' as cancelled? It will leave the open cards (still under All). Gatepasses in UC are not touched.')) return;
+  fetch(getWorkerBase() + '?action=fbaSetCancelled', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action: 'fbaSetCancelled', shipment_id: shipmentId, undo: !!undo }) })
+    .then(function (r) { return r.json(); })
+    .then(function (res) {
+      if (!res.ok) { toast(res.error || 'Could not save', 'err'); return; }
+      var s = _fbaRows.find(function (r) { return r.shipment_id === shipmentId; });
+      if (s) s.manual_cancel = undo ? null : { by: res.by || '', at: new Date().toISOString() };
+      toast(undo ? 'Cancel undone' : 'Marked cancelled', 'ok');
+      fbaCloseDetail();
+      fbaLoad();
+    })
+    .catch(function (e) { toast('Could not save: ' + e.message, 'err'); });
+}
+
 function fbaGpConfirmHtml(s) {
   var sid = fcEsc(s.shipment_id);
   if (fbaGpConfirmed(s)) {
