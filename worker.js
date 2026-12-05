@@ -2189,8 +2189,12 @@ export default {
         // ?order_ids=a,b → those reverse legs' units (with their PO) · ?pending=1 → every unit not yet on a PO
         // ?batch=CCR/… → that PO's units · ?batches=1 → last 30 POs. Units carry the customer name.
         if (act === 'ccInwardList') {
-          const SEL = 'SELECT i.*, bt.uc_status AS batch_status, bt.uc_message AS batch_message, bt.uc_po_code, bt.uc_steps_json, bt.uc_failed_json, d.payload_json, d.received_at ' +
-            'FROM cc_inward_items i LEFT JOIN cc_inward_batches bt ON bt.batch_no = i.batch_no LEFT JOIN delhivery_orders d ON d.order_id = i.order_id AND d.direction = \'reverse\' ';
+          const SEL = 'SELECT i.*, bt.uc_status AS batch_status, bt.uc_message AS batch_message, bt.uc_po_code, bt.uc_steps_json, bt.uc_failed_json, ' +
+            // One shipment row per unit: a case can have several delhivery_orders rows with the same order ID
+            // (failed / re-booked pickups) — a plain JOIN listed the unit once per row (05-Dec-2026).
+            "(SELECT d.payload_json FROM delhivery_orders d WHERE d.order_id = i.order_id AND d.direction = 'reverse' ORDER BY d.delhivery_ok DESC, d.id DESC LIMIT 1) AS payload_json, " +
+            "(SELECT MAX(d.received_at) FROM delhivery_orders d WHERE d.order_id = i.order_id AND d.direction = 'reverse') AS received_at " +
+            'FROM cc_inward_items i LEFT JOIN cc_inward_batches bt ON bt.batch_no = i.batch_no ';
           const ids = String(url.searchParams.get('order_ids') || '').split(',').map(x => x.trim()).filter(Boolean).slice(0, 200);
           let rows = [];
           if (ids.length) rows = rows.concat((await env.DB.prepare(SEL + 'WHERE i.order_id IN (' + ids.map(() => '?').join(',') + ')').bind(...ids).all()).results || []);
