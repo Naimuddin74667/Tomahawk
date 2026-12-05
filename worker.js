@@ -2129,6 +2129,58 @@ export default {
       const fbaGpResp = await handleFbaGatepass(act, body, url, env, authResult.user);
       if (fbaGpResp) return fbaGpResp;
 
+      // FBA Tracker writes (sent as POST) — kept outside the GET-only block so they're reachable.
+      // ── FBA TRACKER — manual FC appointment (ID + date) for one shipment ──
+      if (act === 'fbaSetAppt') {
+        await ensureFbaApptManualTable(env.DB);
+        const sid = String((body && body.shipment_id) || '').trim();
+        if (!sid) return json({ ok: false, error: 'shipment_id required' }, 400);
+        const id = String((body && body.appointment_id) || '').trim(), dt = String((body && body.appt_date) || '').trim();
+        if (!id && !dt) {
+          await env.DB.prepare('DELETE FROM fba_appt_manual WHERE shipment_id = ?').bind(sid).run();
+          return json({ ok: true, cleared: true });
+        }
+        const who = (authResult && authResult.user && (authResult.user.display_name || authResult.user.username)) || '';
+        await env.DB.prepare(`INSERT INTO fba_appt_manual (shipment_id, appointment_id, appt_date, updated_by, updated_at)
+          VALUES (?, ?, ?, ?, datetime('now')) ON CONFLICT(shipment_id) DO UPDATE SET appointment_id = excluded.appointment_id,
+          appt_date = excluded.appt_date, updated_by = excluded.updated_by, updated_at = datetime('now')`).bind(sid, id, dt, who).run();
+        return json({ ok: true });
+      }
+
+      // ── FBA TRACKER — confirm a gatepass mismatch (or clear with clear:true) ──
+      if (act === 'fbaGpConfirm') {
+        await ensureFbaGpConfirmTable(env.DB);
+        const sid = String((body && body.shipment_id) || '').trim();
+        if (!sid) return json({ ok: false, error: 'shipment_id required' }, 400);
+        if (body && body.clear) {
+          await env.DB.prepare('DELETE FROM fba_gp_confirm WHERE shipment_id = ?').bind(sid).run();
+          return json({ ok: true, cleared: true });
+        }
+        const qty = Number(body && body.gp_qty);
+        if (!Number.isFinite(qty)) return json({ ok: false, error: 'gp_qty required' }, 400);
+        const who = (authResult && authResult.user && (authResult.user.display_name || authResult.user.username)) || '';
+        await env.DB.prepare(`INSERT INTO fba_gp_confirm (shipment_id, gp_qty, confirmed_by, confirmed_at)
+          VALUES (?, ?, ?, datetime('now')) ON CONFLICT(shipment_id) DO UPDATE SET gp_qty = excluded.gp_qty,
+          confirmed_by = excluded.confirmed_by, confirmed_at = datetime('now')`).bind(sid, qty, who).run();
+        return json({ ok: true, by: who });
+      }
+
+      // ── FBA TRACKER — admin marks a shipment cancelled (undo:true clears it) ──
+      if (act === 'fbaSetCancelled') {
+        await ensureFbaCancelTable(env.DB);
+        const sid = String((body && body.shipment_id) || '').trim().toUpperCase();
+        if (!/^FBA[0-9A-Z]{9}$/.test(sid)) return json({ ok: false, error: 'Valid FBA shipment_id required' }, 400);
+        if (body && body.undo) {
+          await env.DB.prepare('DELETE FROM fba_manual_cancel WHERE shipment_id = ?').bind(sid).run();
+          return json({ ok: true, undone: true });
+        }
+        const who = (authResult && authResult.user && (authResult.user.display_name || authResult.user.username)) || '';
+        await env.DB.prepare(`INSERT INTO fba_manual_cancel (shipment_id, cancelled_by, cancelled_at) VALUES (?, ?, datetime('now'))
+          ON CONFLICT(shipment_id) DO UPDATE SET cancelled_by = excluded.cancelled_by, cancelled_at = datetime('now')`).bind(sid, who).run();
+        return json({ ok: true, by: who });
+      }
+
+
       // ── LISTING CONTROL — VLDD tracker (lc* actions) ──
       const lcResp = await handleListingControl(act, body, url, env, authResult.user);
       if (lcResp) return lcResp;
@@ -3893,56 +3945,6 @@ export default {
         // ── FBA TRACKER — all FBA inbound shipments from Amazon's API
         //    (Supabase mirror) + UC SKU, stock, gatepass, appointment.
         //    See fbaTrackerData for details.
-        // ── FBA TRACKER — manual FC appointment (ID + date) for one shipment ──
-        if (action === 'fbaSetAppt') {
-          await ensureFbaApptManualTable(env.DB);
-          const sid = String((body && body.shipment_id) || '').trim();
-          if (!sid) return json({ ok: false, error: 'shipment_id required' }, 400);
-          const id = String((body && body.appointment_id) || '').trim(), dt = String((body && body.appt_date) || '').trim();
-          if (!id && !dt) {
-            await env.DB.prepare('DELETE FROM fba_appt_manual WHERE shipment_id = ?').bind(sid).run();
-            return json({ ok: true, cleared: true });
-          }
-          const who = (authResult && authResult.user && (authResult.user.display_name || authResult.user.username)) || '';
-          await env.DB.prepare(`INSERT INTO fba_appt_manual (shipment_id, appointment_id, appt_date, updated_by, updated_at)
-            VALUES (?, ?, ?, ?, datetime('now')) ON CONFLICT(shipment_id) DO UPDATE SET appointment_id = excluded.appointment_id,
-            appt_date = excluded.appt_date, updated_by = excluded.updated_by, updated_at = datetime('now')`).bind(sid, id, dt, who).run();
-          return json({ ok: true });
-        }
-
-        // ── FBA TRACKER — confirm a gatepass mismatch (or clear with clear:true) ──
-        if (action === 'fbaGpConfirm') {
-          await ensureFbaGpConfirmTable(env.DB);
-          const sid = String((body && body.shipment_id) || '').trim();
-          if (!sid) return json({ ok: false, error: 'shipment_id required' }, 400);
-          if (body && body.clear) {
-            await env.DB.prepare('DELETE FROM fba_gp_confirm WHERE shipment_id = ?').bind(sid).run();
-            return json({ ok: true, cleared: true });
-          }
-          const qty = Number(body && body.gp_qty);
-          if (!Number.isFinite(qty)) return json({ ok: false, error: 'gp_qty required' }, 400);
-          const who = (authResult && authResult.user && (authResult.user.display_name || authResult.user.username)) || '';
-          await env.DB.prepare(`INSERT INTO fba_gp_confirm (shipment_id, gp_qty, confirmed_by, confirmed_at)
-            VALUES (?, ?, ?, datetime('now')) ON CONFLICT(shipment_id) DO UPDATE SET gp_qty = excluded.gp_qty,
-            confirmed_by = excluded.confirmed_by, confirmed_at = datetime('now')`).bind(sid, qty, who).run();
-          return json({ ok: true, by: who });
-        }
-
-        // ── FBA TRACKER — admin marks a shipment cancelled (undo:true clears it) ──
-        if (action === 'fbaSetCancelled') {
-          await ensureFbaCancelTable(env.DB);
-          const sid = String((body && body.shipment_id) || '').trim().toUpperCase();
-          if (!/^FBA[0-9A-Z]{9}$/.test(sid)) return json({ ok: false, error: 'Valid FBA shipment_id required' }, 400);
-          if (body && body.undo) {
-            await env.DB.prepare('DELETE FROM fba_manual_cancel WHERE shipment_id = ?').bind(sid).run();
-            return json({ ok: true, undone: true });
-          }
-          const who = (authResult && authResult.user && (authResult.user.display_name || authResult.user.username)) || '';
-          await env.DB.prepare(`INSERT INTO fba_manual_cancel (shipment_id, cancelled_by, cancelled_at) VALUES (?, ?, datetime('now'))
-            ON CONFLICT(shipment_id) DO UPDATE SET cancelled_by = excluded.cancelled_by, cancelled_at = datetime('now')`).bind(sid, who).run();
-          return json({ ok: true, by: who });
-        }
-
         if (action === 'fbaTrackerList') {
           try {
             const live = url.searchParams.get('live') === '1';
