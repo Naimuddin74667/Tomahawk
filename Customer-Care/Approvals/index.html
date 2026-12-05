@@ -1416,10 +1416,11 @@ body.cc-fit .an-tbl.case-table td { padding-top: 4px; padding-bottom: 4px; verti
     { key: 'Replacement', gp: true, pa: true,  mark: 'GP', need: 'GATEPASS + PURCHASE / PUTAWAY' },
     { key: 'FOC',         gp: true, nn: true,  mark: 'GP', need: 'GATEPASS (OR NOT NEEDED)' },
     { key: 'Spare part',  gp: true,            mark: 'SP', need: 'GATEPASS NEEDED' },
-    { key: 'Repair',      gp: true,            mark: 'RP', need: 'GATEPASS NEEDED' },
+    // Repair: gatepass + putaway for now (05-Dec-2026) — stays in the "Repair & spares" step (step: 'rep')
+    { key: 'Repair',      gp: true, pa: true, step: 'rep', mark: 'RP', need: 'GATEPASS + PURCHASE / PUTAWAY' },
     // Customer collected at our warehouse (no courier) — still goes out, so still approved
     { key: 'Collected · Replacement', gp: true, pa: true, mark: 'GP', need: 'GATEPASS + PURCHASE / PUTAWAY' },
-    { key: 'Collected · Repair',      gp: true,           mark: 'RP', need: 'GATEPASS NEEDED' },
+    { key: 'Collected · Repair',      gp: true, pa: true, step: 'rep', mark: 'RP', need: 'GATEPASS + PURCHASE / PUTAWAY' },
     { key: 'Other',       gp: true,            mark: 'GP', need: 'GATEPASS NEEDED' },
     // Refund: listed for the record only — no gatepass / action until the refund approval is defined
     { key: 'Refund',      gp: false, none: true, mark: 'RF', need: 'LISTED ONLY · NO ACTION' }
@@ -1524,7 +1525,7 @@ body.cc-fit .an-tbl.case-table td { padding-top: 4px; padding-bottom: 4px; verti
           else if (ci === 1) { T(o.claim_id || o.order_id || '-', x + 2.5, top, 9.5, true); T(cust, x + 2.5, top + 4, 7.5, false); }
           else if (ci === 2) pL.forEach(function (l, li) { T(l, x + 2.5, top + li * 3.8, 9, true); });
           else if (ci === 3) rL.forEach(function (l, li) { T(l, x + 2.5, top + li * 3.4, 8, false); });
-          else if (ci === 4) {   // gatepass no. (+ "PA <putaway no.>" for Replacement), centred, up to 3 lines
+          else if (ci === 4) {   // gatepass no. (+ "PA <putaway no.>" for Replacement / Repair), centred, up to 3 lines
             var gl = lines(g.t.none ? 'No action' : o.gatepass_no || '-', c.w - 3, 8, !g.t.none, 2);
             if (g.t.pa) { var pv = o.putaway_no || '-'; gl = gl.concat(lines(/^pa/i.test(pv) ? pv : 'PA ' + pv, c.w - 3, 7.5, false, 1)); }
             gl.forEach(function (l, li) { T(l, cxm, mid - (gl.length - 1) * 1.7 + li * 3.4, 8, li < gl.length - (g.t.pa ? 1 : 0), 'center'); });
@@ -1550,7 +1551,7 @@ body.cc-fit .an-tbl.case-table td { padding-top: 4px; padding-bottom: 4px; verti
     T(rs(totVal), W - M - 2.5, y + 6.5, 11, true, 'right');
     doc.line(M, y + 10, W - M, y + 10);
     y += 15;
-    T('Gatepass for all (FOC may be Not needed).  Replacement also purchase / putaway (PA).  Collected = taken at our warehouse.  Refund: listed only.  Value in Rs.', M, y, 7.5, false);
+    T('Gatepass for all (FOC may be Not needed).  Replacement and Repair also purchase / putaway (PA).  Collected = taken at our warehouse.  Refund: listed only.  Value in Rs.', M, y, 7.5, false);
 
     // ── Signatures
     var sy = 268, sw = (CW - 30) / 2;
@@ -1701,7 +1702,7 @@ body.cc-fit .an-tbl.case-table td { padding-top: 4px; padding-bottom: 4px; verti
   var CW = { rows: [], sel: {}, det: {}, step: 0 }, draftInfo = null;
   var cwModal = document.getElementById('cw-modal'), cwBody = document.getElementById('cw-body');
   function jhdrs() { var h = hdrs(); h['Content-Type'] = 'application/json'; return h; }
-  function grp(o) { var t = typeInfo(typeOf(o)); return t.none ? 'none' : t.pa ? 'repl' : t.nn ? 'foc' : 'rep'; }
+  function grp(o) { var t = typeInfo(typeOf(o)); return t.none ? 'none' : t.step ? t.step : t.pa ? 'repl' : t.nn ? 'foc' : 'rep'; }
   function cwSelected() { return CW.rows.filter(function (o) { return CW.sel[o.id]; }); }
   var STEP_NAMES = { select: 'Select outwards', repl: 'Replacement', foc: 'FOC', rep: 'Repair & spares', review: 'Review' };
   function cwSteps() {
@@ -1765,7 +1766,8 @@ body.cc-fit .an-tbl.case-table td { padding-top: 4px; padding-bottom: 4px; verti
         (miss.length ? '<div class="cw-miss">' + miss.length + ' row(s) still missing details — go Back and fill them.</div>' : '');
     } else {
       var list = cwSelected().filter(function (o) { return grp(o) === key; });
-      var pa = key === 'repl', nn = key === 'foc';
+      // Putaway column when any row in this step needs it (Replacement always; Repair too for now)
+      var pa = key === 'repl' || list.some(function (o) { return typeInfo(typeOf(o)).pa; }), nn = key === 'foc';
       html = '<div class="cw-all">Same for all: gatepass <input id="cw-all-gp" placeholder="UC Gatepass No.">' +
         (pa ? ' putaway <input id="cw-all-pa" placeholder="Purchase / Putaway No.">' : '') + '</div>' +
         '<div class="cw-scroll"><table class="cw-tbl"><thead><tr><th>Request / Customer</th><th>Type</th><th>UC SKU</th><th>UC Gatepass No.</th>' +
@@ -1773,7 +1775,8 @@ body.cc-fit .an-tbl.case-table td { padding-top: 4px; padding-bottom: 4px; verti
         list.map(function (o) { var x = d(o);
           return '<tr>' + rowHead(o) +
             '<td><input type="text" class="cw-in" data-id="' + o.id + '" data-f="gp" value="' + esc(x.gp) + '"' + (nn && x.nn ? ' disabled' : '') + ' placeholder="Gatepass no."></td>' +
-            (pa ? '<td><input type="text" class="cw-in" data-id="' + o.id + '" data-f="pa" value="' + esc(x.pa) + '" placeholder="Putaway no."></td>' : '') +
+            (pa ? (typeInfo(typeOf(o)).pa ? '<td><input type="text" class="cw-in" data-id="' + o.id + '" data-f="pa" value="' + esc(x.pa) + '" placeholder="Putaway no."></td>'
+              : '<td style="color:var(--muted)">\u2014</td>') : '') +
             (nn ? '<td><label><input type="checkbox" class="cw-nn" data-id="' + o.id + '"' + (x.nn ? ' checked' : '') + '> Not needed</label></td>' : '') + '</tr>'; }).join('') +
         '</tbody></table></div>';
     }
