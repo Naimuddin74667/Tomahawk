@@ -904,7 +904,9 @@ async function fbaGpBuildPlan(env, shipmentId) {
 // Returns { code } on success; throws with .halfFilled = true when SK's
 // reply shows a gatepass exists in UC (so we keep the plan and retry).
 async function fbaGpPushOne(env, facKey, shipmentId, items) {
-  const res = await fetch(skPushUrl(env), {
+  let res;
+  try {
+    res = await fetch(skPushUrl(env), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + env.SK_UC_API_KEY },
     body: JSON.stringify({
@@ -912,12 +914,22 @@ async function fbaGpPushOne(env, facKey, shipmentId, items) {
       reference: shipmentId, purpose: shipmentId, externalRef: 'FBA-' + shipmentId + '-' + facKey,
       items: items.map(i => ({ skuCode: i.sku, quantity: i.qty, inventoryType: 'GOOD_INVENTORY', unitPrice: 100 }))
     })
-  });
+    });
+  } catch (e) {
+    // Request may have reached SK/UC before the connection dropped → outcome unknown.
+    const err = new Error(facKey + ': could not reach SK\'s API (' + e.message + ') — check UC before retrying');
+    err.uncertain = true;
+    throw err;
+  }
   const data = await res.json().catch(() => ({}));
   const code = data && (data.gatepassCode || data.gatePassCode || data.code);
   if (res.ok && data.ok !== false && code) return String(code);
-  const err = new Error(facKey + ': ' + ((data && (data.error || data.message)) || ('HTTP ' + res.status)) + (code ? ' (gatepass ' + code + ' is half-filled in UC)' : ''));
+  const msg = String((data && (data.error || data.message)) || ('HTTP ' + res.status));
+  const err = new Error(facKey + ': ' + msg + (code ? ' (gatepass ' + code + ' is half-filled in UC)' : ''));
   err.halfFilled = !!code;
+  // Timeout / 5xx: UC may have created the gatepass without SK seeing the reply.
+  // Treat as "maybe exists" so the retry reuses the same plan + externalRef (SK dedupes on it).
+  err.uncertain = !code && (/timeout|timed out/i.test(msg) || res.status >= 500);
   throw err;
 }
 
@@ -987,14 +999,16 @@ async function handleFbaGatepass(act, body, url, env, user) {
 
   let g4Code = existing && existing.g4_code, e3Code = existing && existing.e3_code;
   const errors = [];
-  let halfFilled = false;
-  if (g4Items.length && !g4Code) { try { g4Code = await fbaGpPushOne(env, 'G4', shipmentId, g4Items); } catch (e) { errors.push(e.message); halfFilled = halfFilled || e.halfFilled; } }
-  if (e3Items.length && !e3Code) { try { e3Code = await fbaGpPushOne(env, 'E3', shipmentId, e3Items); } catch (e) { errors.push(e.message); halfFilled = halfFilled || e.halfFilled; } }
+  let halfFilled = false, uncertain = false;
+  if (g4Items.length && !g4Code) { try { g4Code = await fbaGpPushOne(env, 'G4', shipmentId, g4Items); } catch (e) { errors.push(e.message); halfFilled = halfFilled || e.halfFilled; uncertain = uncertain || !!e.uncertain; } }
+  if (e3Items.length && !e3Code) { try { e3Code = await fbaGpPushOne(env, 'E3', shipmentId, e3Items); } catch (e) { errors.push(e.message); halfFilled = halfFilled || e.halfFilled; uncertain = uncertain || !!e.uncertain; } }
   const done = Boolean((!g4Items.length || g4Code) && (!e3Items.length || e3Code));
   const status = done ? 'done' : 'partial';
   // Nothing exists in UC at all (SK echoes the code of any half-filled one) → forget the
   // attempt so the next try rebuilds the split from fresh stock.
-  if (!done && !g4Code && !e3Code && !halfFilled) {
+  // A timeout keeps the record (status 'partial') so a retry reuses the approved plan and
+  // the same externalRef — SK returns the existing gatepass instead of making a second one.
+  if (!done && !g4Code && !e3Code && !halfFilled && !uncertain) {
     // Nothing created at all — drop the record so the shipment goes back to "no gatepass".
     await env.DB.prepare('DELETE FROM fba_gp_push WHERE shipment_id = ?').bind(shipmentId).run();
     return json({ ok: false, error: 'UC push failed: ' + errors.join(' · ') });
@@ -1002,7 +1016,9 @@ async function handleFbaGatepass(act, body, url, env, user) {
   await env.DB.prepare(`UPDATE fba_gp_push SET status=?, g4_code=?, e3_code=?, last_error=?, updated_at=datetime('now') WHERE shipment_id=?`)
     .bind(status, g4Code || null, e3Code || null, errors.length ? errors.join(' · ').slice(0, 500) : null, shipmentId).run();
   return json({ ok: done, partial: !done, g4Code: g4Code || null, e3Code: e3Code || null, hold,
-    error: done ? null : 'Only part was created — ' + errors.join(' · ') + '. Press Create again to retry the rest.' });
+    error: done ? null : (uncertain && !halfFilled
+      ? 'UC did not reply in time — ' + errors.join(' · ') + '. Check UC for this shipment, then press Create again (it will not make a duplicate).'
+      : 'Only part was created — ' + errors.join(' · ') + '. Press Create again to retry the rest.') });
 }
 
 // Bundle (parent) SKU codes from uc_bundle_composition.
