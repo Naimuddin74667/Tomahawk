@@ -1229,7 +1229,6 @@ html[data-theme="light"] { --todo: #ECECE6; --todo-ink: #8A8A83; }
 .ap-due { font-size: 11px; font-weight: 700; color: var(--hero-deep); }
 .ap-next { font-size: 11px; font-weight: 600; color: var(--text2); }
 .ap-fixed td, .ap-fixed th { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.ap-card.po-due b { color: #dc2626; }
 .po-st { font-size: 11.5px; font-weight: 700; }
 .po-st.amber { color: var(--hero-deep); } .po-st.green { color: var(--green); } .po-st.red { color: #dc2626; }
 /* Create Approval wizard */
@@ -1634,24 +1633,22 @@ body.cc-fit .an-tbl.case-table td { padding-top: 4px; padding-bottom: 4px; verti
     document.getElementById('ap-n-pending').textContent = rows.pending.length;
     document.getElementById('ap-n-approved').textContent = rows.approved.length;
     // Pending PO rows come from the PO module below (window.CC_PO); today's first, then oldest
-    var po = window.CC_PO || { items: [], due: function () { return false; } };
-    rows.po = po.items.slice().sort(function (a, b) { return (po.due(b) - po.due(a)) || (ts(a.created_at) - ts(b.created_at)); });
+    var po = window.CC_PO || { items: [] };
+    rows.po = po.items.slice().sort(function (a, b) { return ts(a.created_at) - ts(b.created_at); });   // oldest first
     document.getElementById('ap-updated').textContent = 'Outwards from 01 Dec 2026 · daily cut-off 12:00 pm' + (cutLabel ? ' (due now = booked before ' + cutLabel + ')' : '') + ' · updated ' + new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' });
     show();
   }
 
   function cols() {
     if (view === 'po') {
-      var due = (window.CC_PO || {}).due || function () { return false; };
       return [['Request', function (o) { return '<b>' + esc(o.claim_id || o.order_id) + '</b>'; }, 'claim_id'],
         ['Customer', function (o) { return esc(o.name || '—'); }, 'name'],
         ['Type', function (o) { return esc(o.case_type || '—'); }, 'case_type'],
         ['UC SKU', function (o) { return esc(o.uc_sku); }, 'uc_sku'],
         ['Qty', function (o) { return esc(o.qty); }, 'qty', 1],
         ['Condition', function (o) { return o.inv_type === 'BAD' ? '<b style="color:#dc2626">Bad</b>' : '<b style="color:var(--green)">Good</b>'; }, null],
-        ['Received', function (o) { return when(ts(o.created_at)); }, null],
-        ['PO', function (o) { return due(o) ? '<span class="ap-due">Today</span>' : '<span class="ap-next">Tomorrow</span>'; }, null]]
-        .map(function (c, i) { c.w = [14, 18, 11, 27, 5, 8, 10, 7][i]; return c; });
+        ['Received', function (o) { return when(ts(o.created_at)); }, null]]
+        .map(function (c, i) { c.w = [15, 20, 12, 30, 5, 8, 10][i]; return c; });
     }
     var base = [['Shipment', function (o) { return '<b>' + esc(o.order_id) + '</b>'; }, 'order_id'],
       ['Request', function (o) { return esc(o.claim_id || '—'); }, 'claim_id'],
@@ -1936,9 +1933,8 @@ body.cc-fit .an-tbl.case-table td { padding-top: 4px; padding-bottom: 4px; verti
 // ══════════════════════════════════════════════════════════════════
 // PURCHASE ORDERS (05-Dec-2026) — units received back from customers.
 // Dashboard "Received" records each unit (UC SKU, qty, Good/Bad; FOC none,
-// Repair always Bad). After the 4:30 PM IST cut-off, Create PO puts the
-// ticked units on today's PO (CCR/DDMMYY) — the Worker makes it itself at
-// 7:00 PM if nobody clicked. SK's script then does PO → GRN in UC; QC +
+// Repair always Bad). Create PO puts the ticked units on today's PO
+// (CCR/DDMMYY) any time of day — by hand only, one PO a day. SK's script then does PO → GRN in UC; QC +
 // putaway in Uniware, then "Putaway done" here lets the script check it.
 // ══════════════════════════════════════════════════════════════════
 (function () {
@@ -1953,20 +1949,16 @@ body.cc-fit .an-tbl.case-table td { padding-top: 4px; padding-bottom: 4px; verti
   var canEdit = function () { return window.TM_ROLE === 'admin' || window.TM_ROLE === 'manager'; };
   var ST = { queued: ['Waiting for UC push', 'amber'], pushing: ['Being pushed to UC', 'amber'], partial: ['PO + GRN done — putaway pending', 'amber'],
              pushed: ['Done in UC', 'green'], failed: ['UC push failed', 'red'] };
-  // Due = added before today's 4:30 PM cut-off (goes on today's PO); later = tomorrow's
-  function afterCut() { return P.cut && Date.now() >= P.cut; }
-  function due(it) { return P.cut && ts(it.created_at) < P.cut; }
+  // No cut-off (05-Dec-2026): every waiting unit can go on the PO, any time of day
+  function due() { return true; }
 
   async function load() {
     var res = await get('ccInwardList&pending=1&batches=1').catch(function () { return null; });
     if (!res || !res.ok) return false;
     // One row per unit (order ID) — safety net against duplicate rows from the Worker
     var seen = {}; P.items = (res.items || []).filter(function (it) { if (seen[it.order_id]) return false; seen[it.order_id] = 1; return true; });
-    P.batches = res.batches || []; P.cut = ts(res.cutoff_utc);
-    var n = P.items.length, dueN = P.items.filter(due).length;
-    document.getElementById('ap-n-po').textContent = n;
-    // Units due and still no PO after 4:30 PM → red count (auto PO at 7 PM if nobody clicks)
-    document.getElementById('ap-po-card').classList.toggle('po-due', afterCut() && dueN > 0);
+    P.batches = res.batches || []; P.todayNo = res.today_po || '';
+    document.getElementById('ap-n-po').textContent = P.items.length;
     window.CC_PO = { items: P.items, due: due };   // the Pending PO card lists these in the main panel
     window.dispatchEvent(new Event('ccpo'));
     return true;
@@ -1981,23 +1973,23 @@ body.cc-fit .an-tbl.case-table td { padding-top: 4px; padding-bottom: 4px; verti
   }
   function render() {
     document.querySelectorAll('[data-po]').forEach(function (b) { b.classList.toggle('on', b.dataset.po === P.tab); });
-    document.getElementById('po-sub').textContent = 'Cut-off 4:30 PM · Create PO after it · made automatically at 7:00 PM if nobody clicks · one PO a day (CCR/DDMMYY)';
-    var today = P.batches.filter(function (b) { return b.cutoff_at && ts(b.cutoff_at) === P.cut; })[0];
+    document.getElementById('po-sub').textContent = 'Tick the units and create the PO any time · made by hand only · one PO a day (CCR/DDMMYY)';
+    var today = P.batches.filter(function (b) { return b.batch_no === P.todayNo; })[0];
     if (P.tab === 'pending') {
       var rows = P.items.slice().sort(function (a, b) { return (due(b) - due(a)) || (ts(a.created_at) - ts(b.created_at)); });
       body.innerHTML = !rows.length ? '<p>No units waiting — everything received is on a PO.</p>' :
-        '<div class="cw-scroll"><table class="cw-tbl"><thead><tr><th style="width:34px"><input type="checkbox" id="po-all"></th><th>Request / Customer</th><th>Type</th><th>UC SKU</th><th style="width:50px">Qty</th><th>Condition</th><th>Received</th><th>PO</th></tr></thead><tbody>' +
+        '<div class="cw-scroll"><table class="cw-tbl"><thead><tr><th style="width:34px"><input type="checkbox" id="po-all"></th><th>Request / Customer</th><th>Type</th><th>UC SKU</th><th style="width:50px">Qty</th><th>Condition</th><th>Received</th></tr></thead><tbody>' +
         rows.map(function (it) {
           return '<tr><td><input type="checkbox" class="po-sel" data-id="' + esc(it.order_id) + '"' + (P.sel[it.order_id] ? ' checked' : '') + (due(it) ? '' : ' disabled') + '></td>' +
             '<td><b>' + esc(it.claim_id || it.order_id) + '</b><div style="font-size:11px;color:var(--text2)">' + esc(it.name || '') + '</div></td>' +
             '<td>' + esc(it.case_type) + '</td><td>' + esc(it.uc_sku) + '</td><td>' + esc(it.qty) + '</td>' +
             '<td>' + (it.inv_type === 'BAD' ? '<b style="color:#dc2626">Bad</b>' : '<b style="color:var(--green)">Good</b>') + '</td>' +
-            '<td>' + when(ts(it.created_at)) + '</td><td>' + (due(it) ? '<span class="ap-due">Today</span>' : '<span class="ap-next">Tomorrow</span>') + '</td></tr>'; }).join('') +
-        '</tbody></table></div><div class="pay-hint" style="font-size:12px;color:var(--text2);margin-top:8px">Untick a unit to keep it for tomorrow’s PO. To change SKU / Good-Bad, use Edit on the case in the Dashboard.</div>';
+            '<td>' + when(ts(it.created_at)) + '</td></tr>'; }).join('') +
+        '</tbody></table></div><div class="pay-hint" style="font-size:12px;color:var(--text2);margin-top:8px">Untick a unit to keep it for a later PO. To change SKU / Good-Bad, use Edit on the case in the Dashboard.</div>';
       var n = Object.keys(P.sel).filter(function (k) { return P.sel[k]; }).length;
-      var note = today ? 'Today’s PO ' + today.batch_no + ' is already created' : !afterCut() ? 'Create PO opens after 4:30 PM' : n + ' unit(s) ticked';
+      var note = today ? 'Today’s PO ' + today.batch_no + ' is already created — the rest go on tomorrow’s' : n + ' unit(s) ticked';
       foot.innerHTML = '<span style="font-size:12px;color:var(--text2)">' + esc(note) + '</span><span style="flex:1"></span>' +
-        '<button class="btn-confirm-yes" id="po-go"' + (today || !afterCut() || !n || !canEdit() ? ' disabled' : '') + '>Create PO &amp; download PDF</button>';
+        '<button class="btn-confirm-yes" id="po-go"' + (today || !n || !canEdit() ? ' disabled' : '') + '>Create PO &amp; download PDF</button>';
       var all = document.getElementById('po-all');
       if (all) { all.checked = n && n === rows.filter(due).length; all.addEventListener('change', function () { rows.filter(due).forEach(function (it) { P.sel[it.order_id] = all.checked; }); render(); }); }
       body.querySelectorAll('.po-sel').forEach(function (c) { c.addEventListener('change', function () { P.sel[c.dataset.id] = c.checked; render(); }); });
@@ -2027,7 +2019,7 @@ body.cc-fit .an-tbl.case-table td { padding-top: 4px; padding-bottom: 4px; verti
   }
   async function createPo() {
     var ids = Object.keys(P.sel).filter(function (k) { return P.sel[k]; });
-    if (!confirm('Create today’s purchase order with ' + ids.length + ' unit(s)?\n\nUnticked units stay for tomorrow. Only one PO a day.')) return;
+    if (!confirm('Create today’s purchase order with ' + ids.length + ' unit(s)?\n\nUnticked units stay for a later PO. Only one PO a day.')) return;
     var go = document.getElementById('po-go'); go.disabled = true; go.textContent = 'Creating…';
     try {
       var r = await post('ccInwardCreatePo', { order_ids: ids });

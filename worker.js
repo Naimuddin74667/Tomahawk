@@ -1576,7 +1576,7 @@ const ACTION_TIERS = {
   ccEmailForwardOrder: 'manager_up',
   // — Reverse pickup: mark a parcel as received at the warehouse. —
   delhiveryMarkReceived: 'manager_up', delhiveryMarkRefunded: 'manager_up',
-  // — CC inward (05-Dec-2026): received units → one daily UC PO (CCR/DDMMYY) at 4:30 PM IST. —
+  // — CC inward (05-Dec-2026): received units → one UC PO a day (CCR/DDMMYY), made by hand from Approvals. —
   ccInwardList: 'viewer_read', ccInwardSave: 'manager_up', ccInwardRemove: 'manager_up',
   ccInwardPutawayDone: 'manager_up', ccInwardManualDone: 'manager_up', ccInwardCreatePo: 'manager_up', ccInwardRunBatch: 'admin_only',
   // SK's UC script — gated by the X-Health-Token header inside each handler (like rsv_ucClaim).
@@ -2176,8 +2176,8 @@ export default {
 
       // ══ CC INWARD (05-Dec-2026) ═══════════════════════════════════════
       // Customer Care "Received" → the unit is queued here (UC SKU, qty, GOOD/BAD).
-      // After the 4:30 PM IST cut-off, Create PO (Approvals) puts the ticked units on ONE
-      // batch = one UC PO (CCR/DDMMYY); the cron does it at 7:00 PM if nobody clicked. SK's script claims the batch, makes PO → GRN (→ putaway),
+      // Create PO (Approvals) puts the ticked units on ONE batch = one UC PO (CCR/DDMMYY),
+      // any time of day, by hand only (no cut-off, nothing automatic). SK's script claims the batch, makes PO → GRN (→ putaway),
       // and reports back — same pattern as the Returns Upload push.
       //   FOC: no inward · Repair: always BAD · Replacement / Refund: GOOD or BAD.
       if (act && /^ccInward|^ccin_/.test(act)) {
@@ -2205,10 +2205,10 @@ export default {
             const o = Object.assign({}, r, { name: sh.name || '' }); delete o.payload_json; return o; });
           const batches = url.searchParams.get('batches')
             ? ((await env.DB.prepare("SELECT * FROM cc_inward_batches WHERE uc_status <> 'empty' ORDER BY created_at DESC LIMIT 30").all()).results || []) : undefined;
-          return json({ ok: true, items, batches, cutoff: CC_INWARD_CUTOFF_TEXT, auto: CC_INWARD_AUTO_TEXT, cutoff_utc: ccInwardCutoff(Date.now()).txt });
+          return json({ ok: true, items, batches, today_po: ccInwardCutoff(Date.now()).no });
         }
 
-        // Create PO (Approvals page): the ticked units → today's PO. Only after 4:30 PM IST, once a day.
+        // Create PO (Approvals page): the ticked units → today's PO. Any time of day, once a day.
         if (act === 'ccInwardCreatePo') {
           const ids = (Array.isArray(b.order_ids) ? b.order_ids : []).map(x => String(x).trim()).filter(Boolean);
           if (!ids.length) return json({ ok: false, error: 'Tick at least one unit' }, 400);
@@ -2252,9 +2252,9 @@ export default {
           return json({ ok: true });
         }
 
-        // Admin: build today's batch now (normally the 4:30 PM cron does it). force=true ignores the time.
+        // Admin: put every waiting unit on today's PO (same as Create PO with all ticked).
         if (act === 'ccInwardRunBatch') {
-          return json(await ccInwardBuildBatch(env, Date.now(), { by: await who(), auto: true }));
+          return json(await ccInwardBuildBatch(env, Date.now(), { by: await who() }));
         }
 
         // SK's script: hand out queued batches (max 5), each marked 'pushing' in the same step.
@@ -6084,7 +6084,7 @@ export default {
             return json({ ok: true });
           }
           if (!r.meta || !r.meta.changes) return json({ ok: false, error: 'No booked reverse pickup with that Order ID' }, 404);
-          // CC inward (05-Dec-2026): queue the unit for today's 4:30 PM UC PO. Parcel is Received
+          // CC inward (05-Dec-2026): queue the unit for the next UC PO (Create PO). Parcel is Received
           // either way — if the inward fails, the Dashboard shows "Add to PO" on the case.
           let inward = null;
           if (body.inward) {
@@ -6741,9 +6741,6 @@ export default {
           addWaHistory(env.DB, { kind: 'error', reason: 'Slot ' + waSlot + ' check crashed', errors: err.message })
         ]).catch(() => {})));
     }
-    // CC inward — if nobody clicked Create PO, make today's PO (CCR/DDMMYY) at 7:00 PM IST. */15 ticks.
-    ctx.waitUntil(ccInwardBuildBatch(env, event.scheduledTime || Date.now(), { auto: true })
-      .catch(err => console.error('cc inward batch:', err.message)));
     // Service requests — email the customer as the courier / warehouse moves
     // their case on (picked up, reached us, sent back, delivered). */15 ticks.
     ctx.waitUntil(srMilestoneEmails(env).catch(err => console.error('service request milestones:', err.message)));
@@ -13651,10 +13648,9 @@ async function ensureUcSkuCacheTable(DB) {
 // ══════════════════════════════════════════════════════════════════
 // ══ CC INWARD (05-Dec-2026) ═══════════════════════════════════════════
 // Units received back from customers (Customer Care "Received") wait in
-// cc_inward_items; the 4:30 PM IST cron puts them on one daily batch
+// cc_inward_items; Create PO on Approvals puts the ticked ones on one daily batch
 // (cc_inward_batches, batch_no CCR/DDMMYY) = one UC purchase order made by
 // SK's script (PO → GRN → putaway in E3). One row per reverse leg.
-const CC_INWARD_CUTOFF_TEXT = '4:30 PM IST';
 async function ensureCcInwardTables(DB) {
   await DB.prepare(`CREATE TABLE IF NOT EXISTS cc_inward_items (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -13666,11 +13662,11 @@ async function ensureCcInwardTables(DB) {
     inv_type    TEXT NOT NULL,          -- GOOD | BAD
     added_by    TEXT,
     created_at  TEXT DEFAULT (datetime('now')),
-    batch_no    TEXT                    -- NULL = waiting for the next 4:30 PM batch
+    batch_no    TEXT                    -- NULL = waiting for the next PO
   )`).run();
   await DB.prepare(`CREATE TABLE IF NOT EXISTS cc_inward_batches (
     batch_no        TEXT PRIMARY KEY,   -- CCR/DDMMYY — also the UC PO number
-    cutoff_at       TEXT,               -- UTC text of the 4:30 PM IST cut-off
+    cutoff_at       TEXT,               -- UTC text of when the PO was created
     created_at      TEXT DEFAULT (datetime('now')),
     unit_count      INTEGER DEFAULT 0,
     total_qty       INTEGER DEFAULT 0,
@@ -13709,43 +13705,35 @@ async function ccInwardUpsert(DB, orderId, inp, who) {
   return { ok: true, order_id: oid, uc_sku: sku, qty, inv_type: inv, case_type: caseType };
 }
 
-// Daily PO. Cut-off 4:30 PM IST (11:00 UTC): a day's PO takes units added
-// before today's cut-off (later ones roll to tomorrow). Made by "Create PO"
-// on the Approvals page (ticked units only, after 4:30 PM), or automatically
-// at 7:00 PM IST if nobody clicked (all waiting units). One PO a day.
-const CC_INWARD_AUTO_TEXT = '7:00 PM IST';
+// PO is made by hand only (05-Dec-2026): "Create PO" on the Approvals page puts the
+// ticked units on a PO any time of day — no cut-off, nothing automatic. One PO a
+// day (CCR/DDMMYY = today's IST date; SK's job also refuses a second one).
+const CC_INWARD_AUTO_TEXT = 'manual only';
 function ccInwardCutoff(nowMs) {
   const ist = new Date(nowMs + 330 * 60000), p2 = n => String(n).padStart(2, '0');
-  const cut = Date.UTC(ist.getUTCFullYear(), ist.getUTCMonth(), ist.getUTCDate(), 11, 0, 0);
-  return { ms: cut, auto: cut + 150 * 60000, txt: new Date(cut).toISOString().replace('T', ' ').slice(0, 19),
+  return { txt: new Date(nowMs).toISOString().replace('T', ' ').slice(0, 19),
            no: 'CCR/' + p2(ist.getUTCDate()) + p2(ist.getUTCMonth() + 1) + String(ist.getUTCFullYear()).slice(2) };
 }
-// opts: { orderIds?: [...] (Create PO — only these), by, auto: true (cron / admin — all waiting) }
+// opts: { orderIds: [...] ticked units (Create PO) — or none (admin: all waiting), by }
 async function ccInwardBuildBatch(env, nowMs, opts) {
   const DB = env.DB, o = opts || {};
   await ensureCcInwardTables(DB);
+  if (!o.by) return { ok: true, skipped: 'manual only' };   // never automatic
   const c = ccInwardCutoff(nowMs);
-  if (nowMs < c.ms) return { ok: !o.orderIds, error: 'Create PO opens after 4:30 PM', skipped: 'before 4:30 PM IST' };
-  if (o.auto && !o.by && nowMs < c.auto) return { ok: true, skipped: 'waiting for Create PO until 7:00 PM IST' };
   const exists = await DB.prepare('SELECT uc_status FROM cc_inward_batches WHERE batch_no = ?').bind(c.no).first();
-  if (exists && exists.uc_status !== 'empty') return { ok: !o.orderIds, error: 'Today\'s PO ' + c.no + ' is already created', skipped: 'already built', batch_no: c.no };
-  let where = 'batch_no IS NULL AND created_at < ?', args = [c.txt];
-  if (o.orderIds) { where += ' AND order_id IN (' + o.orderIds.map(() => '?').join(',') + ')'; args = args.concat(o.orderIds); }
+  if (exists && exists.uc_status !== 'empty') return { ok: false, error: 'Today\'s PO ' + c.no + ' is already created — the rest go on tomorrow\'s PO', batch_no: c.no };
+  let where = 'batch_no IS NULL', args = [];
+  if (o.orderIds) { where += ' AND order_id IN (' + o.orderIds.map(() => '?').join(',') + ')'; args = o.orderIds.slice(); }
   const agg = await DB.prepare('SELECT COUNT(*) AS n, COALESCE(SUM(qty), 0) AS q FROM cc_inward_items WHERE ' + where).bind(...args).first();
-  if (!agg || !agg.n) {
-    if (o.orderIds) return { ok: false, error: 'None of the ticked units are waiting for a PO (received before 4:30 PM today)' };
-    if (!exists) await DB.prepare("INSERT OR IGNORE INTO cc_inward_batches (batch_no, cutoff_at, uc_status) VALUES (?, ?, 'empty')").bind(c.no, c.txt).run();
-    return { ok: true, skipped: 'no units waiting', batch_no: c.no };
-  }
-  const mode = o.orderIds ? 'manual' : 'auto', by = o.by || 'auto (7 PM)';
+  if (!agg || !agg.n) return { ok: false, error: 'None of the ticked units are waiting for a PO' };
   await DB.batch([
     DB.prepare('UPDATE cc_inward_items SET batch_no = ? WHERE ' + where).bind(c.no, ...args),
-    DB.prepare("INSERT INTO cc_inward_batches (batch_no, cutoff_at, unit_count, total_qty, uc_status, uc_requested_at, created_by, mode) VALUES (?, ?, ?, ?, 'queued', datetime('now'), ?, ?) " +
+    DB.prepare("INSERT INTO cc_inward_batches (batch_no, cutoff_at, unit_count, total_qty, uc_status, uc_requested_at, created_by, mode) VALUES (?, ?, ?, ?, 'queued', datetime('now'), ?, 'manual') " +
       "ON CONFLICT(batch_no) DO UPDATE SET cutoff_at = excluded.cutoff_at, unit_count = excluded.unit_count, total_qty = excluded.total_qty, uc_status = 'queued', " +
-      "uc_requested_at = datetime('now'), created_by = excluded.created_by, mode = excluded.mode").bind(c.no, c.txt, agg.n, agg.q, by, mode)
+      "uc_requested_at = datetime('now'), created_by = excluded.created_by, mode = 'manual'").bind(c.no, c.txt, agg.n, agg.q, o.by)
   ]);
   const items = (await DB.prepare('SELECT order_id, claim_id, case_type, uc_sku, qty, inv_type FROM cc_inward_items WHERE batch_no = ? ORDER BY id').bind(c.no).all()).results || [];
-  return { ok: true, batch_no: c.no, units: agg.n, qty: agg.q, by, mode, items };
+  return { ok: true, batch_no: c.no, units: agg.n, qty: agg.q, by: o.by, mode: 'manual', items };
 }
 
 async function ensureReturnsSlipsTable(DB) {
