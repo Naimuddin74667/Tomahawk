@@ -622,7 +622,7 @@ html .site-header { background: var(--tmh-bg); }
     azWarehouseMapSave: 'manager', azWarehouseMapDelete: 'manager',
     azLedgerDeleteAll: 'admin',
     amazonCheckFcEmails: 'manager', amazonSetFcStatus: 'manager', amazonDeleteFcLog: 'admin',
-    fbaGpCreate: 'manager', fbaGpConfirm: 'manager',
+    fbaGpCreate: 'manager', fbaGpConfirm: 'manager', fbaSkuSwap: 'manager',
     fbaSetCancelled: 'admin'
   };
   function actionAllowed(action, role) {
@@ -1993,7 +1993,10 @@ function fbaOpenDetail(shipmentId) {
       ? '<div class="fba-sub">Bundle: ' + st.children.map(function (k) { return fbaHtml(k.sku) + ' ×' + k.qty; }).join(', ') + '</div>' : '';
     return '<tr>' +
       '<td>' + fbaHtml(it.seller_sku) +
-        '<div class="fba-sub" style="' + (fbaIsBadUcSku(it.uc_sku) ? 'color:#ff8080;font-weight:700' : '') + '">' + (it.uc_sku ? '&rarr; ' + fbaHtml(it.uc_sku) : 'Not mapped to UC') + '</div>' + bundleKids + '</td>' +
+        '<div class="fba-sub" style="' + (fbaIsBadUcSku(it.uc_sku) ? 'color:#ff8080;font-weight:700' : '') + '">' + (it.uc_sku ? '&rarr; ' + fbaHtml(it.uc_sku) : 'Not mapped to UC') +
+          (it.swap ? ' <span style="color:var(--accent)" title="Swapped by ' + fbaHtml(it.swap.by) + ' \u00b7 this shipment only">(swapped from ' + fbaHtml(it.swap.from || '?') + ')</span>' : '') +
+          (window.TM_CAN_EDIT && fbaIsOpen(s) ? ' <button class="fba-icon-btn" onclick="fbaSkuSwapEdit(\'' + fcEsc(s.shipment_id) + '\', \'' + fcEsc(it.seller_sku) + '\')" title="Send a different UC SKU for this line (this shipment only)">&#8644;</button>' : '') +
+        '</div>' + bundleKids + '</td>' +
       '<td class="fba-mono">' + fbaHtml(it.fnsku || '—') + '</td>' +
       '<td class="c">' + fbaNum(it.shipped) + '</td>' +
       '<td class="c">' + (showRecv ? fbaNum(it.received) : '—') + '</td>' +
@@ -2003,6 +2006,63 @@ function fbaOpenDetail(shipmentId) {
   }).join('') || '<tr><td colspan="6" style="padding:2rem;text-align:center;color:var(--muted);font-size:11px">No SKU lines from Amazon yet.</td></tr>';
 
   document.getElementById('fbaItemsModal').classList.add('show');
+}
+
+// ── Per-shipment UC SKU swap (5 Dec 2026) ──
+// Review screen: one chip per Amazon SKU line with a ⇄ to swap its UC SKU.
+function fbaGpSwapRow(shipmentId) {
+  var s = _fbaRows.find(function (r) { return r.shipment_id === shipmentId; });
+  if (!s || !window.TM_CAN_EDIT || !(s.items || []).length) return '';
+  return '<div style="margin-top:.8rem;font-size:11px;color:var(--muted)">Send a different UC SKU (this shipment only): ' +
+    s.items.map(function (it) {
+      return '<span class="fba-chip" style="cursor:pointer;margin:2px" onclick="fbaSkuSwapEdit(\'' + fcEsc(shipmentId) + '\', \'' + fcEsc(it.seller_sku) + '\', true)" title="Swap UC SKU">' +
+        fbaHtml(it.seller_sku) + ' &rarr; ' + fbaHtml(it.uc_sku || '?') + (it.swap ? ' (swapped)' : '') + ' &#8644;</span>';
+    }).join('') + '</div>';
+}
+// fromReview=true → reopen the Create Gatepass review after saving so the split is rebuilt.
+function fbaSkuSwapEdit(shipmentId, sellerSku, fromReview) {
+  var s = _fbaRows.find(function (r) { return r.shipment_id === shipmentId; });
+  var it = s && (s.items || []).find(function (x) { return x.seller_sku === sellerSku; });
+  if (!it) return;
+  var orig = it.swap ? it.swap.from : it.uc_sku;
+  var ov = document.createElement('div');
+  ov.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.55);display:flex;align-items:center;justify-content:center;z-index:9999;padding:20px';
+  ov.innerHTML = '<div style="background:var(--surface,#fff);color:var(--text,#111);border:1px solid var(--border,#ddd);border-radius:12px;padding:22px;width:100%;max-width:440px">' +
+    '<div style="font-weight:800;font-size:16px;margin-bottom:4px">Swap UC SKU</div>' +
+    '<div style="font-size:12px;color:var(--muted);margin-bottom:14px">' + fbaHtml(shipmentId) + ' \u00b7 ' + fbaHtml(sellerSku) + '<br>Normally: <span class="fba-mono">' + fbaHtml(orig || '—') + '</span> \u00b7 applies to this shipment only</div>' +
+    '<label style="font-size:11px;font-weight:700;color:var(--muted)">Send this UC SKU instead</label>' +
+    '<input id="fba-sw-sku" type="text" value="' + fbaHtml(it.swap ? it.uc_sku : '') + '" placeholder="e.g. TCS-8A_1.5Ah-2B" style="width:100%;margin:4px 0 16px;padding:8px 10px;font-size:13px">' +
+    '<div style="display:flex;justify-content:flex-end;gap:8px">' +
+    (it.swap ? '<button class="btn btn-secondary btn-sm" style="width:auto;margin-right:auto" data-x="clear">Remove swap</button>' : '') +
+    '<button class="btn btn-secondary btn-sm" style="width:auto" data-x="close">Cancel</button>' +
+    '<button class="btn btn-sm" style="width:auto;background:var(--accent);color:#181818" data-x="save">Save</button></div></div>';
+  document.body.appendChild(ov);
+  ov.querySelector('#fba-sw-sku').focus();
+  ov.addEventListener('click', function (e) {
+    var x = e.target.getAttribute('data-x');
+    if (x === 'close') return ov.remove();
+    if (x !== 'save' && x !== 'clear') return;
+    var sku = ov.querySelector('#fba-sw-sku').value.trim();
+    if (x === 'save' && !sku) return toast('Enter a UC SKU', 'err');
+    e.target.disabled = true;
+    var body = x === 'clear' ? { action: 'fbaSkuSwap', shipment_id: shipmentId, seller_sku: sellerSku, clear: true }
+      : { action: 'fbaSkuSwap', shipment_id: shipmentId, seller_sku: sellerSku, uc_sku: sku, orig_uc_sku: orig || '' };
+    fetch(getWorkerBase() + '?action=fbaSkuSwap', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+      .then(function (r) { return r.json(); })
+      .then(function (res) {
+        if (!res.ok) throw new Error(res.error || 'Save failed');
+        ov.remove();
+        // Update the row in place so the review chips are right before the reload lands
+        if (x === 'clear') { it.uc_sku = orig; delete it.swap; }
+        else { it.uc_sku = res.uc_sku; it.swap = { from: orig || '', by: res.by || '', at: '' }; }
+        toast(x === 'clear' ? 'Swap removed' : 'Will send ' + res.uc_sku + ' for ' + sellerSku, 'ok');
+        if (s.gatepasses.length) toast('UC gatepass already exists \u2014 change it in UC by hand', 'info', 6000);
+        fbaCloseDetail();
+        fbaLoad();
+        if (fromReview) setTimeout(function () { fbaGpOpen(shipmentId); }, 300);
+      })
+      .catch(function (er) { e.target.disabled = false; toast(er.message, 'err'); });
+  });
 }
 
 // GP From (G4/E3) column — units of each shipment line on the G4 / E3 gatepass.
@@ -2436,7 +2496,7 @@ function fbaGpRender(d, notice) {
     '<table class="fba-table fba-table-sm"><thead><tr><th>UC SKU ← Amazon SKU</th><th class="c">Need</th><th class="c">Qty/Box</th>' +
     '<th class="c">G4 free</th><th class="c">E3 free</th><th class="c">G4</th><th class="c">E3</th><th class="c">Hold</th></tr></thead><tbody>' +
     (rows || '<tr><td colspan="8" style="padding:1.5rem;text-align:center;color:var(--muted)">No line can go on a gatepass.</td></tr>') + '</tbody></table>' +
-    fbaHoldHtml(d.hold) +
+    fbaHoldHtml(d.hold) + fbaGpSwapRow(d.shipment.id) +
     '<div style="display:flex;gap:.6rem;align-items:center;flex-wrap:wrap;margin-top:.9rem;font-size:11px;color:var(--muted)">UC CSV:' +
       '<input id="fbaGpCodeG4" placeholder="G4 gatepass code (optional)" style="width:190px;font-size:11px;padding:4px 8px">' +
       '<button class="btn btn-secondary btn-sm" style="width:auto" onclick="fbaGpCsv(\'G4\')"' + (t.g4 ? '' : ' disabled') + '>&#11015; G4 CSV</button>' +

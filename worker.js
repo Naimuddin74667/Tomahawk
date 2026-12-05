@@ -587,6 +587,28 @@ async function ensureFbaCancelTable(DB) {
   )`).run();
 }
 
+// Per-shipment UC SKU swap (5 Dec 2026): send a different UC SKU for one
+// Amazon SKU line of one shipment (e.g. TCS-8A_1.5Ah-2B instead of TCS-8A_2B-2Ah).
+// Applies to that shipment only — gatepass plan, stock, GP checks, pack sheet.
+async function ensureFbaSkuSwapTable(DB) {
+  await DB.prepare(`CREATE TABLE IF NOT EXISTS fba_sku_swap (
+    shipment_id TEXT NOT NULL,
+    seller_sku  TEXT NOT NULL,
+    uc_sku      TEXT NOT NULL,
+    orig_uc_sku TEXT,
+    swapped_by  TEXT,
+    swapped_at  TEXT DEFAULT (datetime('now')),
+    PRIMARY KEY (shipment_id, seller_sku)
+  )`).run();
+}
+async function fbaSkuSwaps(DB, shipmentId) {
+  await ensureFbaSkuSwapTable(DB);
+  const q = shipmentId
+    ? DB.prepare('SELECT * FROM fba_sku_swap WHERE shipment_id = ?').bind(shipmentId)
+    : DB.prepare('SELECT * FROM fba_sku_swap');
+  return (await q.all()).results || [];
+}
+
 async function fbaTrackerData(env, opts) {
   opts = opts || {};
   await ensureFbaTrackerTable(env.DB);
@@ -696,6 +718,7 @@ async function fbaTrackerData(env, opts) {
   await ensureFbaCancelTable(env.DB);
   const manCancel = new Map(((await env.DB.prepare('SELECT * FROM fba_manual_cancel').all()).results || []).map(a => [a.shipment_id, a]));
   const stageMap = await loadAmazonFbaStageMap(env.DB);
+  const swapOf = new Map((await fbaSkuSwaps(env.DB)).map(w => [w.shipment_id + '|' + w.seller_sku, w]));
 
   // Bundle stock = how many full bundles the children allow, per warehouse.
   function stockFor(ucSku) {
@@ -714,7 +737,12 @@ async function fbaTrackerData(env, opts) {
   const shipments = [...saved.values()].map(r => {
     let items = [];
     try { items = JSON.parse(r.items_json || '[]'); } catch (e) {}
-    items = items.map(it => Object.assign({}, it, { stock: it.uc_sku ? stockFor(it.uc_sku) : null }));
+    items = items.map(it => {
+      const sw = swapOf.get(r.shipment_id + '|' + it.seller_sku);
+      const uc = sw ? sw.uc_sku : it.uc_sku;
+      return Object.assign({}, it, { uc_sku: uc, stock: uc ? stockFor(uc) : null },
+        sw ? { swap: { from: it.uc_sku || sw.orig_uc_sku || '', by: sw.swapped_by || '', at: sw.swapped_at || '' } } : {});
+    });
     const appt = apptOf.get(r.shipment_id) || null;
     const st = stageMap.get(r.shipment_id) || null;
     return {
@@ -849,6 +877,7 @@ async function fbaGpBuildPlan(env, shipmentId) {
         sellerSkus.map(s => '"' + encodeURIComponent(s.replace(/"/g, '\\"')) + '"').join(',') + ')')
     : [];
   const ucOf = new Map(mapRows.map(m => [m.seller_sku, m.uniware_sku]));
+  (await fbaSkuSwaps(env.DB, shipmentId)).forEach(w => ucOf.set(w.seller_sku, w.uc_sku));  // per-shipment swaps win
   const stockOf = new Map(((invData && invData.rows) || []).map(r => [r.skuCode, r]));
   const bundleOf = new Map();
   bundleRows.forEach(b => {
@@ -1404,6 +1433,7 @@ const ACTION_TIERS = {
   lcVlddLoad: 'viewer_read', lcVlddTag: 'manager_up', lcVlddGpMark: 'manager_up', lcVlddGpCreate: 'manager_up',
   // Linkings review (01-Dec-2026): Amazon XDQP seller SKU ↔ UC SKU, battery check + confirm
   lcLinkLoad: 'viewer_read', lcLinkConfirm: 'manager_up',
+  fbaSkuSwap: 'manager_up', // per-shipment UC SKU swap for one Amazon SKU line
   fbaSetCancelled: 'admin_only', // admin marks an FBA shipment cancelled (or undo)
   fbaGpConfirm: 'manager_up', // confirm UC gatepasses are right despite a qty/SKU mismatch
   // — FBA Tracker auto gatepass: plan = read-only preview of the G4/E3/Hold
@@ -2124,6 +2154,31 @@ export default {
       if (fbaGpResp) return fbaGpResp;
 
       // FBA Tracker writes (sent as POST) — kept outside the GET-only block so they're reachable.
+      // ── FBA TRACKER — swap the UC SKU of one Amazon SKU line, this shipment only ──
+      // body: { shipment_id, seller_sku, uc_sku, orig_uc_sku } · clear:true removes the swap
+      if (act === 'fbaSkuSwap') {
+        await ensureFbaSkuSwapTable(env.DB);
+        const sid = String((body && body.shipment_id) || '').trim().toUpperCase();
+        const ss = String((body && body.seller_sku) || '').trim();
+        if (!/^FBA[0-9A-Z]{9}$/.test(sid) || !ss) return json({ ok: false, error: 'shipment_id and seller_sku required' }, 400);
+        if (body && body.clear) {
+          await env.DB.prepare('DELETE FROM fba_sku_swap WHERE shipment_id = ? AND seller_sku = ?').bind(sid, ss).run();
+          return json({ ok: true, cleared: true });
+        }
+        const uc = String((body && body.uc_sku) || '').trim();
+        if (!uc) return json({ ok: false, error: 'UC SKU required' }, 400);
+        if (/^(block|unlinked)/i.test(uc)) return json({ ok: false, error: uc + ' is a placeholder SKU' }, 400);
+        // Must be a real, enabled UC SKU
+        const rows = await supabaseGetAll(env, 'uc_item_types?select=sku,enabled&sku=eq.' + encodeURIComponent(uc));
+        if (!rows.length) return json({ ok: false, error: uc + ' not found in UC' }, 400);
+        if (rows[0].enabled === false) return json({ ok: false, error: uc + ' is disabled in UC — enable it first' }, 400);
+        const who = (authResult && authResult.user && (authResult.user.display_name || authResult.user.username)) || '';
+        await env.DB.prepare(`INSERT INTO fba_sku_swap (shipment_id, seller_sku, uc_sku, orig_uc_sku, swapped_by, swapped_at)
+          VALUES (?, ?, ?, ?, ?, datetime('now')) ON CONFLICT(shipment_id, seller_sku) DO UPDATE SET uc_sku = excluded.uc_sku,
+          swapped_by = excluded.swapped_by, swapped_at = datetime('now')`).bind(sid, ss, rows[0].sku, String((body && body.orig_uc_sku) || ''), who).run();
+        return json({ ok: true, uc_sku: rows[0].sku, by: who });
+      }
+
       // ── FBA TRACKER — confirm a gatepass mismatch (or clear with clear:true) ──
       if (act === 'fbaGpConfirm') {
         await ensureFbaGpConfirmTable(env.DB);
