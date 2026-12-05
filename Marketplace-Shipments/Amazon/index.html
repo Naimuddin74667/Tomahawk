@@ -1199,7 +1199,7 @@ html .site-header { background: var(--tmh-bg); }
       <thead>
         <tr>
           <th>Amazon SKU &rarr; UC SKU</th><th>FNSKU</th><th class="c">Shipment Qty</th><th class="c">Recv.</th><th class="c">Diff</th>
-          <th class="c" title="Available now in UC, G4 / E3 (bundles: how many full sets the child SKUs allow)">Stock Left (G4/E3)</th>
+          <th class="c" title="Units of this line on the G4 / E3 gatepass (bundles: full sets the gatepass child SKUs make)">GP From (G4/E3)</th>
         </tr>
       </thead>
       <tbody id="fba-di-body"></tbody>
@@ -1966,13 +1966,12 @@ function fbaOpenDetail(shipmentId) {
   document.getElementById('fba-di-cancel').innerHTML = fbaCancelHtml(s);
 
   var showRecv = s._stage === 'fc' || s._stage === 'closed';
+  var gpFrom = fbaGpFromMap(s);
   document.getElementById('fba-di-body').innerHTML = (s.items || []).map(function (it) {
     var diff = it.received - it.shipped;
     var st = it.stock;
     var bundleKids = st && st.bundle && st.children
       ? '<div class="fba-sub">Bundle: ' + st.children.map(function (k) { return fbaHtml(k.sku) + ' ×' + k.qty; }).join(', ') + '</div>' : '';
-    var stockShort = s._stage === 'created' && !s.gatepasses.length && st && (st.g4 + st.e3) < it.shipped;
-    var stockStyle = stockShort ? 'color:#ff8080;font-weight:700' : '';
     return '<tr>' +
       '<td>' + fbaHtml(it.seller_sku) +
         '<div class="fba-sub" style="' + (fbaIsBadUcSku(it.uc_sku) ? 'color:#ff8080;font-weight:700' : '') + '">' + (it.uc_sku ? '&rarr; ' + fbaHtml(it.uc_sku) : 'Not mapped to UC') + '</div>' + bundleKids + '</td>' +
@@ -1980,11 +1979,44 @@ function fbaOpenDetail(shipmentId) {
       '<td class="c">' + fbaNum(it.shipped) + '</td>' +
       '<td class="c">' + (showRecv ? fbaNum(it.received) : '—') + '</td>' +
       '<td class="c" style="' + (showRecv && diff < 0 ? 'color:#ff8080;font-weight:700' : showRecv && diff > 0 ? 'color:var(--accent);font-weight:700' : 'color:var(--muted)') + '">' + (showRecv && diff ? (diff > 0 ? '+' : '') + fbaNum(diff) : '—') + '</td>' +
-      '<td class="c" style="white-space:nowrap;' + stockStyle + '">' + (st ? fbaNum(st.g4) + ' <span style="color:var(--muted)">/</span> ' + fbaNum(st.e3) : '—') + '</td>' +
+      fbaGpFromCell(gpFrom, it) +
       '</tr>';
   }).join('') || '<tr><td colspan="6" style="padding:2rem;text-align:center;color:var(--muted);font-size:11px">No SKU lines from Amazon yet.</td></tr>';
 
   document.getElementById('fbaItemsModal').classList.add('show');
+}
+
+// GP From (G4/E3) column — units of each shipment line on the G4 / E3 gatepass.
+// Uses the same gatepass lines as the Pack Sheet. Bundles go on the gatepass as
+// child SKUs, so a bundle's count = full sets its children make; children shared
+// with other lines (e.g. a common battery) are skipped when a unique child exists.
+function fbaGpFromMap(s) {
+  var secs = fbaPackSections(s), m = { G4: {}, E3: {}, any: false };
+  secs.forEach(function (sec) {
+    sec.lines.forEach(function (l) { m[sec.fac][l.sku] = (m[sec.fac][l.sku] || 0) + (Number(l.qty) || 0); m.any = true; });
+  });
+  var use = {};
+  (s.items || []).forEach(function (it) {
+    var kids = it.stock && it.stock.bundle && it.stock.children ? it.stock.children.map(function (k) { return k.sku; }) : [it.uc_sku];
+    kids.forEach(function (k) { if (k) use[k] = (use[k] || 0) + 1; });
+  });
+  m.use = use;
+  return m;
+}
+function fbaGpFromUnits(m, fac, it) {
+  var q = m[fac];
+  if (!(it.stock && it.stock.bundle && it.stock.children && it.stock.children.length)) return q[it.uc_sku] || 0;
+  var kids = it.stock.children.filter(function (k) { return m.use[k.sku] === 1; });
+  if (!kids.length) kids = it.stock.children;
+  return Math.min.apply(null, kids.map(function (k) { return Math.floor((q[k.sku] || 0) / (Number(k.qty) || 1)); }));
+}
+function fbaGpFromCell(m, it) {
+  if (!m.any || !it.uc_sku) return '<td class="c" style="color:var(--muted)">\u2014</td>';
+  var g4 = fbaGpFromUnits(m, 'G4', it), e3 = fbaGpFromUnits(m, 'E3', it);
+  var short = g4 + e3 < (Number(it.shipped) || 0);
+  return '<td class="c" style="white-space:nowrap;' + (short ? 'color:#ff8080;font-weight:700' : '') + '"' +
+    (short ? ' title="Less than the shipment qty is on the gatepasses (Hold / not added yet)"' : '') + '>' +
+    fbaNum(g4) + ' <span style="color:var(--muted)">/</span> ' + fbaNum(e3) + '</td>';
 }
 
 function fbaCloseDetail() {
