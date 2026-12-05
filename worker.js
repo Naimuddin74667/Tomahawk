@@ -609,6 +609,25 @@ async function fbaSkuSwaps(DB, shipmentId) {
   return (await q.all()).results || [];
 }
 
+// Shipment ⚙ Settings (admin, 5 Dec 2026): hand-picked gatepass list per shipment.
+// Once a shipment has a row in fba_gp_manual_on, ONLY the codes in fba_gp_manual
+// count as its gatepasses (Reference matching and our auto-gatepass record are ignored).
+async function ensureFbaSettingsTables(DB) {
+  await DB.batch([
+    DB.prepare(`CREATE TABLE IF NOT EXISTS fba_gp_manual_on (shipment_id TEXT PRIMARY KEY, set_by TEXT, set_at TEXT DEFAULT (datetime('now')))`),
+    DB.prepare(`CREATE TABLE IF NOT EXISTS fba_gp_manual (shipment_id TEXT NOT NULL, gatepass_code TEXT NOT NULL, added_by TEXT,
+      added_at TEXT DEFAULT (datetime('now')), PRIMARY KEY (shipment_id, gatepass_code))`),
+    DB.prepare(`CREATE TABLE IF NOT EXISTS fba_settings_log (id INTEGER PRIMARY KEY AUTOINCREMENT, shipment_id TEXT, action TEXT,
+      detail TEXT, done_by TEXT, done_at TEXT DEFAULT (datetime('now')))`)
+  ]);
+}
+async function fbaSettingsLog(DB, sid, action, detail, who) {
+  try {
+    await ensureFbaSettingsTables(DB);
+    await DB.prepare('INSERT INTO fba_settings_log (shipment_id, action, detail, done_by) VALUES (?, ?, ?, ?)').bind(sid, action, String(detail || '').slice(0, 300), who || '').run();
+  } catch (e) { /* log only — never block the change */ }
+}
+
 async function fbaTrackerData(env, opts) {
   opts = opts || {};
   await ensureFbaTrackerTable(env.DB);
@@ -630,6 +649,15 @@ async function fbaTrackerData(env, opts) {
       .catch(() => [])  // freshness label only — never block the page on it
   ]);
 
+  await ensureFbaSettingsTables(env.DB);
+  const gpManualOn = new Set(((await env.DB.prepare('SELECT shipment_id FROM fba_gp_manual_on').all()).results || []).map(r => r.shipment_id));
+  const gpManual = new Map();
+  ((await env.DB.prepare('SELECT * FROM fba_gp_manual ORDER BY added_at').all()).results || []).forEach(r => {
+    if (!gpManual.has(r.shipment_id)) gpManual.set(r.shipment_id, []);
+    gpManual.get(r.shipment_id).push(String(r.gatepass_code).toUpperCase());
+  });
+  const manualCodes = new Set([].concat(...[...gpManual.values()]));
+
   // Refresh button (&live=1): Supabase gets UC gatepasses only hourly, so
   // ask UC live (SK's lookup) for every not-yet-CLOSED gatepass of an open
   // shipment and use that status. Any failure keeps the Supabase status.
@@ -637,7 +665,7 @@ async function fbaTrackerData(env, opts) {
   if (opts.live) {
     const openSids = new Set(ships.filter(s => !/^(CLOSED|CANCELLED|DELETED|ERROR)$/.test(s.shipment_status || '')).map(s => s.shipment_id));
     const todo = gatepasses.filter(gp => !/^(CLOSED|DISCARDED|CANCELLED)$/i.test(gp.status || '')
-      && fbaIdsInText(gp.reference).some(sid => openSids.has(sid))).slice(0, 40);
+      && (fbaIdsInText(gp.reference).some(sid => openSids.has(sid)) || manualCodes.has(String(gp.gatepass_code).toUpperCase()))).slice(0, 40);
     await Promise.all(todo.map(async gp => {
       try {
         const d = await g4gpSkFetch(env, gp.gatepass_code);
@@ -659,16 +687,27 @@ async function fbaTrackerData(env, opts) {
 
   // Gatepasses grouped by every FBA ID found in their reference.
   const gpBySid = new Map();
+  const gpEntry = gp => ({ code: gp.gatepass_code, facility: gp.facility, status: gp.status, live: !!gp.live, type: gp.type, qty: gp.quantity, created: gp.created,
+    // SKU lines with name + Qty/Box — used by the Pack Sheet print
+    items: (gp.items || []).map(it => {
+      const r = invRowOf.get(it.sku) || {};
+      return { sku: it.sku, qty: it.qty, name: r.name || '', ppc: /^\d+$/.test(String(r.piecesPerCarton || '')) ? Number(r.piecesPerCarton) : null };
+    }) });
   gatepasses.forEach(gp => {
     new Set(fbaIdsInText(gp.reference)).forEach(sid => {
       if (!gpBySid.has(sid)) gpBySid.set(sid, []);
-      gpBySid.get(sid).push({ code: gp.gatepass_code, facility: gp.facility, status: gp.status, live: !!gp.live, type: gp.type, qty: gp.quantity, created: gp.created,
-        // SKU lines with name + Qty/Box — used by the Pack Sheet print
-        items: (gp.items || []).map(it => {
-          const r = invRowOf.get(it.sku) || {};
-          return { sku: it.sku, qty: it.qty, name: r.name || '', ppc: /^\d+$/.test(String(r.piecesPerCarton || '')) ? Number(r.piecesPerCarton) : null };
-        }) });
+      gpBySid.get(sid).push(gpEntry(gp));
     });
+  });
+  // ⚙ Settings: hand-picked list replaces whatever Reference matching found.
+  const gpByCode = new Map(gatepasses.map(gp => [String(gp.gatepass_code).toUpperCase(), gp]));
+  gpManualOn.forEach(sid => {
+    gpBySid.set(sid, (gpManual.get(sid) || []).map(code => {
+      const gp = gpByCode.get(code);
+      if (gp) return gpEntry(gp);
+      // Not in the mirror yet (sync ~15 min) — show the code, facility guessed from it
+      return { code, facility: /TOMAHAWKHUB/i.test(code) || /-G4$/i.test(code) ? 'G4' : 'E3', status: 'NOT SYNCED', qty: 0, items: [], pending: true };
+    }));
   });
 
   // Lines grouped by shipment, reduced to what we store.
@@ -774,6 +813,7 @@ async function fbaTrackerData(env, opts) {
   await ensureFbaGpTable(env.DB);
   const gpRuns = new Map(((await env.DB.prepare('SELECT * FROM fba_gp_push').all()).results || []).map(r => [r.shipment_id, r]));
   shipments.forEach(s => {
+    if (gpManualOn.has(s.shipment_id)) { s.gp_manual = true; return; }  // hand-picked list → ignore our auto record
     const run = gpRuns.get(s.shipment_id);
     if (!run) return;
     let hold = [];
@@ -1433,7 +1473,8 @@ const ACTION_TIERS = {
   lcVlddLoad: 'viewer_read', lcVlddTag: 'manager_up', lcVlddGpMark: 'manager_up', lcVlddGpCreate: 'manager_up',
   // Linkings review (01-Dec-2026): Amazon XDQP seller SKU ↔ UC SKU, battery check + confirm
   lcLinkLoad: 'viewer_read', lcLinkConfirm: 'manager_up',
-  fbaSkuSwap: 'manager_up', // per-shipment UC SKU swap for one Amazon SKU line
+  fbaSkuSwap: 'admin_only',
+  fbaGpLink: 'admin_only', fbaGpUnlink: 'admin_only', fbaGpManualReset: 'admin_only', fbaSettingsLog: 'admin_only', // ⚙ Settings // per-shipment UC SKU swap for one Amazon SKU line
   fbaSetCancelled: 'admin_only', // admin marks an FBA shipment cancelled (or undo)
   fbaGpConfirm: 'manager_up', // confirm UC gatepasses are right despite a qty/SKU mismatch
   // — FBA Tracker auto gatepass: plan = read-only preview of the G4/E3/Hold
@@ -2154,6 +2195,51 @@ export default {
       if (fbaGpResp) return fbaGpResp;
 
       // FBA Tracker writes (sent as POST) — kept outside the GET-only block so they're reachable.
+      // ── FBA TRACKER ⚙ Settings — link / unlink a gatepass, back to automatic, read the change log ──
+      if (act === 'fbaGpLink' || act === 'fbaGpUnlink' || act === 'fbaGpManualReset' || act === 'fbaSettingsLog') {
+        await ensureFbaSettingsTables(env.DB);
+        const sid = String((body && body.shipment_id) || url.searchParams.get('shipment_id') || '').trim().toUpperCase();
+        if (!/^FBA[0-9A-Z]{9}$/.test(sid)) return json({ ok: false, error: 'Valid FBA shipment_id required' }, 400);
+        const who = (authResult && authResult.user && (authResult.user.display_name || authResult.user.username)) || '';
+        if (act === 'fbaSettingsLog') {
+          const rows = (await env.DB.prepare('SELECT action, detail, done_by, done_at FROM fba_settings_log WHERE shipment_id = ? ORDER BY id DESC LIMIT 30').bind(sid).all()).results || [];
+          return json({ ok: true, log: rows });
+        }
+        if (act === 'fbaGpManualReset') {
+          await env.DB.batch([
+            env.DB.prepare('DELETE FROM fba_gp_manual WHERE shipment_id = ?').bind(sid),
+            env.DB.prepare('DELETE FROM fba_gp_manual_on WHERE shipment_id = ?').bind(sid)
+          ]);
+          await fbaSettingsLog(env.DB, sid, 'gp_auto', 'Back to automatic gatepass matching', who);
+          return json({ ok: true });
+        }
+        const code = String((body && body.code) || '').trim().toUpperCase();
+        if (!code) return json({ ok: false, error: 'Gatepass code required' }, 400);
+        if (act === 'fbaGpLink' && !(body && body.force)) {
+          // Must exist in the UC gatepass mirror, unless force (just created, sync not in yet)
+          let found = null;
+          try { found = (await supabaseGetAll(env, 'uc_gatepass?select=gatepass_code&gatepass_code=eq.' + encodeURIComponent(code)))[0] || null; } catch (e) {}
+          if (!found) return json({ ok: false, notFound: true, error: code + ' is not in the UC sync yet' });
+        }
+        // First manual change: start the hand-picked list from what the tracker shows now.
+        const on = await env.DB.prepare('SELECT 1 AS x FROM fba_gp_manual_on WHERE shipment_id = ?').bind(sid).first();
+        if (!on) {
+          const cur = Array.isArray(body && body.current) ? body.current.map(c => String(c).trim().toUpperCase()).filter(Boolean) : [];
+          await env.DB.batch([
+            env.DB.prepare('INSERT OR IGNORE INTO fba_gp_manual_on (shipment_id, set_by) VALUES (?, ?)').bind(sid, who),
+            ...cur.map(c => env.DB.prepare('INSERT OR IGNORE INTO fba_gp_manual (shipment_id, gatepass_code, added_by) VALUES (?, ?, ?)').bind(sid, c, who))
+          ]);
+        }
+        if (act === 'fbaGpUnlink') {
+          await env.DB.prepare('DELETE FROM fba_gp_manual WHERE shipment_id = ? AND gatepass_code = ?').bind(sid, code).run();
+          await fbaSettingsLog(env.DB, sid, 'gp_unlink', code, who);
+          return json({ ok: true });
+        }
+        await env.DB.prepare('INSERT OR IGNORE INTO fba_gp_manual (shipment_id, gatepass_code, added_by) VALUES (?, ?, ?)').bind(sid, code, who).run();
+        await fbaSettingsLog(env.DB, sid, 'gp_link', code + (body && body.force ? ' (not synced yet)' : ''), who);
+        return json({ ok: true });
+      }
+
       // ── FBA TRACKER — swap the UC SKU of one Amazon SKU line, this shipment only ──
       // body: { shipment_id, seller_sku, uc_sku, orig_uc_sku } · clear:true removes the swap
       if (act === 'fbaSkuSwap') {
@@ -2163,6 +2249,7 @@ export default {
         if (!/^FBA[0-9A-Z]{9}$/.test(sid) || !ss) return json({ ok: false, error: 'shipment_id and seller_sku required' }, 400);
         if (body && body.clear) {
           await env.DB.prepare('DELETE FROM fba_sku_swap WHERE shipment_id = ? AND seller_sku = ?').bind(sid, ss).run();
+          await fbaSettingsLog(env.DB, sid, 'swap_clear', ss, (authResult && authResult.user && (authResult.user.display_name || authResult.user.username)) || '');
           return json({ ok: true, cleared: true });
         }
         const uc = String((body && body.uc_sku) || '').trim();
@@ -2176,6 +2263,7 @@ export default {
         await env.DB.prepare(`INSERT INTO fba_sku_swap (shipment_id, seller_sku, uc_sku, orig_uc_sku, swapped_by, swapped_at)
           VALUES (?, ?, ?, ?, ?, datetime('now')) ON CONFLICT(shipment_id, seller_sku) DO UPDATE SET uc_sku = excluded.uc_sku,
           swapped_by = excluded.swapped_by, swapped_at = datetime('now')`).bind(sid, ss, rows[0].sku, String((body && body.orig_uc_sku) || ''), who).run();
+        await fbaSettingsLog(env.DB, sid, 'swap', ss + ' -> ' + rows[0].sku, who);
         return json({ ok: true, uc_sku: rows[0].sku, by: who });
       }
 
@@ -2204,11 +2292,13 @@ export default {
         if (!/^FBA[0-9A-Z]{9}$/.test(sid)) return json({ ok: false, error: 'Valid FBA shipment_id required' }, 400);
         if (body && body.undo) {
           await env.DB.prepare('DELETE FROM fba_manual_cancel WHERE shipment_id = ?').bind(sid).run();
+          await fbaSettingsLog(env.DB, sid, 'uncancel', '', (authResult && authResult.user && (authResult.user.display_name || authResult.user.username)) || '');
           return json({ ok: true, undone: true });
         }
         const who = (authResult && authResult.user && (authResult.user.display_name || authResult.user.username)) || '';
         await env.DB.prepare(`INSERT INTO fba_manual_cancel (shipment_id, cancelled_by, cancelled_at) VALUES (?, ?, datetime('now'))
           ON CONFLICT(shipment_id) DO UPDATE SET cancelled_by = excluded.cancelled_by, cancelled_at = datetime('now')`).bind(sid, who).run();
+        await fbaSettingsLog(env.DB, sid, 'cancel', '', who);
         return json({ ok: true, by: who });
       }
 

@@ -622,7 +622,8 @@ html .site-header { background: var(--tmh-bg); }
     azWarehouseMapSave: 'manager', azWarehouseMapDelete: 'manager',
     azLedgerDeleteAll: 'admin',
     amazonCheckFcEmails: 'manager', amazonSetFcStatus: 'manager', amazonDeleteFcLog: 'admin',
-    fbaGpCreate: 'manager', fbaGpConfirm: 'manager', fbaSkuSwap: 'manager',
+    fbaGpCreate: 'manager', fbaGpConfirm: 'manager', fbaSkuSwap: 'admin',
+    fbaGpLink: 'admin', fbaGpUnlink: 'admin', fbaGpManualReset: 'admin', fbaSettingsLog: 'admin',
     fbaSetCancelled: 'admin'
   };
   function actionAllowed(action, role) {
@@ -1190,10 +1191,12 @@ html .site-header { background: var(--tmh-bg); }
   <div class="modal" style="width:1000px;max-width:95vw;max-height:90vh;overflow-y:auto">
     <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:.8rem">
       <div class="modal-title" style="margin-bottom:0">&#128666; FBA Shipment &mdash; <span id="fba-di-id" style="color:var(--accent)"></span></div>
-      <button onclick="fbaCloseDetail()" style="background:none;border:none;color:var(--muted);font-size:18px;cursor:pointer">&times;</button>
+      <div style="display:flex;align-items:center;gap:.4rem">
+        <button id="fba-di-gear" onclick="fbaSettingsOpen(_fbaDetailSid)" title="Shipment settings (admin)" style="display:none;background:none;border:none;color:var(--muted);font-size:16px;cursor:pointer">&#9881;</button>
+        <button onclick="fbaCloseDetail()" style="background:none;border:none;color:var(--muted);font-size:18px;cursor:pointer">&times;</button>
+      </div>
     </div>
     <div id="fba-di-summary" style="display:grid;grid-template-columns:repeat(4,1fr);gap:.6rem;background:var(--bg-raised);border:1px solid var(--border);border-radius:6px;padding:.7rem .9rem;margin-bottom:.8rem;font-size:12px"></div>
-    <div id="fba-di-cancel" style="display:flex;justify-content:flex-end;margin:-.4rem 0 .5rem"></div>
     <div id="fba-di-checks" style="margin-bottom:.8rem"></div>
     <table class="fba-table fba-table-sm">
       <thead>
@@ -1708,7 +1711,7 @@ function fbaLoad(live) {
   if (live && info0) info0.textContent = '· checking UC gatepasses live…';
   // Auto re-read every 15 min while the page is open (matches SK's sync)
   if (!_fbaAutoTimer) _fbaAutoTimer = setInterval(function () { if (!document.hidden) fbaLoad(); }, 15 * 60 * 1000);
-  fetch(getWorkerBase() + '?action=fbaTrackerList' + (live ? '&live=1' : ''))
+  return fetch(getWorkerBase() + '?action=fbaTrackerList' + (live ? '&live=1' : ''))
     .then(function (r) { return r.json(); })
     .then(function (data) {
       if (!data || !data.ok) throw new Error((data && data.error) || 'Load failed');
@@ -1897,7 +1900,7 @@ function fbaGatepassHtml(s, inDetail) {
   if (!html && fbaLegacyDispatched(s)) {
     html = '<span style="color:var(--muted);font-size:11.5px" title="Logged before the tracker started \u2014 taken as dispatched (gatepass closed)">Before tracker</span>';
   }
-  var canCreate = window.TM_CAN_EDIT && fbaIsOpen(s) && !s.gatepasses.length && !fbaLegacyDispatched(s) &&
+  var canCreate = window.TM_CAN_EDIT && fbaIsOpen(s) && !s.gp_manual && !s.gatepasses.length && !fbaLegacyDispatched(s) &&
     (!s.auto_gp || s.auto_gp.status === 'partial');
   if (canCreate) {
     var label = s.auto_gp && s.auto_gp.status === 'partial' ? '&#8635; Retry Gatepass' : '+ Create Gatepass';
@@ -1963,6 +1966,7 @@ function fbaRowHtml(s) {
     '</tr>';
 }
 
+var _fbaDetailSid = null;
 function fbaOpenDetail(shipmentId) {
   var s = _fbaRows.find(function (r) { return r.shipment_id === shipmentId; });
   if (!s) return;
@@ -1982,7 +1986,8 @@ function fbaOpenDetail(shipmentId) {
     cell('Appointment', fbaApptHtml(s));
 
   document.getElementById('fba-di-checks').innerHTML = (s.manual_cancel ? '' : fbaChecksHtml(s._checks) + fbaHoldHtml(fbaHoldLeft(s), s.auto_gp) + fbaGpConfirmHtml(s));
-  document.getElementById('fba-di-cancel').innerHTML = fbaCancelHtml(s);
+  _fbaDetailSid = s.shipment_id;
+  document.getElementById('fba-di-gear').style.display = window.TM_ROLE === 'admin' ? '' : 'none';
 
   var showRecv = s._stage === 'fc' || s._stage === 'closed';
   var gpFrom = fbaGpFromMap(s);
@@ -1995,7 +2000,6 @@ function fbaOpenDetail(shipmentId) {
       '<td>' + fbaHtml(it.seller_sku) +
         '<div class="fba-sub" style="' + (fbaIsBadUcSku(it.uc_sku) ? 'color:#ff8080;font-weight:700' : '') + '">' + (it.uc_sku ? '&rarr; ' + fbaHtml(it.uc_sku) : 'Not mapped to UC') +
           (it.swap ? ' <span style="color:var(--accent)" title="Swapped by ' + fbaHtml(it.swap.by) + ' \u00b7 this shipment only">(swapped from ' + fbaHtml(it.swap.from || '?') + ')</span>' : '') +
-          (window.TM_CAN_EDIT && fbaIsOpen(s) ? ' <button class="fba-icon-btn" onclick="fbaSkuSwapEdit(\'' + fcEsc(s.shipment_id) + '\', \'' + fcEsc(it.seller_sku) + '\')" title="Send a different UC SKU for this line (this shipment only)">&#8644;</button>' : '') +
         '</div>' + bundleKids + '</td>' +
       '<td class="fba-mono">' + fbaHtml(it.fnsku || '—') + '</td>' +
       '<td class="c">' + fbaNum(it.shipped) + '</td>' +
@@ -2012,7 +2016,7 @@ function fbaOpenDetail(shipmentId) {
 // Review screen: one chip per Amazon SKU line with a ⇄ to swap its UC SKU.
 function fbaGpSwapRow(shipmentId) {
   var s = _fbaRows.find(function (r) { return r.shipment_id === shipmentId; });
-  if (!s || !window.TM_CAN_EDIT || !(s.items || []).length) return '';
+  if (!s || window.TM_ROLE !== 'admin' || !(s.items || []).length) return '';
   return '<div style="margin-top:.8rem;font-size:11px;color:var(--muted)">Send a different UC SKU (this shipment only): ' +
     s.items.map(function (it) {
       return '<span class="fba-chip" style="cursor:pointer;margin:2px" onclick="fbaSkuSwapEdit(\'' + fcEsc(shipmentId) + '\', \'' + fcEsc(it.seller_sku) + '\', true)" title="Swap UC SKU">' +
@@ -2057,12 +2061,108 @@ function fbaSkuSwapEdit(shipmentId, sellerSku, fromReview) {
         else { it.uc_sku = res.uc_sku; it.swap = { from: orig || '', by: res.by || '', at: '' }; }
         toast(x === 'clear' ? 'Swap removed' : 'Will send ' + res.uc_sku + ' for ' + sellerSku, 'ok');
         if (s.gatepasses.length) toast('UC gatepass already exists \u2014 change it in UC by hand', 'info', 6000);
-        fbaCloseDetail();
-        fbaLoad();
-        if (fromReview) setTimeout(function () { fbaGpOpen(shipmentId); }, 300);
+        if (fromReview) { fbaLoad(); setTimeout(function () { fbaGpOpen(shipmentId); }, 300); }
+        else fbaAfterChange(shipmentId);
       })
       .catch(function (er) { e.target.disabled = false; toast(er.message, 'err'); });
   });
+}
+
+// ── ⚙ Shipment settings (admin only, 5 Dec 2026) ──
+// One small panel per shipment: swap UC SKUs, pick its gatepasses by hand,
+// mark cancelled, and see the change history. A hand-picked gatepass list
+// replaces Reference matching for that shipment — everything (GP From,
+// checks, Pack Sheet, dispatch) is then read from the picked gatepasses.
+function fbaAfterChange(sid) {
+  var p = fbaLoad();
+  return (p && p.then ? p : Promise.resolve()).then(function () {
+    if (document.getElementById('fbaSetOv')) fbaSettingsOpen(sid);
+    if (document.getElementById('fbaItemsModal').classList.contains('show')) fbaOpenDetail(sid);
+  });
+}
+function fbaSettingsOpen(sid) {
+  if (window.TM_ROLE !== 'admin') return;
+  var s = _fbaRows.find(function (r) { return r.shipment_id === sid; });
+  if (!s) return;
+  var old = document.getElementById('fbaSetOv'); if (old) old.remove();
+  var esc = fcEsc(sid);
+  var sec = function (t) { return '<div style="font-size:10px;letter-spacing:.08em;text-transform:uppercase;color:var(--muted);font-weight:700;margin:14px 0 6px">' + t + '</div>'; };
+  // Gatepasses currently counted for this shipment
+  var codes = s.gatepasses.length ? s.gatepasses.map(function (g) { return { code: g.code, fac: g.facility, st: g.status, pending: g.pending }; })
+    : (s.auto_gp ? [['G4', s.auto_gp.g4_code], ['E3', s.auto_gp.e3_code]].filter(function (x) { return x[1]; }).map(function (x) { return { code: x[1], fac: x[0], st: 'from tracker' }; }) : []);
+  var gpList = codes.length ? codes.map(function (c) {
+    return '<div style="display:flex;align-items:center;gap:8px;padding:4px 0;font-size:12.5px"><span class="fba-mono" style="flex:1">' + fbaHtml(c.fac || '?') + ' : ' + fbaHtml(c.code) +
+      ' <span style="color:var(--muted);font-size:10.5px">' + fbaHtml(c.pending ? 'not synced yet' : (c.st || '')) + '</span></span>' +
+      '<button class="fba-icon-btn" style="color:#ff8080" onclick="fbaGpUnlink(\'' + esc + '\', \'' + fcEsc(c.code) + '\')" title="Remove from this shipment">&#10005;</button></div>';
+  }).join('') : '<div style="font-size:12px;color:var(--muted)">No gatepass linked.</div>';
+  var lines = (s.items || []).map(function (it) {
+    return '<div style="display:flex;align-items:center;gap:8px;padding:4px 0;font-size:12.5px"><span style="flex:1">' + fbaHtml(it.seller_sku) +
+      ' <span style="color:var(--muted)">&rarr; ' + fbaHtml(it.uc_sku || '?') + '</span>' +
+      (it.swap ? ' <span style="color:var(--accent);font-size:11px">(swapped from ' + fbaHtml(it.swap.from || '?') + ')</span>' : '') + '</span>' +
+      '<button class="fba-icon-btn" onclick="fbaSkuSwapEdit(\'' + esc + '\', \'' + fcEsc(it.seller_sku) + '\')" title="Swap UC SKU (this shipment only)">&#8644;</button></div>';
+  }).join('');
+  var cancel = fbaCancelHtml(s) || '<span style="font-size:12px;color:var(--muted)">Cancel is only for shipments still Working on Amazon with no FC appointment.</span>';
+  var ov = document.createElement('div');
+  ov.id = 'fbaSetOv';
+  ov.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.55);display:flex;align-items:center;justify-content:center;z-index:9998;padding:20px';
+  ov.innerHTML = '<div style="background:var(--surface,#fff);color:var(--text,#111);border:1px solid var(--border,#ddd);border-radius:12px;padding:20px 22px;width:100%;max-width:520px;max-height:88vh;overflow-y:auto">' +
+    '<div style="display:flex;align-items:center;justify-content:space-between"><div style="font-weight:800;font-size:15px">&#9881; ' + fbaHtml(sid) + '</div>' +
+    '<button onclick="document.getElementById(\'fbaSetOv\').remove()" style="background:none;border:none;color:var(--muted);font-size:18px;cursor:pointer">&times;</button></div>' +
+    sec('SKU lines') + lines +
+    sec('Gatepasses · ' + (s.gp_manual ? 'picked by hand' : 'automatic')) + gpList +
+    '<div style="display:flex;gap:6px;margin-top:8px"><input id="fbaSetGp" type="text" placeholder="UC gatepass code, e.g. GP8601TOMAHAWKHUB0295" style="flex:1;font-size:12px;padding:6px 9px">' +
+    '<button class="btn btn-primary btn-sm" style="width:auto" onclick="fbaGpLink(\'' + esc + '\')">+ Link</button></div>' +
+    (s.gp_manual ? '<button class="fba-icon-btn" style="margin-top:8px" onclick="fbaGpManualReset(\'' + esc + '\')" title="Forget the hand-picked list">&#8635; Back to automatic</button>' : '') +
+    sec('Shipment') + cancel +
+    sec('History') + '<div id="fbaSetLog" style="font-size:11.5px;color:var(--muted)">Loading…</div></div>';
+  ov.addEventListener('click', function (e) { if (e.target === ov) ov.remove(); });
+  document.body.appendChild(ov);
+  fetch(getWorkerBase() + '?action=fbaSettingsLog&shipment_id=' + encodeURIComponent(sid))
+    .then(function (r) { return r.json(); })
+    .then(function (d) {
+      var el = document.getElementById('fbaSetLog'); if (!el) return;
+      var names = { gp_link: 'Linked', gp_unlink: 'Removed', gp_auto: 'Automatic', swap: 'Swapped', swap_clear: 'Swap removed', cancel: 'Cancelled', uncancel: 'Cancel undone' };
+      el.innerHTML = (d.log || []).length ? d.log.map(function (l) {
+        return '<div>' + fbaHtml(fbaAgo(l.done_at)) + ' · ' + fbaHtml(l.done_by || '') + ' · <b>' + fbaHtml(names[l.action] || l.action) + '</b> ' + fbaHtml(l.detail || '') + '</div>';
+      }).join('') : 'No changes yet.';
+    }).catch(function () { var el = document.getElementById('fbaSetLog'); if (el) el.textContent = 'Could not load history.'; });
+}
+function fbaSettingsPost(action, body, okMsg) {
+  return fetch(getWorkerBase() + '?action=' + action, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(Object.assign({ action: action }, body)) })
+    .then(function (r) { return r.json(); })
+    .then(function (res) {
+      if (!res.ok && !res.notFound) throw new Error(res.error || 'Save failed');
+      if (res.ok) { toast(okMsg, 'ok'); fbaAfterChange(body.shipment_id); }
+      return res;
+    })
+    .catch(function (e) { toast(e.message, 'err'); return { ok: false }; });
+}
+// Codes the tracker shows now — seed the hand-picked list on the first change.
+function fbaCurrentGpCodes(s) {
+  if (s.gatepasses.length) return s.gatepasses.map(function (g) { return g.code; });
+  return s.auto_gp ? [s.auto_gp.g4_code, s.auto_gp.e3_code].filter(Boolean) : [];
+}
+function fbaGpLink(sid) {
+  var s = _fbaRows.find(function (r) { return r.shipment_id === sid; });
+  var code = (document.getElementById('fbaSetGp').value || '').trim().toUpperCase();
+  if (!code) return toast('Enter a gatepass code', 'err');
+  var body = { shipment_id: sid, code: code, current: s && !s.gp_manual ? fbaCurrentGpCodes(s) : [] };
+  fbaSettingsPost('fbaGpLink', body, 'Linked ' + code).then(function (res) {
+    if (res && res.notFound && confirm(code + ' is not in the UC sync yet (it can take ~15 min after creating).\n\nLink it anyway?')) {
+      body.force = true;
+      fbaSettingsPost('fbaGpLink', body, 'Linked ' + code + ' (waiting for sync)');
+    }
+  });
+}
+function fbaGpUnlink(sid, code) {
+  var s = _fbaRows.find(function (r) { return r.shipment_id === sid; });
+  if (!confirm('Remove ' + code + ' from ' + sid + '?\n\nOnly the tracker link is removed — the gatepass in UC is not touched.')) return;
+  fbaSettingsPost('fbaGpUnlink', { shipment_id: sid, code: code, current: s && !s.gp_manual ? fbaCurrentGpCodes(s) : [] }, 'Removed ' + code);
+}
+function fbaGpManualReset(sid) {
+  if (!confirm('Go back to automatic gatepass matching for ' + sid + '? The hand-picked list is forgotten.')) return;
+  fbaSettingsPost('fbaGpManualReset', { shipment_id: sid }, 'Back to automatic');
 }
 
 // GP From (G4/E3) column — units of each shipment line on the G4 / E3 gatepass.
@@ -2129,8 +2229,7 @@ function fbaSetCancelled(shipmentId, undo) {
       var s = _fbaRows.find(function (r) { return r.shipment_id === shipmentId; });
       if (s) s.manual_cancel = undo ? null : { by: res.by || '', at: new Date().toISOString() };
       toast(undo ? 'Cancel undone' : 'Marked cancelled', 'ok');
-      fbaCloseDetail();
-      fbaLoad();
+      fbaAfterChange(shipmentId);
     })
     .catch(function (e) { toast('Could not save: ' + e.message, 'err'); });
 }
