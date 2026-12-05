@@ -688,7 +688,6 @@ async function fbaTrackerData(env, opts) {
     'SELECT shipment_id, appointment_id, confirmed_slot, appointment_status FROM amazon_shipments'
   ).all()).results || []);
   const apptOf = new Map(apptRows.map(a => [a.shipment_id, a]));
-  const manualAppt = new Map(((await env.DB.prepare('SELECT * FROM fba_appt_manual').all()).results || []).map(a => [a.shipment_id, a]));
   // FC appointment from SK's Supabase sync (Amazon API first, then email) —
   // the first choice; D1 email rows / manual entry are only the fallback.
   const supaAppt = new Map(ships.filter(s => s.appointment_id || s.appointment_start).map(s => [s.shipment_id, s]));
@@ -723,17 +722,13 @@ async function fbaTrackerData(env, opts) {
       status: r.status, status_since: r.status_since, first_seen_at: r.first_seen_at,
       from_history: !liveIds.has(r.shipment_id), // dropped from Supabase, shown from our D1 copy
       items, gatepasses: gpBySid.get(r.shipment_id) || [],
-      // Supabase (Amazon API/email) wins, then the D1 email row; manual entry fills the gaps
+      // Amazon API (Supabase) first, then the D1 email row. Manual entry removed 5 Dec 2026.
       appointment: (function () {
-        const m = manualAppt.get(r.shipment_id);
         const sa = supaAppt.get(r.shipment_id);
         if (sa) return { id: sa.appointment_id || '', slot: sa.appointment_start || '', start: sa.appointment_start || '', end: sa.appointment_end || '',
-          status: sa.appointment_status || '', source: sa.appointment_source || '',
-          manual: false, manual_id: m ? m.appointment_id || '' : '', manual_date: m ? m.appt_date || '' : '' };
+          status: sa.appointment_status || '', source: sa.appointment_source || '' };
         if (appt && appt.appointment_id && appt.confirmed_slot) return { id: appt.appointment_id, slot: appt.confirmed_slot, status: appt.appointment_status };
-        if (!appt && !m) return null;
-        return { id: (appt && appt.appointment_id) || (m && m.appointment_id) || '', slot: (appt && appt.confirmed_slot) || (m && m.appt_date) || '',
-          status: (appt && appt.appointment_status) || '', manual: !!m, manual_id: m ? m.appointment_id || '' : '', manual_date: m ? m.appt_date || '' : '' };
+        return null;
       })(),
       fba_stage: st ? st.stage : null, fba_stage_date: st ? st.date : null,
       gp_confirm: (function () {
@@ -1409,7 +1404,6 @@ const ACTION_TIERS = {
   lcVlddLoad: 'viewer_read', lcVlddTag: 'manager_up', lcVlddGpMark: 'manager_up', lcVlddGpCreate: 'manager_up',
   // Linkings review (01-Dec-2026): Amazon XDQP seller SKU ↔ UC SKU, battery check + confirm
   lcLinkLoad: 'viewer_read', lcLinkConfirm: 'manager_up',
-  fbaSetAppt: 'manager_up',
   fbaSetCancelled: 'admin_only', // admin marks an FBA shipment cancelled (or undo)
   fbaGpConfirm: 'manager_up', // confirm UC gatepasses are right despite a qty/SKU mismatch
   // — FBA Tracker auto gatepass: plan = read-only preview of the G4/E3/Hold
@@ -2130,23 +2124,6 @@ export default {
       if (fbaGpResp) return fbaGpResp;
 
       // FBA Tracker writes (sent as POST) — kept outside the GET-only block so they're reachable.
-      // ── FBA TRACKER — manual FC appointment (ID + date) for one shipment ──
-      if (act === 'fbaSetAppt') {
-        await ensureFbaApptManualTable(env.DB);
-        const sid = String((body && body.shipment_id) || '').trim();
-        if (!sid) return json({ ok: false, error: 'shipment_id required' }, 400);
-        const id = String((body && body.appointment_id) || '').trim(), dt = String((body && body.appt_date) || '').trim();
-        if (!id && !dt) {
-          await env.DB.prepare('DELETE FROM fba_appt_manual WHERE shipment_id = ?').bind(sid).run();
-          return json({ ok: true, cleared: true });
-        }
-        const who = (authResult && authResult.user && (authResult.user.display_name || authResult.user.username)) || '';
-        await env.DB.prepare(`INSERT INTO fba_appt_manual (shipment_id, appointment_id, appt_date, updated_by, updated_at)
-          VALUES (?, ?, ?, ?, datetime('now')) ON CONFLICT(shipment_id) DO UPDATE SET appointment_id = excluded.appointment_id,
-          appt_date = excluded.appt_date, updated_by = excluded.updated_by, updated_at = datetime('now')`).bind(sid, id, dt, who).run();
-        return json({ ok: true });
-      }
-
       // ── FBA TRACKER — confirm a gatepass mismatch (or clear with clear:true) ──
       if (act === 'fbaGpConfirm') {
         await ensureFbaGpConfirmTable(env.DB);
