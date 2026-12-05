@@ -4634,7 +4634,10 @@ function drawCaseMark(PDFLib, page, font, mark, spot, rotation) {
     // Summary: name · number · type / product · status
     var summary = '<div class="cm-sec"><div class="cm-sec-title">Customer &amp; product details</div></div>' +
       '<div class="cm-summary">' +
-      f('Customer', sh.name) + f('Contact Number', sh.phone) + f('Type', c.type) +
+      f('Customer', sh.name) + f('Contact Number', sh.phone) +
+      (window.TM_ROLE === 'admin' && /repair|replace/i.test(c.type || '')
+        ? '<div><div class="cm-k">Type</div><div>' + esc(c.type || '') + ' <button type="button" id="cm-type-edit" title="Correct type (admin)" style="background:none;border:none;cursor:pointer;color:var(--muted)">&#9998;</button></div></div>'
+        : f('Type', c.type)) +
       f('Product', c.product) +
       f('Courier Partner', [c.reverse && courierName(c.reverse), c.forward && courierName(c.forward)]
         .filter(function (x, i, a) { return x && a.indexOf(x) === i; }).join(' / ')) +
@@ -4675,6 +4678,20 @@ function drawCaseMark(PDFLib, page, font, mark, spot, rotation) {
     });
     var orq = document.getElementById('cm-open-req');
     if (orq) orq.addEventListener('click', function () { var r = caseRequest(c); if (r) openRequest(r.claim_id); });
+    // Admin: correct Repair ↔ Replacement on all legs of this case
+    var te = document.getElementById('cm-type-edit');
+    if (te) te.addEventListener('click', async function () {
+      var to = /replace/i.test(c.type || '') ? 'Repair' : 'Replacement';
+      if (!confirm('Change ' + c.caseNo + ' from ' + c.type + ' to ' + to + '?\n\nAll its shipments (' + caseLegIds(c) + ') are updated. Couriers are not changed.')) return;
+      var ids = [c.reverse, c.forward].concat(c.prev || []).filter(Boolean).map(function (l) { return l.order_id; });
+      te.disabled = true;
+      try {
+        var cr0 = caseRequest(c);
+        var res = await post('ccSetCaseType', { order_ids: ids, job_type: to, claim_id: cr0 ? cr0.claim_id : undefined });
+        if (!res || !res.ok) throw new Error((res && res.error) || 'failed');
+        await reopenCase(c.id);
+      } catch (e) { alert("Couldn't change type: " + e.message); te.disabled = false; }
+    });
     var cb = box.querySelector('.case-act[data-cancel]');
     if (cb) cb.addEventListener('click', function () { cancelCase(c, cb); });
     // Copy AWB number — icon briefly turns into a green tick.

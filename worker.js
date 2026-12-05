@@ -1582,7 +1582,8 @@ const ACTION_TIERS = {
   delhiveryReplaceSwitch: 'manager_up', // Repair → Replacement (can't be repaired) / back to repair (14-Nov-2026)
   // Customer's own order ID (Flipkart / Amazon / Shopify) on a case + live lookup.
   dlvSetProductDesc: 'admin_only',
-  ccApprovalUndo: 'admin_only', // admin moves an approved outward back to Pending Approval // admin fixes product text on a pickup order
+  ccApprovalUndo: 'admin_only',
+  ccSetCaseType: 'admin_only', // admin corrects Repair ↔ Replacement on a case // admin moves an approved outward back to Pending Approval // admin fixes product text on a pickup order
   ccSetOrderId: 'manager_up', ccOrderLookup: 'viewer_read', ccDeliveredDate: 'viewer_read',
   // Internal notes on requests / cases (20-Nov-2026)
   ccNotesList: 'viewer_read', ccNoteAdd: 'manager_up',
@@ -5824,6 +5825,32 @@ export default {
         //   (label + case views read it); the courier's own record is not changed.
         // ── Admin: move one approved outward back to Pending Approval (5 Dec 2026).
         //   Body: { order_id } — clears its approval no., gatepass no. and putaway no.
+        // ── Admin: correct a case's type (Repair ↔ Replacement), e.g. booked as
+        //   Repair by mistake (5 Dec 2026). Body: { order_ids: [reverse, forward…],
+        //   job_type: 'Repair'|'Replacement', claim_id? }. Reverse legs get the plain
+        //   type, forward legs 'Repaired'/'Replacement' + the product-text prefix.
+        if (act === 'ccSetCaseType') {
+          await ensureDelhiveryTable(env.DB);
+          const jt = body.job_type === 'Replacement' ? 'Replacement' : body.job_type === 'Repair' ? 'Repair' : '';
+          const ids = (Array.isArray(body.order_ids) ? body.order_ids : []).map(x => String(x || '').trim()).filter(Boolean).slice(0, 10);
+          if (!jt || !ids.length) return json({ ok: false, error: 'order_ids and job_type (Repair / Replacement) required' }, 400);
+          const who = ((await resolveSession(request, env.DB)) || {}).username || 'admin';
+          const rows = (await env.DB.prepare('SELECT id, order_id, direction, claim_id, payload_json FROM delhivery_orders WHERE order_id IN (' + ids.map(() => '?').join(',') + ')').bind(...ids).all()).results || [];
+          if (!rows.length) return json({ ok: false, error: 'Orders not found' }, 404);
+          const stmts = rows.map(r => {
+            if (r.direction === 'reverse') return env.DB.prepare('UPDATE delhivery_orders SET job_type = ? WHERE id = ?').bind(jt, r.id);
+            const fj = jt === 'Repair' ? 'Repaired' : 'Replacement';
+            let pj = {}; try { pj = JSON.parse(r.payload_json || '{}'); } catch (e) {}
+            const sh0 = (pj.shipments || [])[0];
+            if (sh0 && sh0.products_desc) sh0.products_desc = String(sh0.products_desc).replace(/^(Repaired|Repair|Replacement|FOC)\s*-\s*/i, '').replace(/^/, fj + ' - ');
+            return env.DB.prepare('UPDATE delhivery_orders SET job_type = ?, payload_json = ? WHERE id = ?').bind(fj, JSON.stringify(pj), r.id);
+          });
+          await env.DB.batch(stmts);
+          const claim = body.claim_id || (rows.find(r => r.claim_id) || {}).claim_id;
+          if (claim) { try { await srAddEvent(env.DB, claim, { by: who, kind: 'note', note: 'Type corrected to ' + jt + ' (admin)' }, {}); } catch (e) {} }
+          return json({ ok: true, changed: rows.length });
+        }
+
         if (act === 'ccApprovalUndo') {
           await ensureDelhiveryTable(env.DB);
           const oid = String(body.order_id || '').trim();
