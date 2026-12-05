@@ -1628,7 +1628,7 @@ body.cc-fit .an-tbl.case-table td { padding-top: 4px; padding-bottom: 4px; verti
       ['Booked', function (o) { return when(o.booked); }, 'booked']];
     if (view === 'pending') base.push(['Batch', function (o) { return o.due ? '<span class="ap-due">Due now</span>' : '<span class="ap-next">Next batch</span>'; }, null]);
     // Fixed widths (%) so the columns stay put on every page; only the data changes
-    var W = view === 'pending' ? [12, 12, 17, 9, 26, 4, 10, 10] : [10, 9, 12, 8, 15, 4, 9, 10, 9, 6, 5, 3];
+    var W = view === 'pending' ? [12, 12, 17, 9, 26, 4, 10, 10] : [10, 8, 12, 8, 14, 4, 9, 10, 9, 6, 5, 5];
     base.forEach(function (c, i) { c.w = W[i]; });
     if (view === 'pending') return base;
     return base.concat([
@@ -1636,7 +1636,8 @@ body.cc-fit .an-tbl.case-table td { padding-top: 4px; padding-bottom: 4px; verti
       ['Approved', function (o) { return when(o.approvedAt) + (o.approvedBy ? ' · ' + esc(o.approvedBy) : ''); }, 'approvedAt'],
       ['Gatepass', function (o) { return needsGp(o.type) ? esc(o.gatepass_no || '—') : 'N/A'; }, 'gatepass_no'],
       ['Putaway', function (o) { return typeInfo(o.type).pa ? esc(o.putaway_no || '—') : 'N/A'; }, 'putaway_no'],
-      ['', function (o) { return '<button class="an-csv ap-row-pdf" data-apr="' + esc(o.approval_no) + '">PDF</button>'; }, null, 1]]).map(function (c, i) { c.w = W[i]; return c; });
+      ['', function (o) { return '<button class="an-csv ap-row-pdf" data-apr="' + esc(o.approval_no) + '">PDF</button>' +
+        (window.TM_ROLE === 'admin' ? ' <button class="an-csv ap-row-undo" data-oid="' + esc(o.order_id) + '" title="Move back to Pending Approval (admin)">&#8617;</button>' : ''); }, null, 1]]).map(function (c, i) { c.w = W[i]; return c; });
   }
 
   function show() {
@@ -1688,6 +1689,18 @@ body.cc-fit .an-tbl.case-table td { padding-top: 4px; padding-bottom: 4px; verti
   try { localStorage.removeItem('cc_test_asof'); } catch (e) {}   // old TEMP test day, no longer used
   document.getElementById('ap-batch').addEventListener('change', function () { batch = this.value; page = 1; refresh(); });
   document.getElementById('ap-list').addEventListener('click', function (e) {
+    var u = e.target.closest('.ap-row-undo');
+    if (u) {
+      var oid = u.dataset.oid;
+      if (!confirm('Move ' + oid + ' back to Pending Approval?\n\nIts approval no., gatepass no. and putaway no. will be cleared.')) return;
+      u.disabled = true;
+      fetch(window.TM_WORKER + '?action=ccApprovalUndo', { method: 'POST', headers: Object.assign({ 'Content-Type': 'application/json' }, hdrs()),
+        body: JSON.stringify({ action: 'ccApprovalUndo', order_id: oid }) })
+        .then(function (r) { return r.json(); })
+        .then(function (res) { if (!res || !res.ok) throw new Error((res && res.error) || 'failed'); refresh(); })
+        .catch(function (err) { u.disabled = false; alert('Not moved: ' + err.message); });
+      return;
+    }
     var b = e.target.closest('.ap-row-pdf'); if (!b) return;
     sheetPdf(b.dataset.apr).catch(function (err) { alert('PDF not created: ' + err.message); });
   });

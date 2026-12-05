@@ -1581,7 +1581,8 @@ const ACTION_TIERS = {
   delhiveryRepairDone: 'manager_up', // Step 5 done (Repair done / Replacement ready) → unlocks Send back
   delhiveryReplaceSwitch: 'manager_up', // Repair → Replacement (can't be repaired) / back to repair (14-Nov-2026)
   // Customer's own order ID (Flipkart / Amazon / Shopify) on a case + live lookup.
-  dlvSetProductDesc: 'admin_only', // admin fixes product text on a pickup order
+  dlvSetProductDesc: 'admin_only',
+  ccApprovalUndo: 'admin_only', // admin moves an approved outward back to Pending Approval // admin fixes product text on a pickup order
   ccSetOrderId: 'manager_up', ccOrderLookup: 'viewer_read', ccDeliveredDate: 'viewer_read',
   // Internal notes on requests / cases (20-Nov-2026)
   ccNotesList: 'viewer_read', ccNoteAdd: 'manager_up',
@@ -5821,6 +5822,19 @@ export default {
         // ── Admin: correct the product text on a pickup/forward order (5 Dec 2026).
         //   Body: { order_id, products_desc } — updates the stored payload only
         //   (label + case views read it); the courier's own record is not changed.
+        // ── Admin: move one approved outward back to Pending Approval (5 Dec 2026).
+        //   Body: { order_id } — clears its approval no., gatepass no. and putaway no.
+        if (act === 'ccApprovalUndo') {
+          await ensureDelhiveryTable(env.DB);
+          const oid = String(body.order_id || '').trim();
+          if (!oid) return json({ ok: false, error: 'order_id required' }, 400);
+          const row = await env.DB.prepare('SELECT approval_no FROM delhivery_orders WHERE order_id = ? AND approval_no IS NOT NULL').bind(oid).first();
+          if (!row) return json({ ok: false, error: 'Not an approved outward' }, 404);
+          await env.DB.prepare('UPDATE delhivery_orders SET approval_no = NULL, gatepass_no = NULL, putaway_no = NULL WHERE order_id = ?').bind(oid).run();
+          try { await env.DB.prepare('UPDATE cc_approvals SET item_count = MAX(0, COALESCE(item_count, 0) - 1) WHERE approval_no = ?').bind(row.approval_no).run(); } catch (e) {}
+          return json({ ok: true, approval_no: row.approval_no });
+        }
+
         if (act === 'dlvSetProductDesc') {
           await ensureDelhiveryTable(env.DB);
           const oid = String(body.order_id || '').trim();
