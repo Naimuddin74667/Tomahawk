@@ -1593,7 +1593,13 @@ function fbaHoldLeft(s) {
   if (!hold.length || !s.gatepasses.length) return hold;
   return hold.map(function (x) {
     if (!x.sku) return x;
-    var need = (s.items || []).reduce(function (t, it) { return t + (it.uc_sku === x.sku ? (Number(it.shipped) || 0) : 0); }, 0);
+    // Units needed of this UC SKU — direct lines plus bundle children (e.g. battery ×2 per chainsaw)
+    var need = (s.items || []).reduce(function (t, it) {
+      var n = Number(it.shipped) || 0;
+      if (it.uc_sku === x.sku) return t + n;
+      var kids = (it.stock && it.stock.bundle && it.stock.children) || [];
+      return t + kids.reduce(function (u, k) { return u + (k.sku === x.sku ? n * (Number(k.qty) || 1) : 0); }, 0);
+    }, 0);
     var onGp = s.gatepasses.reduce(function (t, g) {
       return t + (g.items || []).reduce(function (u, it) { return u + (it.sku === x.sku ? (Number(it.qty) || 0) : 0); }, 0);
     }, 0);
@@ -1612,7 +1618,15 @@ function fbaGpNeedsConfirm(s) {
   var shipped = fbaSum(s.items || [], 'shipped');
   // Bundles: gatepasses list child SKUs, so unit totals don't compare (same as fbaChecks)
   var hasBundle = (s.items || []).some(function (it) { return it.stock && it.stock.bundle; });
-  return (!hasBundle && fbaGpQty(s) !== shipped) || fbaHoldQty(s) > 0;
+  return (!hasBundle && fbaGpQty(s) !== shipped) || fbaHoldQty(s) > 0 || fbaGpShortLines(s).length > 0;
+}
+// Shipment lines with fewer units on the G4+E3 gatepasses than shipped (bundles counted as full sets).
+function fbaGpShortLines(s) {
+  var m = fbaGpFromMap(s);
+  if (!m.any) return [];
+  return (s.items || []).filter(function (it) {
+    return !fbaIsBadUcSku(it.uc_sku) && fbaGpFromUnits(m, 'G4', it) + fbaGpFromUnits(m, 'E3', it) < (Number(it.shipped) || 0);
+  });
 }
 function fbaHoldQty(s) { return fbaHoldLeft(s).reduce(function (t, x) { return t + (Number(x.qty) || 0); }, 0); }
 function fbaIsBadUcSku(u) { return !u || /^(unlinked|block)/i.test(u); }
@@ -1663,6 +1677,11 @@ function fbaChecks(s) {
   if (gpOk) out.push({ level: 'ok', text: '\u2713 GP confirmed' });
   if (!gpOk && s.gatepasses.length && !hasBundle && fbaGpQty(s) !== shipped) {
     out.push({ level: 'amber', text: 'Gatepass qty ' + fbaNum(fbaGpQty(s)) + ' ≠ ' + fbaNum(shipped) });
+  }
+
+  if (!gpOk && fbaHasGp(s)) {
+    var gpShort = fbaGpShortLines(s).length;
+    if (gpShort) out.push({ level: 'red', text: gpShort + ' SKU short on gatepass' });
   }
 
   var ps = fbaPackStatus(s);
