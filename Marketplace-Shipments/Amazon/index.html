@@ -1285,6 +1285,7 @@ html .site-header { background: var(--tmh-bg); }
       <button onclick="fbaCloseDetail()" style="background:none;border:none;color:var(--muted);font-size:18px;cursor:pointer">&times;</button>
     </div>
     <div id="fba-di-summary" style="display:grid;grid-template-columns:repeat(4,1fr);gap:.6rem;background:var(--bg-raised);border:1px solid var(--border);border-radius:6px;padding:.7rem .9rem;margin-bottom:.8rem;font-size:12px"></div>
+    <div id="fba-di-cancel" style="display:flex;justify-content:flex-end;margin:-.4rem 0 .5rem"></div>
     <div id="fba-di-checks" style="margin-bottom:.8rem"></div>
     <table class="fba-table fba-table-sm">
       <thead>
@@ -2354,7 +2355,7 @@ function fbaGatepassHtml(s, inDetail) {
     html = s.gatepasses.map(function (g) {
       var done = g.status === 'CLOSED';
       return '<div class="fba-mono" style="font-size:12px;white-space:nowrap">' + fbaHtml(g.facility || '?') + ' : ' + fbaGpCodeCopy(g.code) +
-        ' <span style="color:' + (done ? '#6dc87a' : 'var(--accent)') + ';font-size:10.5px">' + (done ? '&#10003;' : fbaHtml(g.status)) + '</span></div>';
+        ' <span style="color:' + (done ? '#6dc87a' : 'var(--accent)') + ';font-size:10.5px">' + (done ? '&#10003;' : g.status === 'CREATED' ? '' : fbaHtml(g.status)) + '</span></div>';
     }).join('');
   } else if (s.auto_gp && (s.auto_gp.g4_code || s.auto_gp.e3_code)) {
     html = [['G4', s.auto_gp.g4_code], ['E3', s.auto_gp.e3_code]].filter(function (x) { return x[1]; }).map(function (x) {
@@ -2519,7 +2520,8 @@ function fbaOpenDetail(shipmentId) {
     cell('Gatepass', fbaGatepassHtml(s, true) + (s.gatepasses.length ? '<div class="fba-sub">' + fbaNum(fbaGpQty(s)) + ' units on gatepass</div>' : '')) +
     cell('Appointment', fbaApptHtml(s));
 
-  document.getElementById('fba-di-checks').innerHTML = (s.manual_cancel ? '' : fbaChecksHtml(s._checks) + fbaHoldHtml(fbaHoldLeft(s), s.auto_gp) + fbaGpConfirmHtml(s)) + fbaCancelHtml(s);
+  document.getElementById('fba-di-checks').innerHTML = (s.manual_cancel ? '' : fbaChecksHtml(s._checks) + fbaHoldHtml(fbaHoldLeft(s), s.auto_gp) + fbaGpConfirmHtml(s));
+  document.getElementById('fba-di-cancel').innerHTML = fbaCancelHtml(s);
 
   var showRecv = s._stage === 'fc' || s._stage === 'closed';
   document.getElementById('fba-di-body').innerHTML = (s.items || []).map(function (it) {
@@ -2559,9 +2561,8 @@ function fbaCancelHtml(s) {
   if (window.TM_ROLE !== 'admin') return '';
   var sid = fcEsc(s.shipment_id);
   return s.manual_cancel
-    ? '<div style="margin-top:.6rem"><button class="fba-icon-btn" onclick="fbaSetCancelled(\'' + sid + '\', true)">&#8635; Undo cancel</button></div>'
-    : '<div style="margin-top:.6rem"><button class="fba-icon-btn" style="color:#ff8080;border-color:#ff8080" onclick="fbaSetCancelled(\'' + sid + '\')">&#10005; Mark shipment cancelled</button>' +
-      '<span style="font-size:11px;color:var(--muted);margin-left:.6rem">Admin only · moves it to All (incl. cancelled)</span></div>';
+    ? '<button class="fba-icon-btn" onclick="fbaSetCancelled(\'' + sid + '\', true)" title="Admin only">&#8635; Undo cancel</button>'
+    : '<button class="fba-icon-btn" style="color:#ff8080;border-color:#ff8080" onclick="fbaSetCancelled(\'' + sid + '\')" title="Admin only — moves it to All (incl. cancelled)">&#10005; Mark shipment cancelled</button>';
 }
 function fbaSetCancelled(shipmentId, undo) {
   if (!undo && !confirm('Mark ' + shipmentId + ' as cancelled? It will leave the open cards (still under All). Gatepasses in UC are not touched.')) return;
