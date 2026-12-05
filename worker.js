@@ -1576,6 +1576,11 @@ const ACTION_TIERS = {
   ccEmailForwardOrder: 'manager_up',
   // — Reverse pickup: mark a parcel as received at the warehouse. —
   delhiveryMarkReceived: 'manager_up', delhiveryMarkRefunded: 'manager_up',
+  // — CC inward (05-Dec-2026): received units → one daily UC PO (CCR/DDMMYY) at 4:30 PM IST. —
+  ccInwardList: 'viewer_read', ccInwardSave: 'manager_up', ccInwardRemove: 'manager_up',
+  ccInwardPutawayDone: 'manager_up', ccInwardManualDone: 'manager_up', ccInwardCreatePo: 'manager_up', ccInwardRunBatch: 'admin_only',
+  // SK's UC script — gated by the X-Health-Token header inside each handler (like rsv_ucClaim).
+  ccin_ucClaim: 'public', ccin_ucReport: 'public',
   delhiveryApproveRefund: 'manager_up', // + handler allows only admins and 'shikhar' (always enforced)
   delhiveryMarkInProcess: 'manager_up', delhiveryCancelCase: 'admin_only',
   delhiveryRepairDone: 'manager_up', // Step 5 done (Repair done / Replacement ready) → unlocks Send back
@@ -2169,6 +2174,146 @@ export default {
         return json({ ok: false, error: authResult.error, authError: true }, authResult.status || 401);
       }
 
+      // ══ CC INWARD (05-Dec-2026) ═══════════════════════════════════════
+      // Customer Care "Received" → the unit is queued here (UC SKU, qty, GOOD/BAD).
+      // After the 4:30 PM IST cut-off, Create PO (Approvals) puts the ticked units on ONE
+      // batch = one UC PO (CCR/DDMMYY); the cron does it at 7:00 PM if nobody clicked. SK's script claims the batch, makes PO → GRN (→ putaway),
+      // and reports back — same pattern as the Returns Upload push.
+      //   FOC: no inward · Repair: always BAD · Replacement / Refund: GOOD or BAD.
+      if (act && /^ccInward|^ccin_/.test(act)) {
+        const b = body || {};
+        await ensureCcInwardTables(env.DB);
+        const who = async () => { const u = await resolveSession(request, env.DB); return (u && (u.display_name || u.username)) || 'unknown'; };
+
+        // List: ?order_ids=a,b (items for those reverse legs, with their batch) and/or ?batches=1 (last 30 batches)
+        // ?order_ids=a,b → those reverse legs' units (with their PO) · ?pending=1 → every unit not yet on a PO
+        // ?batch=CCR/… → that PO's units · ?batches=1 → last 30 POs. Units carry the customer name.
+        if (act === 'ccInwardList') {
+          const SEL = 'SELECT i.*, bt.uc_status AS batch_status, bt.uc_message AS batch_message, bt.uc_po_code, bt.uc_steps_json, bt.uc_failed_json, d.payload_json, d.received_at ' +
+            'FROM cc_inward_items i LEFT JOIN cc_inward_batches bt ON bt.batch_no = i.batch_no LEFT JOIN delhivery_orders d ON d.order_id = i.order_id AND d.direction = \'reverse\' ';
+          const ids = String(url.searchParams.get('order_ids') || '').split(',').map(x => x.trim()).filter(Boolean).slice(0, 200);
+          let rows = [];
+          if (ids.length) rows = rows.concat((await env.DB.prepare(SEL + 'WHERE i.order_id IN (' + ids.map(() => '?').join(',') + ')').bind(...ids).all()).results || []);
+          if (url.searchParams.get('pending')) rows = rows.concat((await env.DB.prepare(SEL + 'WHERE i.batch_no IS NULL ORDER BY i.created_at').all()).results || []);
+          const bno = String(url.searchParams.get('batch') || '').trim();
+          if (bno) rows = rows.concat((await env.DB.prepare(SEL + 'WHERE i.batch_no = ? ORDER BY i.id').bind(bno).all()).results || []);
+          const items = rows.map(r => { let sh = {}; try { sh = (JSON.parse(r.payload_json || '{}').shipments || [])[0] || {}; } catch (e) {}
+            const o = Object.assign({}, r, { name: sh.name || '' }); delete o.payload_json; return o; });
+          const batches = url.searchParams.get('batches')
+            ? ((await env.DB.prepare("SELECT * FROM cc_inward_batches WHERE uc_status <> 'empty' ORDER BY created_at DESC LIMIT 30").all()).results || []) : undefined;
+          return json({ ok: true, items, batches, cutoff: CC_INWARD_CUTOFF_TEXT, auto: CC_INWARD_AUTO_TEXT, cutoff_utc: ccInwardCutoff(Date.now()).txt });
+        }
+
+        // Create PO (Approvals page): the ticked units → today's PO. Only after 4:30 PM IST, once a day.
+        if (act === 'ccInwardCreatePo') {
+          const ids = (Array.isArray(b.order_ids) ? b.order_ids : []).map(x => String(x).trim()).filter(Boolean);
+          if (!ids.length) return json({ ok: false, error: 'Tick at least one unit' }, 400);
+          const r = await ccInwardBuildBatch(env, Date.now(), { orderIds: ids, by: await who() });
+          return json(r, r.ok ? 200 : 409);
+        }
+
+        // Add / change a unit that is still waiting (not yet on a batch). Also used after Received if it was skipped.
+        if (act === 'ccInwardSave') {
+          const r = await ccInwardUpsert(env.DB, b.order_id, b, await who());
+          return json(r, r.ok ? 200 : (r.status || 400));
+        }
+
+        // Remove a waiting unit (wrong entry). Units already on a batch can't be removed here.
+        if (act === 'ccInwardRemove') {
+          const oid = String(b.order_id || '').trim();
+          const res = await env.DB.prepare('DELETE FROM cc_inward_items WHERE order_id = ? AND batch_no IS NULL').bind(oid).run();
+          if (!res.meta || !res.meta.changes) return json({ ok: false, error: 'Nothing waiting for this case — already on a PO, or never added' }, 409);
+          return json({ ok: true });
+        }
+
+        // Putaway done in Uniware → re-queue the SAME batch (resume=true) so SK's script verifies the putaway.
+        if (act === 'ccInwardPutawayDone') {
+          const no = String(b.batch_no || '').trim(), u = await who();
+          const res = await env.DB.prepare(
+            "UPDATE cc_inward_batches SET uc_status = 'queued', uc_claimed_at = NULL, uc_requested_at = datetime('now'), " +
+            "uc_message = 'Putaway done in Uniware by ' || ? || ' — waiting for check' WHERE batch_no = ? AND uc_status = 'partial' AND uc_steps_json IS NOT NULL"
+          ).bind(u, no).run();
+          if (!res.meta || !res.meta.changes) return json({ ok: false, error: 'Only a PO with GRN done (waiting for putaway) can be sent for the putaway check' }, 409);
+          return json({ ok: true });
+        }
+
+        // Failed lines were done by hand in UC → mark the batch complete.
+        if (act === 'ccInwardManualDone') {
+          const no = String(b.batch_no || '').trim(), u = await who();
+          const res = await env.DB.prepare(
+            "UPDATE cc_inward_batches SET uc_status = 'pushed', uc_pushed_at = COALESCE(uc_pushed_at, datetime('now')), " +
+            "uc_message = TRIM(COALESCE(uc_message, '') || ' · Finished by hand in UC by ' || ? || ' on ' || datetime('now')) WHERE batch_no = ? AND uc_status IN ('partial', 'failed')"
+          ).bind(u, no).run();
+          if (!res.meta || !res.meta.changes) return json({ ok: false, error: 'Only a partial or failed PO can be marked done' }, 409);
+          return json({ ok: true });
+        }
+
+        // Admin: build today's batch now (normally the 4:30 PM cron does it). force=true ignores the time.
+        if (act === 'ccInwardRunBatch') {
+          return json(await ccInwardBuildBatch(env, Date.now(), { by: await who(), auto: true }));
+        }
+
+        // SK's script: hand out queued batches (max 5), each marked 'pushing' in the same step.
+        if (act === 'ccin_ucClaim') {
+          if (!healthTokenOk(request, env)) return json({ ok: false, error: 'Invalid or missing health token' }, 401);
+          const rows = (await env.DB.prepare("SELECT * FROM cc_inward_batches WHERE uc_status = 'queued' OR (uc_status = 'pushing' AND uc_claimed_at < datetime('now', '-15 minutes')) ORDER BY created_at LIMIT 5").all()).results || [];
+          const out = [];
+          for (const r of rows) {
+            const upd = await env.DB.prepare("UPDATE cc_inward_batches SET uc_status = 'pushing', uc_claimed_at = datetime('now') WHERE batch_no = ? AND uc_status = ?").bind(r.batch_no, r.uc_status).run();
+            if (!upd.meta || !upd.meta.changes) continue;
+            const items = (await env.DB.prepare('SELECT order_id, claim_id, case_type, uc_sku, qty, inv_type FROM cc_inward_items WHERE batch_no = ? ORDER BY id').bind(r.batch_no).all()).results || [];
+            // PO lines: one per SKU + inventory type (qty summed); request IDs kept for the remark.
+            const lines = {};
+            items.forEach(it => {
+              const k = it.uc_sku + '|' + it.inv_type;
+              const L = lines[k] || (lines[k] = { sku: it.uc_sku, qty: 0, inventory_type: it.inv_type === 'BAD' ? 'BAD_INVENTORY' : 'GOOD_INVENTORY', request_ids: [] });
+              L.qty += it.qty; L.request_ids.push(it.claim_id || it.order_id);
+            });
+            out.push({
+              batch_no: r.batch_no,
+              mode: 'purchase_order',
+              steps: ['vendor_mapping', 'po', 'grn', 'qc', 'putaway'],
+              po_number: r.batch_no,                         // PO number = batch no. (CCR/DDMMYY)
+              vendor_code: 'Adjustment', vendor_name: 'Returns', vendor_unit_price: 100,
+              vendor_sku_rule: 'same_as_item_sku',
+              facility_code: 'industrialtoolsandhardware',   // E3 — always
+              putaway_shelf: 'DEFAULT',
+              remark: 'CC Received - ' + r.batch_no,
+              lines: Object.values(lines),                   // [{ sku, qty, inventory_type, request_ids }]
+              units: items,                                  // per request, for reference
+              resume: !!r.uc_steps_json,                     // true = PO/GRN already exist; continue / verify putaway only
+              previous_steps: r.uc_steps_json ? JSON.parse(r.uc_steps_json) : null,
+              po_code: r.uc_po_code || null, grn_code: r.uc_grn_code || null
+            });
+          }
+          return json({ ok: true, batches: out });
+        }
+
+        // SK's script: report. body { batch_no, ok, message, steps:{po,grn,qc,putaway}, po_code, grn_code, failed_items:[{sku,qty,error}] }
+        if (act === 'ccin_ucReport') {
+          if (!healthTokenOk(request, env)) return json({ ok: false, error: 'Invalid or missing health token' }, 401);
+          const no = String(b.batch_no || '').trim();
+          if (!no || typeof b.ok !== 'boolean') return json({ ok: false, error: 'batch_no and ok (true/false) required' }, 400);
+          const failed = (Array.isArray(b.failed_items) ? b.failed_items : []).map(f => ({
+            sku: String((f && f.sku) || ''), qty: parseInt(f && f.qty, 10) || 0, error: String((f && f.error) || '').slice(0, 1000) })).filter(f => f.sku);
+          const clean = v => (['done', 'failed', 'manual'].includes(v) ? v : null);
+          const si = (b.steps && typeof b.steps === 'object') ? b.steps : {};
+          const steps = { po: clean(si.po), grn: clean(si.grn), qc: clean(si.qc), putaway: clean(si.putaway) };
+          const status = (steps.po === 'done' && steps.grn === 'done' && steps.putaway === 'done' && !failed.length) ? 'pushed'
+                       : steps.po === 'done' ? 'partial' : 'failed';
+          const res = await env.DB.prepare(
+            "UPDATE cc_inward_batches SET uc_status = ?, uc_message = ?, uc_failed_json = ?, uc_steps_json = ?, " +
+            "uc_po_code = COALESCE(?, uc_po_code), uc_grn_code = COALESCE(?, uc_grn_code), " +
+            "uc_pushed_at = CASE WHEN ? = 'pushed' THEN datetime('now') ELSE uc_pushed_at END WHERE batch_no = ? AND uc_status = 'pushing'"
+          ).bind(status, String(b.message || (status === 'failed' ? 'Push failed (no error text returned)' : '')).slice(0, 4000),
+                 failed.length ? JSON.stringify(failed) : null, JSON.stringify(steps),
+                 b.po_code ? String(b.po_code).slice(0, 100) : null, b.grn_code ? String(b.grn_code).slice(0, 100) : null, status, no).run();
+          if (!res.meta || !res.meta.changes) return json({ ok: false, error: 'Batch not found or not pushing' }, 409);
+          return json({ ok: true, status });
+        }
+        return json({ ok: false, error: 'Unknown CC inward action' }, 400);
+      }
+
       // ── CUSTOMER CARE OPEN CHECK — used by Chat Bot V1 (Zoho GC webhook) ──
       // Open Mon–Sat, 9:00 AM – 5:00 PM India time. Returns open: true/false
       // so the bot only creates a ticket during working hours.
@@ -2682,7 +2827,18 @@ export default {
             const rs = (await env.DB.prepare('SELECT case_key, remark FROM cc_resolution WHERE case_key IN (' + part.map(() => '?').join(',') + ')').bind(...part).all()).results || [];
             rs.forEach(x => { map[x.case_key] = x.remark; });
           }
-          return rows.map(r => { const o = clean(r); o.resolution = map[r.claim_id] || map[r.linked_order_id] || map[r.order_id] || map[r.prev_order_id] || null; return o; });
+          // CC inward PO of the returned unit (05-Dec-2026) — fills Purchase / Putaway in Create Approval.
+          const po = {};
+          try {
+            await ensureCcInwardTables(env.DB);
+            for (let i = 0; i < keys.length; i += 45) {
+              const part = keys.slice(i, i + 45), q = part.map(() => '?').join(',');
+              const rs = (await env.DB.prepare('SELECT order_id, claim_id, batch_no FROM cc_inward_items WHERE batch_no IS NOT NULL AND (claim_id IN (' + q + ') OR order_id IN (' + q + '))').bind(...part, ...part).all()).results || [];
+              rs.forEach(x => { if (x.claim_id) po[x.claim_id] = x.batch_no; po[x.order_id] = x.batch_no; });
+            }
+          } catch (e) { console.error('cc inward po:', e.message); }
+          return rows.map(r => { const o = clean(r); o.resolution = map[r.claim_id] || map[r.linked_order_id] || map[r.order_id] || map[r.prev_order_id] || null;
+            o.cc_inward_po = po[r.claim_id] || po[r.linked_order_id] || po[r.order_id] || po[r.prev_order_id] || null; return o; });
         };
         if (request.method === 'GET' && action === 'ccApprovalPending') {
           const rows = (await env.DB.prepare(PENDING_SQL + ' ORDER BY out_at ASC').all()).results || [];
@@ -5924,12 +6080,19 @@ export default {
             return json({ ok: true });
           }
           if (!r.meta || !r.meta.changes) return json({ ok: false, error: 'No booked reverse pickup with that Order ID' }, 404);
+          // CC inward (05-Dec-2026): queue the unit for today's 4:30 PM UC PO. Parcel is Received
+          // either way — if the inward fails, the Dashboard shows "Add to PO" on the case.
+          let inward = null;
+          if (body.inward) {
+            await ensureCcInwardTables(env.DB);
+            inward = await ccInwardUpsert(env.DB, oid, body.inward, String(rcvUser.display_name || rcvUser.username || 'unknown'));
+          }
           // WhatsApp product_received for a service request (best effort, cron retries)
           try {
             const cr = await env.DB.prepare('SELECT claim_id FROM warranty_claims WHERE case_id = ?').bind(oid).first();
             if (cr) await srWaMilestones(env, cr.claim_id);
           } catch (e) { console.error('product_received WhatsApp:', e.message); }
-          return json({ ok: true });
+          return json({ ok: true, inward });
         }
 
         // ── RTO received → close the case instead of re-sending (06-Nov-2026).
@@ -6574,6 +6737,9 @@ export default {
           addWaHistory(env.DB, { kind: 'error', reason: 'Slot ' + waSlot + ' check crashed', errors: err.message })
         ]).catch(() => {})));
     }
+    // CC inward — if nobody clicked Create PO, make today's PO (CCR/DDMMYY) at 7:00 PM IST. */15 ticks.
+    ctx.waitUntil(ccInwardBuildBatch(env, event.scheduledTime || Date.now(), { auto: true })
+      .catch(err => console.error('cc inward batch:', err.message)));
     // Service requests — email the customer as the courier / warehouse moves
     // their case on (picked up, reached us, sent back, delivered). */15 ticks.
     ctx.waitUntil(srMilestoneEmails(env).catch(err => console.error('service request milestones:', err.message)));
@@ -13479,6 +13645,105 @@ async function ensureUcSkuCacheTable(DB) {
 // One row per submitted returns slip. items_json = [{ sku, qty }] with
 // repeated SKUs already merged (that's exactly what the CSV contains).
 // ══════════════════════════════════════════════════════════════════
+// ══ CC INWARD (05-Dec-2026) ═══════════════════════════════════════════
+// Units received back from customers (Customer Care "Received") wait in
+// cc_inward_items; the 4:30 PM IST cron puts them on one daily batch
+// (cc_inward_batches, batch_no CCR/DDMMYY) = one UC purchase order made by
+// SK's script (PO → GRN → putaway in E3). One row per reverse leg.
+const CC_INWARD_CUTOFF_TEXT = '4:30 PM IST';
+async function ensureCcInwardTables(DB) {
+  await DB.prepare(`CREATE TABLE IF NOT EXISTS cc_inward_items (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    order_id    TEXT NOT NULL UNIQUE,   -- reverse leg (delhivery_orders.order_id)
+    claim_id    TEXT,                   -- Request ID (WRN-/SRN-/DRN-…), if any
+    case_type   TEXT,                   -- Repair | Replacement | Refund
+    uc_sku      TEXT NOT NULL,
+    qty         INTEGER NOT NULL DEFAULT 1,
+    inv_type    TEXT NOT NULL,          -- GOOD | BAD
+    added_by    TEXT,
+    created_at  TEXT DEFAULT (datetime('now')),
+    batch_no    TEXT                    -- NULL = waiting for the next 4:30 PM batch
+  )`).run();
+  await DB.prepare(`CREATE TABLE IF NOT EXISTS cc_inward_batches (
+    batch_no        TEXT PRIMARY KEY,   -- CCR/DDMMYY — also the UC PO number
+    cutoff_at       TEXT,               -- UTC text of the 4:30 PM IST cut-off
+    created_at      TEXT DEFAULT (datetime('now')),
+    unit_count      INTEGER DEFAULT 0,
+    total_qty       INTEGER DEFAULT 0,
+    uc_status       TEXT,               -- empty | queued | pushing | partial | pushed | failed
+    uc_requested_at TEXT, uc_claimed_at TEXT, uc_pushed_at TEXT,
+    uc_message      TEXT, uc_failed_json TEXT, uc_steps_json TEXT,
+    uc_po_code      TEXT, uc_grn_code TEXT,
+    created_by      TEXT,               -- who clicked Create PO ('auto (7 PM)' if the cron made it)
+    mode            TEXT                -- manual | auto
+  )`).run();
+}
+
+// Add / update the waiting unit for one reverse leg. Rules: FOC → none,
+// Repair → always BAD, Replacement / Refund → GOOD or BAD as chosen.
+async function ccInwardUpsert(DB, orderId, inp, who) {
+  const oid = String(orderId || '').trim();
+  if (!oid) return { ok: false, error: 'order_id required' };
+  const rv = await DB.prepare("SELECT order_id, claim_id, job_type, received_at FROM delhivery_orders WHERE order_id = ? AND direction = 'reverse' AND delhivery_ok = 1").bind(oid).first();
+  if (!rv) return { ok: false, error: 'No reverse pickup with that Order ID', status: 404 };
+  if (!rv.received_at) return { ok: false, error: 'Mark the parcel Received first', status: 409 };
+  const jt = String(rv.job_type || '').toLowerCase();
+  if (jt === 'foc' || /^FOC-/i.test(oid)) return { ok: true, skipped: 'FOC — no inward needed' };
+  const caseType = /^repair/.test(jt) ? 'Repair' : /^replace/.test(jt) ? 'Replacement' : jt === 'refund' ? 'Refund' : (rv.job_type || 'Other');
+  const sku = String((inp && inp.uc_sku) || '').trim().slice(0, 120);
+  if (!sku) return { ok: false, error: 'UC SKU required' };
+  const qty = Math.max(1, Math.min(50, parseInt(inp && inp.qty, 10) || 1));
+  let inv = String((inp && inp.inv_type) || '').toUpperCase();
+  if (caseType === 'Repair') inv = 'BAD';
+  if (inv !== 'GOOD' && inv !== 'BAD') return { ok: false, error: 'Choose Good or Bad' };
+  const cur = await DB.prepare('SELECT batch_no FROM cc_inward_items WHERE order_id = ?').bind(oid).first();
+  if (cur && cur.batch_no) return { ok: false, error: 'Already on PO ' + cur.batch_no + ' — change it in UC', status: 409 };
+  await DB.prepare(
+    'INSERT INTO cc_inward_items (order_id, claim_id, case_type, uc_sku, qty, inv_type, added_by) VALUES (?, ?, ?, ?, ?, ?, ?) ' +
+    'ON CONFLICT(order_id) DO UPDATE SET uc_sku = excluded.uc_sku, qty = excluded.qty, inv_type = excluded.inv_type, case_type = excluded.case_type, added_by = excluded.added_by'
+  ).bind(oid, rv.claim_id || null, caseType, sku, qty, inv, who || 'unknown').run();
+  return { ok: true, order_id: oid, uc_sku: sku, qty, inv_type: inv, case_type: caseType };
+}
+
+// Daily PO. Cut-off 4:30 PM IST (11:00 UTC): a day's PO takes units added
+// before today's cut-off (later ones roll to tomorrow). Made by "Create PO"
+// on the Approvals page (ticked units only, after 4:30 PM), or automatically
+// at 7:00 PM IST if nobody clicked (all waiting units). One PO a day.
+const CC_INWARD_AUTO_TEXT = '7:00 PM IST';
+function ccInwardCutoff(nowMs) {
+  const ist = new Date(nowMs + 330 * 60000), p2 = n => String(n).padStart(2, '0');
+  const cut = Date.UTC(ist.getUTCFullYear(), ist.getUTCMonth(), ist.getUTCDate(), 11, 0, 0);
+  return { ms: cut, auto: cut + 150 * 60000, txt: new Date(cut).toISOString().replace('T', ' ').slice(0, 19),
+           no: 'CCR/' + p2(ist.getUTCDate()) + p2(ist.getUTCMonth() + 1) + String(ist.getUTCFullYear()).slice(2) };
+}
+// opts: { orderIds?: [...] (Create PO — only these), by, auto: true (cron / admin — all waiting) }
+async function ccInwardBuildBatch(env, nowMs, opts) {
+  const DB = env.DB, o = opts || {};
+  await ensureCcInwardTables(DB);
+  const c = ccInwardCutoff(nowMs);
+  if (nowMs < c.ms) return { ok: !o.orderIds, error: 'Create PO opens after 4:30 PM', skipped: 'before 4:30 PM IST' };
+  if (o.auto && !o.by && nowMs < c.auto) return { ok: true, skipped: 'waiting for Create PO until 7:00 PM IST' };
+  const exists = await DB.prepare('SELECT uc_status FROM cc_inward_batches WHERE batch_no = ?').bind(c.no).first();
+  if (exists && exists.uc_status !== 'empty') return { ok: !o.orderIds, error: 'Today\'s PO ' + c.no + ' is already created', skipped: 'already built', batch_no: c.no };
+  let where = 'batch_no IS NULL AND created_at < ?', args = [c.txt];
+  if (o.orderIds) { where += ' AND order_id IN (' + o.orderIds.map(() => '?').join(',') + ')'; args = args.concat(o.orderIds); }
+  const agg = await DB.prepare('SELECT COUNT(*) AS n, COALESCE(SUM(qty), 0) AS q FROM cc_inward_items WHERE ' + where).bind(...args).first();
+  if (!agg || !agg.n) {
+    if (o.orderIds) return { ok: false, error: 'None of the ticked units are waiting for a PO (received before 4:30 PM today)' };
+    if (!exists) await DB.prepare("INSERT OR IGNORE INTO cc_inward_batches (batch_no, cutoff_at, uc_status) VALUES (?, ?, 'empty')").bind(c.no, c.txt).run();
+    return { ok: true, skipped: 'no units waiting', batch_no: c.no };
+  }
+  const mode = o.orderIds ? 'manual' : 'auto', by = o.by || 'auto (7 PM)';
+  await DB.batch([
+    DB.prepare('UPDATE cc_inward_items SET batch_no = ? WHERE ' + where).bind(c.no, ...args),
+    DB.prepare("INSERT INTO cc_inward_batches (batch_no, cutoff_at, unit_count, total_qty, uc_status, uc_requested_at, created_by, mode) VALUES (?, ?, ?, ?, 'queued', datetime('now'), ?, ?) " +
+      "ON CONFLICT(batch_no) DO UPDATE SET cutoff_at = excluded.cutoff_at, unit_count = excluded.unit_count, total_qty = excluded.total_qty, uc_status = 'queued', " +
+      "uc_requested_at = datetime('now'), created_by = excluded.created_by, mode = excluded.mode").bind(c.no, c.txt, agg.n, agg.q, by, mode)
+  ]);
+  const items = (await DB.prepare('SELECT order_id, claim_id, case_type, uc_sku, qty, inv_type FROM cc_inward_items WHERE batch_no = ? ORDER BY id').bind(c.no).all()).results || [];
+  return { ok: true, batch_no: c.no, units: agg.n, qty: agg.q, by, mode, items };
+}
+
 async function ensureReturnsSlipsTable(DB) {
   await DB.prepare(`CREATE TABLE IF NOT EXISTS returns_slips (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,

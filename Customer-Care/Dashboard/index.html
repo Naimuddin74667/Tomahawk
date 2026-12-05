@@ -4029,6 +4029,132 @@ function drawCaseMark(PDFLib, page, font, mark, spot, rotation) {
     });
   }
 
+  // ══ UC INWARD (05-Dec-2026) ═══════════════════════════════════════
+  // Received units go on ONE UC purchase order a day — CCR/DDMMYY: Create PO on
+  // Approvals after the 4:30 PM cut-off (auto at 7:00 PM); SK's script does PO → GRN in E3.
+  //   FOC: no inward · Repair: always BAD · Replacement / Refund: Good or Bad.
+  // Until it is on a PO, a unit can still be edited or removed here.
+  var INWARD_LIVE_FROM = '2026-12-05';   // older received cases don't ask for an inward
+  function isFocCase(c) { return baseType(c) === 'Free Of Cost'; }
+  function inwardSku(c) { return String(c.product || '').split(' - ')[0].trim(); }
+  function inwardCanEdit() { return window.TM_ROLE === 'admin' || window.TM_ROLE === 'manager'; }
+  function inwardFormHtml(c, it) {
+    var repair = baseType(c) === 'Repair', inv = repair ? 'BAD' : (it && it.inv_type) || '';
+    return '<div class="pay-form">' +
+      '<label for="iw-sku">UC SKU</label><div><input class="sb-input" id="iw-sku" list="iw-skus" autocomplete="off" value="' + esc((it && it.uc_sku) || inwardSku(c)) + '"><datalist id="iw-skus"></datalist>' +
+        '<div class="pay-hint" id="iw-sku-hint">Check the unit in hand — the SKU must match an enabled UC SKU.</div></div>' +
+      '<label for="iw-qty">Qty</label><input class="sb-input" id="iw-qty" type="number" min="1" max="50" style="max-width:90px" value="' + esc((it && it.qty) || 1) + '">' +
+      '<label>Condition</label><div class="pay-row">' +
+        ['GOOD', 'BAD'].map(function (v) {
+          return '<label><input type="radio" name="iw-inv" value="' + v + '"' + (inv === v ? ' checked' : '') + (repair && v === 'GOOD' ? ' disabled' : '') + '> ' + (v === 'GOOD' ? 'Good (sellable)' : 'Bad (defective)') + '</label>'; }).join('') +
+        (repair ? '<span class="pay-hint">Repair units always go in as Bad</span>' : '') + '</div>' +
+      '</div>';
+  }
+  function wireInwardForm() {
+    var el = document.getElementById('iw-sku'), hint = document.getElementById('iw-sku-hint');
+    function canon(v) { var k = skuKey(v); if (!k || !skuList) return null;
+      for (var i = 0; i < skuList.length; i++) if (skuKey(skuList[i]) === k) return skuList[i]; return null; }
+    function state() {
+      var v = el.value.trim(), m = canon(v);
+      if (!skuList || !skuList.length) { hint.textContent = 'UC SKU list not loaded — type the exact UC SKU.'; hint.style.color = 'var(--accent)'; }
+      else if (m) { hint.innerHTML = '&#10003; UC SKU <b>' + esc(m) + '</b>'; hint.style.color = 'var(--green)'; }
+      else { hint.textContent = v ? 'Not an enabled UC SKU — pick one from the list.' : 'Enter the UC SKU.'; hint.style.color = '#dc2626'; }
+    }
+    loadSkuSources().then(function () {
+      var dl = document.getElementById('iw-skus');
+      if (dl) dl.innerHTML = (skuList || []).map(function (x) { return '<option value="' + esc(x) + '">'; }).join('');
+      if (document.getElementById('iw-sku')) state();
+    });
+    el.addEventListener('input', state);
+    // Returns the inward details, or null (with an alert) if something is missing
+    return function read() {
+      var v = el.value.trim(), m = canon(v), sel = document.querySelector('input[name="iw-inv"]:checked');
+      if (!v) { alert('Enter the UC SKU.'); return null; }
+      if (skuList && skuList.length && !m) { alert('"' + v + '" is not an enabled UC SKU — pick one from the list.'); return null; }
+      if (!sel) { alert('Choose Good or Bad.'); return null; }
+      return { uc_sku: m || v, qty: parseInt(document.getElementById('iw-qty').value, 10) || 1, inv_type: sel.value };
+    };
+  }
+  // mode: 'recv' | 'recvearly' (mark Received + add) · 'edit' (change / add after Received)
+  function inwardPanel(c, mode, it) {
+    var panel = document.getElementById('cm-confirm'); if (!panel) return;
+    var recv = mode !== 'edit';
+    panel.innerHTML = '<div class="cm-sec-title" style="margin-bottom:8px">' + (recv ? 'Received at warehouse' : 'UC inward') +
+        ' &#183; goes on the daily purchase order</div>' +
+      (mode === 'recvearly' ? '<div class="pay-hint" style="color:#dc2626;margin-bottom:8px">The courier has NOT marked this parcel delivered yet — only continue if it is physically with us at Bhiwandi. Their later Delivered scan won’t change it.</div>' : '') +
+      '<div class="pay-box">' + inwardFormHtml(c, it) + '</div>' +
+      '<div class="cm-acts" style="border-top:none;padding-top:0;margin-top:12px">' +
+        '<button class="case-act primary" id="iw-go">' + (recv ? 'Mark Received &amp; add to PO' : 'Save') + '</button><button class="case-act" id="iw-no">Cancel</button>' +
+        '<span class="cm-muted" style="margin-left:auto">Received by 4:30 PM = today’s PO (Create PO on Approvals), later = tomorrow’s.</span></div>';
+    panel.hidden = false;
+    var read = wireInwardForm();
+    document.getElementById('iw-no').addEventListener('click', function () { panel.hidden = true; panel.innerHTML = ''; });
+    document.getElementById('iw-go').addEventListener('click', async function () {
+      var inward = read(); if (!inward) return;
+      var go = this; go.disabled = true; go.textContent = 'Saving…';
+      try {
+        var res = recv ? await post('delhiveryMarkReceived', { order_id: c.reverse.order_id, inward: inward })
+                       : await post('ccInwardSave', Object.assign({ order_id: c.reverse.order_id }, inward));
+        if (!res || !res.ok) throw new Error((res && res.error) || 'failed');
+        // Received saved but the inward didn't go in → say so; "Add to PO" stays on the case
+        if (recv && res.inward && !res.inward.ok) alert('Marked Received, but not added to the PO: ' + res.inward.error + '\nUse "Add to PO" on the case.');
+        if (recv) { closeCase(); load(false); } else await reopenCase(c.id);
+      } catch (e) { alert("Couldn't save: " + e.message); go.disabled = false; go.textContent = recv ? 'Mark Received & add to PO' : 'Save'; }
+    });
+    panel.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  }
+  var INWARD_STATUS = {
+    queued: ['Waiting for SK’s UC push', 'amber'], pushing: ['Being pushed to UC', 'amber'],
+    partial: ['PO + GRN done — putaway pending', 'amber'], pushed: ['Done in UC', 'green'], failed: ['UC push failed', 'red']
+  };
+  async function loadInward(c) {
+    var el = document.getElementById('cc-inward'), r = c.reverse;
+    if (!el || !r || !r.received_at || isFocCase(c)) return;
+    var res;
+    try { res = await api('ccInwardList&order_ids=' + encodeURIComponent(r.order_id)); } catch (e) { return; }
+    if (openCaseId !== c.id || !res || !res.ok) return;
+    var it = (res.items || [])[0], edit = inwardCanEdit(), html = '', acts = '';
+    var row = function (k, v) { return '<div><div class="cm-k">' + k + '</div><div>' + v + '</div></div>'; };
+    if (!it) {
+      if (String(r.received_at).slice(0, 10) < INWARD_LIVE_FROM) return;
+      html = row('UC inward', '<span style="color:#dc2626">Not on a purchase order yet</span>');
+      if (edit) acts = '<button class="case-act" id="iw-add">Add to PO</button>';
+    } else {
+      var cond = it.inv_type === 'BAD' ? 'Bad' : 'Good';
+      html = row('UC inward', esc(it.uc_sku) + ' &#215; ' + esc(it.qty) + ' &#183; ' + cond);
+      if (!it.batch_no) {
+        html += row('Purchase order', 'Waiting for the next PO — Create PO on Approvals after 4:30 PM (made automatically at 7:00 PM)');
+        if (edit) acts = '<button class="case-act" id="iw-edit">Edit</button><button class="case-act" id="iw-del">Remove</button>';
+      } else {
+        var st = INWARD_STATUS[it.batch_status] || [it.batch_status || '—', ''];
+        var col = st[1] === 'green' ? 'var(--green)' : st[1] === 'red' ? '#dc2626' : st[1] === 'amber' ? 'var(--accent)' : '';
+        html += row('Purchase order', '<b>' + esc(it.batch_no) + '</b>' + (it.uc_po_code && it.uc_po_code !== it.batch_no ? ' (UC ' + esc(it.uc_po_code) + ')' : '') +
+          ' &#183; <span style="color:' + col + '">' + esc(st[0]) + '</span>' +
+          (it.batch_message && it.batch_status !== 'pushed' ? '<div class="pay-hint">' + esc(it.batch_message) + '</div>' : ''));
+        var steps = {}; try { steps = JSON.parse(it.uc_steps_json || '{}') || {}; } catch (e) {}
+        if (edit && it.batch_status === 'partial' && steps.grn === 'done') acts = '<button class="case-act" id="iw-pa">Putaway done in Uniware</button>';
+        if (edit && (it.batch_status === 'partial' || it.batch_status === 'failed')) acts += '<button class="case-act" id="iw-man">Finished by hand in UC</button>';
+      }
+    }
+    el.innerHTML = '<div class="cm-sec"><div class="cm-sec-title">UC inward (purchase &amp; putaway)</div></div><div class="cm-summary">' + html + '</div>' +
+      (acts ? '<div class="pay-row" style="margin:8px 0 4px">' + acts + '</div>' : '');
+    var on = function (id, fn) { var b = document.getElementById(id); if (b) b.addEventListener('click', fn); };
+    on('iw-add', function () { inwardPanel(c, 'edit'); });
+    on('iw-edit', function () { inwardPanel(c, 'edit', it); });
+    on('iw-del', async function () {
+      if (!confirm('Remove ' + it.uc_sku + ' from today’s purchase order?')) return;
+      try { var x = await post('ccInwardRemove', { order_id: r.order_id }); if (!x.ok) throw new Error(x.error || 'failed'); await reopenCase(c.id); }
+      catch (e) { alert("Couldn't remove: " + e.message); }
+    });
+    var batchAct = function (action, ask) { return async function () {
+      if (!confirm(ask)) return;
+      try { var x = await post(action, { batch_no: it.batch_no }); if (!x.ok) throw new Error(x.error || 'failed'); await reopenCase(c.id); }
+      catch (e) { alert("Couldn't update: " + e.message); }
+    }; };
+    on('iw-pa', batchAct('ccInwardPutawayDone', 'QC + putaway for ' + it.batch_no + ' done in Uniware?\n\nThis is for the whole PO (all cases on it). SK’s script will check it in UC.'));
+    on('iw-man', batchAct('ccInwardManualDone', 'Everything on ' + it.batch_no + ' finished by hand in UC? Marks the PO done for all its cases.'));
+  }
+
   var ACTS = {
     recv:    { worker: 'delhiveryMarkReceived',  ask: 'Confirm the parcel has physically arrived at the warehouse? It moves to In Process.' },
     recvearly: { worker: 'delhiveryMarkReceived', ask: 'The courier has NOT marked this parcel delivered yet.\n\nIs the parcel physically with us at the Bhiwandi warehouse?\n\nOK = mark it Received now (moves to In Process). The courier\'s later Delivered scan won\'t change it.' },
@@ -4165,6 +4291,8 @@ function drawCaseMark(PDFLib, page, font, mark, spot, rotation) {
     if (btn.dataset.act === 'ticket') return ticketPanel(c);
     if (btn.dataset.act === 'addtrk' || btn.dataset.act === 'arrived') return selfShipAction(c, btn);
     if (btn.dataset.act === 'handover') return handOverAction(c, btn);
+    // Received → confirm box with the UC inward details (05-Dec-2026); FOC keeps the plain confirm.
+    if ((btn.dataset.act === 'recv' || btn.dataset.act === 'recvearly') && !isFocCase(c)) return inwardPanel(c, btn.dataset.act);
     var a = ACTS[btn.dataset.act];
     if (!a || !confirm(c.caseNo + ': ' + a.ask)) return;
     btn.disabled = true;
@@ -4668,7 +4796,7 @@ function drawCaseMark(PDFLib, page, font, mark, spot, rotation) {
     var acts = labelBtn + actionsHtml(c) + tkBtn + (trackBtns ? '<span style="margin-left:auto;display:flex;gap:8px">' + trackBtns + '</span>' : '');
     var box = document.getElementById('case-body-modal');
     stepsCtx = { c: c, r: caseRequest(c), pay: null };
-    box.innerHTML = '<div id="cc-steps"></div>' + summary + notesHtml() + resHtml() + caseRequestHtml(c) + customerOrderHtml(c) +
+    box.innerHTML = '<div id="cc-steps"></div>' + summary + '<div id="cc-inward"></div>' + notesHtml() + resHtml() + caseRequestHtml(c) + customerOrderHtml(c) +
       legs.map(function (l, i) { return legHtml(l[0], l[1], i); }).join('') +
       refundInfoHtml(c) +
       '<div id="cm-confirm" style="margin-top:18px" hidden></div>' +
@@ -4713,6 +4841,7 @@ function drawCaseMark(PDFLib, page, font, mark, spot, rotation) {
     fillRefundBank(c);   // refund details: load masked bank details, if submitted
     var ncr = caseRequest(c);
     loadNotes([c.claim || c.caseNo, ncr && ncr.prev_claim_id, c.claim ? null : c.id], ncr ? ncr.events : [], c.st && c.st.tone === 'closed');
+    loadInward(c);
     loadRes([c.claim || c.caseNo, ncr && ncr.prev_claim_id, c.claim ? null : c.id], c.st && c.st.tone === 'closed');
     var rfe = modal.querySelector('[data-act="rf-reason-edit"]');
     if (rfe) rfe.addEventListener('click', function () { refundReasonEdit(c); });

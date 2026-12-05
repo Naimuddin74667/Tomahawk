@@ -1229,6 +1229,9 @@ html[data-theme="light"] { --todo: #ECECE6; --todo-ink: #8A8A83; }
 .ap-due { font-size: 11px; font-weight: 700; color: var(--hero-deep); }
 .ap-next { font-size: 11px; font-weight: 600; color: var(--text2); }
 .ap-fixed td, .ap-fixed th { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ap-card.po-due b { color: #dc2626; }
+.po-st { font-size: 11.5px; font-weight: 700; }
+.po-st.amber { color: var(--hero-deep); } .po-st.green { color: var(--green); } .po-st.red { color: #dc2626; }
 /* Create Approval wizard */
 .ap-create-wrap { margin-left: auto; display: flex; flex-direction: column; align-items: flex-end; justify-content: center; gap: 4px; }
 .ap-create { padding: 10px 18px; border-radius: 10px; font: inherit; font-weight: 700; font-size: 13px; cursor: pointer; }
@@ -1289,9 +1292,12 @@ body.cc-fit .an-tbl.case-table td { padding-top: 4px; padding-bottom: 4px; verti
   <div class="ap-cards">
     <button class="ap-card on" data-v="pending"><b id="ap-n-pending">—</b><span>Pending Approval</span></button>
     <button class="ap-card" data-v="approved"><b id="ap-n-approved">—</b><span>Approved</span></button>
+    <!-- Pending PO (05-Dec-2026): received units waiting for the daily UC purchase order — opens the PO window -->
+    <button class="ap-card" id="ap-po-card"><b id="ap-n-po">—</b><span>Pending PO</span></button>
     <div class="ap-create-wrap">
       <button class="btn-confirm-yes ap-create" id="ap-create">+ Create Approval</button>
       <span class="ap-draft-note" id="ap-draft-note"></span>
+      <button class="btn-confirm-no ap-create" id="ap-po-create" style="margin-top:4px">+ Create PO</button>
     </div>
   </div>
   <!-- Create Approval wizard (04-Dec-2026): select → per-type details → review; Save as draft on every step -->
@@ -1309,6 +1315,18 @@ body.cc-fit .an-tbl.case-table td { padding-top: 4px; padding-bottom: 4px; verti
         <button class="btn-confirm-no" id="cw-back">&#8592; Back</button>
         <button class="btn-confirm-yes" id="cw-next">Next &#8594;</button>
       </div>
+    </div>
+  </div>
+  <!-- Purchase orders (05-Dec-2026): received units → one UC PO a day (CCR/DDMMYY) -->
+  <div class="modal-backdrop" id="po-modal" hidden>
+    <div class="modal" style="max-width:980px">
+      <div class="modal-head">
+        <div><div class="modal-title">Purchase orders · units received back</div><div class="modal-sub" id="po-sub"></div></div>
+        <button class="modal-close" id="po-close" title="Close">&#10005;</button>
+      </div>
+      <div class="cw-steps"><button class="cw-step on" data-po="pending" style="cursor:pointer;background:none;font:inherit">Pending units</button><button class="cw-step" data-po="list" style="cursor:pointer;background:none;font:inherit">Purchase orders</button></div>
+      <div id="po-body"></div>
+      <div class="cw-foot" id="po-foot"></div>
     </div>
   </div>
   <div class="panel an-sec">
@@ -1339,8 +1357,8 @@ body.cc-fit .an-tbl.case-table td { padding-top: 4px; padding-bottom: 4px; verti
 <script>
 (function () {
   var el = document.getElementById('cc-busy'), msgEl = document.getElementById('cc-busy-msg'), n = 0, timer = null, live = [];
-  var M = { ccApprovalList: 'Loading approvals…', ccApprovalPending: 'Loading outwards…', ccApprovalGet: 'Making the PDF…', ccApprovalCreate: 'Creating the approval…', ccApprovalDraftSave: 'Saving the draft…', ccApprovalDraftGet: 'Loading…', ccApprovalDraftDelete: 'Discarding the draft…' };
-  var SKIP = /[?&]action=(ccVersion|validateSession)\b/;
+  var M = { ccApprovalList: 'Loading approvals…', ccApprovalPending: 'Loading outwards…', ccApprovalGet: 'Making the PDF…', ccApprovalCreate: 'Creating the approval…', ccApprovalDraftSave: 'Saving the draft…', ccApprovalDraftGet: 'Loading…', ccApprovalDraftDelete: 'Discarding the draft…', ccInwardCreatePo: 'Creating the PO…', ccInwardPutawayDone: 'Saving…', ccInwardManualDone: 'Saving…' };
+  var SKIP = /[?&]action=(ccVersion|validateSession|ccInwardList)\b/;   // ccInwardList = quiet 1-min Pending PO refresh
   function showMsg() { msgEl.textContent = live.length ? live[live.length - 1].t : ''; }
   function up() { if (++n === 1) timer = setTimeout(function () { el.classList.add('on'); }, 200); }
   function down() { if (--n <= 0) { n = 0; clearTimeout(timer); el.classList.remove('on'); } }
@@ -1641,7 +1659,7 @@ body.cc-fit .an-tbl.case-table td { padding-top: 4px; padding-bottom: 4px; verti
   }
 
   function show() {
-    document.querySelectorAll('.ap-card').forEach(function (c) { c.classList.toggle('on', c.dataset.v === view); });
+    document.querySelectorAll('.ap-card[data-v]').forEach(function (c) { c.classList.toggle('on', c.dataset.v === view); });
     document.getElementById('ap-title').textContent = view === 'pending' ? 'Pending Approval' : 'Approved';
     var all = rows[view], C = cols(), total = all.length, totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
     if (page > totalPages) page = totalPages;
@@ -1682,7 +1700,7 @@ body.cc-fit .an-tbl.case-table td { padding-top: 4px; padding-bottom: 4px; verti
     } catch (e) { alert('PDF not created: ' + e.message); }
   }
 
-  document.querySelectorAll('.ap-card').forEach(function (c) { c.addEventListener('click', function () { view = c.dataset.v; page = 1; show(); }); });
+  document.querySelectorAll('.ap-card[data-v]').forEach(function (c) { c.addEventListener('click', function () { view = c.dataset.v; page = 1; show(); }); });
   document.getElementById('pager-prev').addEventListener('click', function () { page--; show(); });
   document.getElementById('pager-next').addEventListener('click', function () { page++; show(); });
   document.getElementById('ap-pdf').addEventListener('click', downloadPdf);
@@ -1722,7 +1740,12 @@ body.cc-fit .an-tbl.case-table td { padding-top: 4px; padding-bottom: 4px; verti
     var g = {}; cwSelected().forEach(function (o) { g[grp(o)] = 1; });
     return ['select'].concat(['repl', 'foc', 'rep'].filter(function (k) { return g[k]; })).concat(['review']);
   }
-  function d(o) { return CW.det[o.id] || (CW.det[o.id] = { gp: '', pa: '', nn: false }); }
+  // Purchase / putaway starts as the returned unit's daily CC PO (CCR/DDMMYY) when the Worker knows it (05-Dec-2026)
+  function d(o) {
+    var x = CW.det[o.id] || (CW.det[o.id] = { gp: '', pa: '', nn: false });
+    if (!String(x.pa || '').trim() && o.cc_inward_po && typeInfo(typeOf(o)).pa) x.pa = o.cc_inward_po;
+    return x;
+  }
   // What's still missing for one row (empty = complete)
   function missing(o) {
     var t = typeInfo(typeOf(o)), x = d(o), m = [];
@@ -1886,6 +1909,185 @@ body.cc-fit .an-tbl.case-table td { padding-top: 4px; padding-bottom: 4px; verti
     load(); loadDraft().then(function () {
       if (/[?&]create=1/.test(location.search)) { history.replaceState(null, '', location.pathname); cwOpen(); }
     });
+  })();
+})();
+</script>
+
+<script>
+// ══════════════════════════════════════════════════════════════════
+// PURCHASE ORDERS (05-Dec-2026) — units received back from customers.
+// Dashboard "Received" records each unit (UC SKU, qty, Good/Bad; FOC none,
+// Repair always Bad). After the 4:30 PM IST cut-off, Create PO puts the
+// ticked units on today's PO (CCR/DDMMYY) — the Worker makes it itself at
+// 7:00 PM if nobody clicked. SK's script then does PO → GRN in UC; QC +
+// putaway in Uniware, then "Putaway done" here lets the script check it.
+// ══════════════════════════════════════════════════════════════════
+(function () {
+  var P = { tab: 'pending', items: [], batches: [], sel: {}, cut: null };
+  var modal = document.getElementById('po-modal'), body = document.getElementById('po-body'), foot = document.getElementById('po-foot');
+  function esc(s) { return String(s == null ? '' : s).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); }
+  function ts(v) { if (!v) return null; var t = Date.parse(String(v).replace(' ', 'T') + (/Z|[+-]\d\d:?\d\d$/.test(v) ? '' : 'Z')); return isNaN(t) ? null : t; }
+  function when(t) { return t == null ? '—' : new Date(t).toLocaleString('en-IN', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Kolkata' }); }
+  function hdrs(json) { var t = (window.TM_getSession() || {}).token, h = t ? { 'X-Tomahawk-Session': t } : {}; if (json) h['Content-Type'] = 'application/json'; return h; }
+  function get(q) { return fetch(window.TM_WORKER + '?action=' + q, { headers: hdrs() }).then(function (r) { return r.json(); }); }
+  function post(a, b) { return fetch(window.TM_WORKER + '?action=' + a, { method: 'POST', headers: hdrs(true), body: JSON.stringify(Object.assign({ action: a }, b)) }).then(function (r) { return r.json(); }); }
+  var canEdit = function () { return window.TM_ROLE === 'admin' || window.TM_ROLE === 'manager'; };
+  var ST = { queued: ['Waiting for UC push', 'amber'], pushing: ['Being pushed to UC', 'amber'], partial: ['PO + GRN done — putaway pending', 'amber'],
+             pushed: ['Done in UC', 'green'], failed: ['UC push failed', 'red'] };
+  // Due = added before today's 4:30 PM cut-off (goes on today's PO); later = tomorrow's
+  function afterCut() { return P.cut && Date.now() >= P.cut; }
+  function due(it) { return P.cut && ts(it.created_at) < P.cut; }
+
+  async function load() {
+    var res = await get('ccInwardList&pending=1&batches=1').catch(function () { return null; });
+    if (!res || !res.ok) return false;
+    P.items = res.items || []; P.batches = res.batches || []; P.cut = ts(res.cutoff_utc);
+    var n = P.items.length, dueN = P.items.filter(due).length;
+    document.getElementById('ap-n-po').textContent = n;
+    // Units due and still no PO after 4:30 PM → red count (auto PO at 7 PM if nobody clicks)
+    document.getElementById('ap-po-card').classList.toggle('po-due', afterCut() && dueN > 0);
+    return true;
+  }
+
+  async function open(tab) {
+    modal.hidden = false; P.tab = tab || 'pending';
+    body.innerHTML = '<p style="color:var(--text2)">Loading…</p>'; foot.innerHTML = '';
+    if (!(await load())) { body.innerHTML = '<p style="color:#dc2626">Couldn’t load the units.</p>'; return; }
+    P.sel = {}; P.items.forEach(function (it) { if (due(it)) P.sel[it.order_id] = true; });
+    render();
+  }
+  function render() {
+    document.querySelectorAll('[data-po]').forEach(function (b) { b.classList.toggle('on', b.dataset.po === P.tab); });
+    document.getElementById('po-sub').textContent = 'Cut-off 4:30 PM · Create PO after it · made automatically at 7:00 PM if nobody clicks · one PO a day (CCR/DDMMYY)';
+    var today = P.batches.filter(function (b) { return b.cutoff_at && ts(b.cutoff_at) === P.cut; })[0];
+    if (P.tab === 'pending') {
+      var rows = P.items.slice().sort(function (a, b) { return (due(b) - due(a)) || (ts(a.created_at) - ts(b.created_at)); });
+      body.innerHTML = !rows.length ? '<p>No units waiting — everything received is on a PO.</p>' :
+        '<div class="cw-scroll"><table class="cw-tbl"><thead><tr><th style="width:34px"><input type="checkbox" id="po-all"></th><th>Request / Customer</th><th>Type</th><th>UC SKU</th><th style="width:50px">Qty</th><th>Condition</th><th>Received</th><th>PO</th></tr></thead><tbody>' +
+        rows.map(function (it) {
+          return '<tr><td><input type="checkbox" class="po-sel" data-id="' + esc(it.order_id) + '"' + (P.sel[it.order_id] ? ' checked' : '') + (due(it) ? '' : ' disabled') + '></td>' +
+            '<td><b>' + esc(it.claim_id || it.order_id) + '</b><div style="font-size:11px;color:var(--text2)">' + esc(it.name || '') + '</div></td>' +
+            '<td>' + esc(it.case_type) + '</td><td>' + esc(it.uc_sku) + '</td><td>' + esc(it.qty) + '</td>' +
+            '<td>' + (it.inv_type === 'BAD' ? '<b style="color:#dc2626">Bad</b>' : '<b style="color:var(--green)">Good</b>') + '</td>' +
+            '<td>' + when(ts(it.created_at)) + '</td><td>' + (due(it) ? '<span class="ap-due">Today</span>' : '<span class="ap-next">Tomorrow</span>') + '</td></tr>'; }).join('') +
+        '</tbody></table></div><div class="pay-hint" style="font-size:12px;color:var(--text2);margin-top:8px">Untick a unit to keep it for tomorrow’s PO. To change SKU / Good-Bad, use Edit on the case in the Dashboard.</div>';
+      var n = Object.keys(P.sel).filter(function (k) { return P.sel[k]; }).length;
+      var note = today ? 'Today’s PO ' + today.batch_no + ' is already created' : !afterCut() ? 'Create PO opens after 4:30 PM' : n + ' unit(s) ticked';
+      foot.innerHTML = '<span style="font-size:12px;color:var(--text2)">' + esc(note) + '</span><span style="flex:1"></span>' +
+        '<button class="btn-confirm-yes" id="po-go"' + (today || !afterCut() || !n || !canEdit() ? ' disabled' : '') + '>Create PO &amp; download PDF</button>';
+      var all = document.getElementById('po-all');
+      if (all) { all.checked = n && n === rows.filter(due).length; all.addEventListener('change', function () { rows.filter(due).forEach(function (it) { P.sel[it.order_id] = all.checked; }); render(); }); }
+      body.querySelectorAll('.po-sel').forEach(function (c) { c.addEventListener('change', function () { P.sel[c.dataset.id] = c.checked; render(); }); });
+      var go = document.getElementById('po-go'); if (go) go.addEventListener('click', createPo);
+    } else {
+      body.innerHTML = !P.batches.length ? '<p>No purchase orders yet.</p>' :
+        '<div class="cw-scroll"><table class="cw-tbl"><thead><tr><th>PO No.</th><th>Created</th><th style="width:60px">Units</th><th>Status</th><th></th></tr></thead><tbody>' +
+        P.batches.map(function (b) {
+          var st = ST[b.uc_status] || [b.uc_status || '—', ''], steps = {}; try { steps = JSON.parse(b.uc_steps_json || '{}') || {}; } catch (e) {}
+          var acts = '<button class="an-csv po-pdf" data-no="' + esc(b.batch_no) + '">PDF</button>';
+          if (canEdit() && b.uc_status === 'partial' && steps.grn === 'done') acts += ' <button class="an-csv po-act" data-a="ccInwardPutawayDone" data-no="' + esc(b.batch_no) + '">Putaway done</button>';
+          if (canEdit() && (b.uc_status === 'partial' || b.uc_status === 'failed')) acts += ' <button class="an-csv po-act" data-a="ccInwardManualDone" data-no="' + esc(b.batch_no) + '">Finished by hand</button>';
+          return '<tr><td><b>' + esc(b.batch_no) + '</b>' + (b.uc_po_code && b.uc_po_code !== b.batch_no ? '<div style="font-size:11px;color:var(--text2)">UC ' + esc(b.uc_po_code) + '</div>' : '') + '</td>' +
+            '<td>' + when(ts(b.created_at)) + '<div style="font-size:11px;color:var(--text2)">' + esc(b.created_by || '') + '</div></td><td>' + esc(b.unit_count) + '</td>' +
+            '<td><span class="po-st ' + st[1] + '">' + esc(st[0]) + '</span>' + (b.uc_message && b.uc_status !== 'pushed' ? '<div style="font-size:11px;color:var(--text2)">' + esc(b.uc_message) + '</div>' : '') + '</td>' +
+            '<td style="white-space:nowrap">' + acts + '</td></tr>'; }).join('') + '</tbody></table></div>';
+      foot.innerHTML = '';
+      body.querySelectorAll('.po-pdf').forEach(function (x) { x.addEventListener('click', function () { reprint(x.dataset.no); }); });
+      body.querySelectorAll('.po-act').forEach(function (x) { x.addEventListener('click', async function () {
+        var ask = x.dataset.a === 'ccInwardPutawayDone' ? 'QC + putaway for ' + x.dataset.no + ' done in Uniware?\n\nSK’s script will check it in UC.' : 'Everything on ' + x.dataset.no + ' finished by hand in UC?';
+        if (!confirm(ask)) return;
+        var r = await post(x.dataset.a, { batch_no: x.dataset.no }).catch(function (e) { return { error: e.message }; });
+        if (!r || !r.ok) { alert("Couldn't update: " + ((r && r.error) || 'failed')); return; }
+        await load(); render();
+      }); });
+    }
+  }
+  async function createPo() {
+    var ids = Object.keys(P.sel).filter(function (k) { return P.sel[k]; });
+    if (!confirm('Create today’s purchase order with ' + ids.length + ' unit(s)?\n\nUnticked units stay for tomorrow. Only one PO a day.')) return;
+    var go = document.getElementById('po-go'); go.disabled = true; go.textContent = 'Creating…';
+    try {
+      var r = await post('ccInwardCreatePo', { order_ids: ids });
+      if (!r || !r.ok) throw new Error((r && r.error) || 'failed');
+      var names = {}; P.items.forEach(function (it) { names[it.order_id] = it.name; });
+      await poPdf(r.batch_no, r.by, (r.items || []).map(function (it) { return Object.assign({ name: names[it.order_id] || '' }, it); }), null);
+      await load(); P.tab = 'list'; render();
+      alert(r.batch_no + ' created for ' + r.units + ' unit(s) — PDF downloaded.');
+    } catch (e) { alert('PO not created: ' + e.message); go.disabled = false; go.textContent = 'Create PO & download PDF'; }
+  }
+  async function reprint(no) {
+    var r = await get('ccInwardList&batch=' + encodeURIComponent(no)).catch(function () { return null; });
+    if (!r || !r.ok) { alert('Couldn’t load ' + no); return; }
+    var b = P.batches.filter(function (x) { return x.batch_no === no; })[0] || {};
+    poPdf(no, b.created_by || '', r.items || [], b.created_at).catch(function (e) { alert('PDF not created: ' + e.message); });
+  }
+
+  // ── PDF — same house template as the approval sheet: logo + title, details strip,
+  //    black-header table (Good first, then Bad), total row, sign lines, page footer.
+  function loadJsPdf() {
+    if (window.jspdf) return Promise.resolve();
+    return new Promise(function (ok, bad) { var sc = document.createElement('script'); sc.src = 'https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js';
+      sc.onload = ok; sc.onerror = function () { bad(new Error("couldn't load the PDF tools")); }; document.head.appendChild(sc); });
+  }
+  function logoPng() {
+    var svg = document.querySelector('.logo-svg-wrap svg'); if (!svg) return Promise.resolve(null);
+    var src = svg.outerHTML.replace(/fill:\s*currentColor/, 'fill:#111111').replace(/height:\s*54px;?/, '').replace('<svg ', '<svg width="750" height="140" ');
+    return new Promise(function (ok) { var img = new Image();
+      img.onload = function () { var cv = document.createElement('canvas'); cv.width = 750; cv.height = 140; cv.getContext('2d').drawImage(img, 0, 0, 750, 140); ok(cv.toDataURL('image/png')); };
+      img.onerror = function () { ok(null); }; img.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(src); });
+  }
+  async function poPdf(no, by, items, createdAt) {
+    await loadJsPdf();
+    var logo = null; try { logo = await logoPng(); } catch (e) {}
+    var doc = new window.jspdf.jsPDF({ unit: 'mm', format: 'a4' }), W = 210, M = 14, CW = W - 2 * M, y = 14;
+    function T(t, x, yy, size, bold, align) { doc.setFont('helvetica', bold ? 'bold' : 'normal'); doc.setFontSize(size); doc.text(String(t), x, yy, align ? { align: align } : undefined); }
+    var d = createdAt ? new Date(ts(createdAt)) : new Date();
+    var dt = d.toLocaleString('en-IN', { day: '2-digit', month: 'short', year: '2-digit', hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Kolkata' });
+    var rows = items.slice().sort(function (a, b) { return (a.inv_type === 'BAD') - (b.inv_type === 'BAD'); });
+    var qty = rows.reduce(function (s, r) { return s + (parseInt(r.qty, 10) || 0); }, 0), bad = rows.filter(function (r) { return r.inv_type === 'BAD'; }).length;
+    doc.setTextColor(0); doc.setDrawColor(0);
+    if (logo) doc.addImage(logo, 'PNG', M, y, 52, 9.7); else T('TOMAHAWK', M, y + 8, 18, true);
+    T('PURCHASE / INWARD', W - M, y + 8, 18, true, 'right');
+    y += 14; doc.setLineWidth(0.9); doc.line(M, y, W - M, y); doc.setLineWidth(0.2); y += 5;
+    var cells = [['PO No.', no, 42], ['Created', dt + (by ? ' · ' + by : ''), 70], ['Units', rows.length + ' (Good ' + (rows.length - bad) + ', Bad ' + bad + ') · Qty ' + qty, CW - 112]];
+    doc.setDrawColor(180); doc.line(M, y, M + CW, y); doc.line(M, y + 15, M + CW, y + 15);
+    var cx = M; cells.forEach(function (c, i) { if (i) doc.line(cx, y + 2.5, cx, y + 12.5); T(c[0].toUpperCase(), cx + 3, y + 5.5, 7, true); T(doc.splitTextToSize(String(c[1]), c[2] - 6)[0], cx + 3, y + 11, 9.5, true); cx += c[2]; });
+    y += 20; doc.setDrawColor(0);
+    T('E3 (industrialtoolsandhardware) · Vendor Returns (Adjustment) · Rs. 100 / unit · customer units received back', M, y, 8, false); y += 5;
+    var C = [['Sr', 9], ['Request ID / Customer', 46], ['Type', 24], ['UC SKU', 60], ['Qty', 12], ['Condition', 31]];
+    function head() { doc.setFillColor(0); doc.rect(M, y, CW, 7, 'F'); doc.setTextColor(255); var x = M; C.forEach(function (c) { T(c[0].toUpperCase(), x + 2, y + 4.8, 7.5, true); x += c[1]; }); doc.setTextColor(0); y += 7; }
+    head();
+    rows.forEach(function (r, i) {
+      doc.setFont('helvetica', 'normal'); doc.setFontSize(8.5);   // measure at the size it prints
+      var sku = doc.splitTextToSize(String(r.uc_sku || ''), C[3][1] - 4).slice(0, 2), h = Math.max(9, sku.length * 4 + 5);
+      if (y + h > 262) { doc.addPage(); y = 16; head(); }
+      var x = M, vals = [String(i + 1), null, r.case_type || '', null, String(r.qty || 1), r.inv_type === 'BAD' ? 'BAD (defective)' : 'GOOD'];
+      vals.forEach(function (v, k) {
+        if (k === 1) { T(r.claim_id || r.order_id, x + 2, y + 4.5, 8.5, true); T(doc.splitTextToSize(String(r.name || ''), C[1][1] - 4)[0] || '', x + 2, y + 8, 7, false); }
+        else if (k === 3) { doc.setFont('helvetica', 'normal'); doc.setFontSize(8.5); doc.text(sku, x + 2, y + 4.5); }
+        else T(v, x + 2, y + 5.5, 8.5, k === 5);
+        x += C[k][1];
+      });
+      y += h; doc.setDrawColor(200); doc.line(M, y, M + CW, y); doc.setDrawColor(0);
+    });
+    doc.setLineWidth(0.6); doc.line(M, y, M + CW, y); doc.setLineWidth(0.2);
+    T('TOTAL', M + 2, y + 5.5, 8.5, true); T(String(qty), M + C[0][1] + C[1][1] + C[2][1] + C[3][1] + 2, y + 5.5, 8.5, true); y += 12;
+    if (y > 250) { doc.addPage(); y = 30; }
+    var sy = Math.max(y + 18, 262);
+    [['Received / QC By', M], ['Putaway By', M + CW / 2 + 4]].forEach(function (s) { doc.line(s[1], sy, s[1] + CW / 2 - 8, sy); T(s[0].toUpperCase(), s[1], sy + 4.5, 7.5, true); T('Date:', s[1] + CW / 2 - 40, sy + 4.5, 7.5, false); });
+    var pages = doc.getNumberOfPages();
+    for (var pg = 1; pg <= pages; pg++) { doc.setPage(pg); T(no + ' · Tomahawk Customer Care', M, 290, 7, false); T('Page ' + pg + ' of ' + pages, W - M, 290, 7, false, 'right'); }
+    doc.save(no.replace(/\//g, '-') + '.pdf');
+  }
+
+  document.getElementById('ap-po-card').addEventListener('click', function () { open('pending'); });
+  document.getElementById('ap-po-create').addEventListener('click', function () { open('pending'); });
+  document.getElementById('po-close').addEventListener('click', function () { modal.hidden = true; });
+  document.querySelectorAll('[data-po]').forEach(function (b) { b.addEventListener('click', function () { P.tab = b.dataset.po; render(); }); });
+  (function start() {
+    if (!(window.TM_getSession && window.TM_getSession())) return setTimeout(start, 100);
+    load();
+    setInterval(load, 60000);   // keep the Pending PO count fresh
   })();
 })();
 </script>
