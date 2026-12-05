@@ -1581,6 +1581,7 @@ const ACTION_TIERS = {
   delhiveryRepairDone: 'manager_up', // Step 5 done (Repair done / Replacement ready) → unlocks Send back
   delhiveryReplaceSwitch: 'manager_up', // Repair → Replacement (can't be repaired) / back to repair (14-Nov-2026)
   // Customer's own order ID (Flipkart / Amazon / Shopify) on a case + live lookup.
+  dlvSetProductDesc: 'admin_only', // admin fixes product text on a pickup order
   ccSetOrderId: 'manager_up', ccOrderLookup: 'viewer_read', ccDeliveredDate: 'viewer_read',
   // Internal notes on requests / cases (20-Nov-2026)
   ccNotesList: 'viewer_read', ccNoteAdd: 'manager_up',
@@ -5817,6 +5818,19 @@ export default {
         // ── Customer's order ID on a case (set / change / clear). Body:
         //   { order_id: 'RPR-…', market_order_id: 'OD…' } — empty clears it.
         //   Returns the live order details so the popup can show them at once.
+        // ── Admin: correct the product text on a pickup/forward order (5 Dec 2026).
+        //   Body: { order_id, products_desc } — updates the stored payload only
+        //   (label + case views read it); the courier's own record is not changed.
+        if (act === 'dlvSetProductDesc') {
+          await ensureDelhiveryTable(env.DB);
+          const oid = String(body.order_id || '').trim();
+          const pd = String(body.products_desc || '').trim().slice(0, 200);
+          if (!oid || !pd) return json({ ok: false, error: 'order_id and products_desc required' }, 400);
+          const r = await env.DB.prepare("UPDATE delhivery_orders SET payload_json = json_set(payload_json, '$.shipments[0].products_desc', ?) WHERE order_id = ? AND json_valid(payload_json)").bind(pd, oid).run();
+          if (!r.meta || !r.meta.changes) return json({ ok: false, error: 'Order not found' }, 404);
+          return json({ ok: true, products_desc: pd });
+        }
+
         if (act === 'ccSetOrderId') {
           await ensureDelhiveryTable(env.DB);
           const oid = String(body.order_id || '').trim();

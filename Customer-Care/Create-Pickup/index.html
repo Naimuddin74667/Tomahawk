@@ -2414,7 +2414,8 @@ function initDelhiveryApp() {
         omField('City / State', place, { wide: true })
       ]) +
       omSection('Product', [
-        omField('Product', sh.products_desc, { wide: true }),
+        omField('Product', sh.products_desc, { wide: true }).replace('</div></div>', (window.TM_ROLE === 'admin'
+          ? ' <button type="button" id="om-edit-prod" title="Edit product (admin)" style="background:none;border:none;cursor:pointer;color:var(--muted);font-size:13px">&#9998;</button>' : '') + '</div></div>'),
         omField('Quantity', sh.quantity),
         omField('Declared value', sh.total_amount ? '₹' + sh.total_amount : ''),
         omField('HSN', sh.hsn_code, { mono: true }),
@@ -2430,6 +2431,20 @@ function initDelhiveryApp() {
 
     var omDl = document.getElementById('om-dl-btn');
     if (!omDl.disabled) omDl.addEventListener('click', function () { downloadLabel(o, omDl); });
+    // Admin: fix the product text (e.g. wrong SKU picked) — label + case views use it
+    var omEdit = document.getElementById('om-edit-prod');
+    if (omEdit) omEdit.addEventListener('click', async function () {
+      var v = prompt('Product for ' + o.order_id + ' (use the UC SKU):', sh.products_desc || '');
+      if (v === null || !v.trim() || v.trim() === sh.products_desc) return;
+      try {
+        var r = await callWorker('dlvSetProductDesc', { order_id: o.order_id, products_desc: v.trim() });
+        if (!r.ok) throw new Error(r.error || 'Save failed');
+        var pj = safeJson(o.payload_json);
+        if (pj.shipments && pj.shipments[0]) { pj.shipments[0].products_desc = r.products_desc; o.payload_json = JSON.stringify(pj); }
+        openOrderModal(o);
+        fetchLog(true);
+      } catch (e) { alert('Could not save: ' + e.message); }
+    });
     var omTrack = document.getElementById('om-track-btn');
     if (!omTrack.disabled) omTrack.addEventListener('click', function () { loadTracking(o, omTrack); });
     orderModal.hidden = false;
