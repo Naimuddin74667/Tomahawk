@@ -1960,7 +1960,9 @@ body.cc-fit .an-tbl.case-table td { padding-top: 4px; padding-bottom: 4px; verti
   async function load() {
     var res = await get('ccInwardList&pending=1&batches=1').catch(function () { return null; });
     if (!res || !res.ok) return false;
-    P.items = res.items || []; P.batches = res.batches || []; P.cut = ts(res.cutoff_utc);
+    // One row per unit (order ID) — safety net against duplicate rows from the Worker
+    var seen = {}; P.items = (res.items || []).filter(function (it) { if (seen[it.order_id]) return false; seen[it.order_id] = 1; return true; });
+    P.batches = res.batches || []; P.cut = ts(res.cutoff_utc);
     var n = P.items.length, dueN = P.items.filter(due).length;
     document.getElementById('ap-n-po').textContent = n;
     // Units due and still no PO after 4:30 PM → red count (auto PO at 7 PM if nobody clicks)
