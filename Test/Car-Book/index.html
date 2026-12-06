@@ -918,7 +918,7 @@ rent() {
 
 /* Driver ledger (Siddique): balance, day-wise list; tap a day → its Uber trips + settlement (was the Earnings page) */
 ledger() {
-  render(`<div class="page-head"><div><h2>${LEDGER && LEDGER.drivers.length === 1 ? esc(LEDGER.drivers[0].name) : 'Driver ledger'}</h2><div class="sub">Day-wise · tap a day for its trips</div></div></div>
+  render(`<div class="page-head"><div><h2>${LEDGER && LEDGER.drivers.length === 1 && !rentMirrorDrivers().length ? esc(LEDGER.drivers[0].name) : 'Driver ledger'}</h2><div class="sub">Day-wise · tap a day for its trips</div></div></div>
     <div id="ledgerBox">${ledgerHtml() || '<div class="card empty">Loading…</div>'}</div>`);
   loadLedger();
 },
@@ -2239,6 +2239,66 @@ function inr2(n) { const a = Math.abs(Math.round(n * 100) / 100);
 function ledgerDays(drv) { return UberReport.ledgerRows(drv, LEDGER.entries, LEDGER.uber || []); }
 function ledgerHtml() {
   if (!LEDGER) return '';
+  return rentMirrorDrivers().map(rentMirrorHtml).join('') + siddiqueLedgersHtml();
+}
+/* ── Mirror of the Rent page for daily-rent drivers (Naushad), in the Driver-ledger layout ──
+   Read-only copy: every figure comes straight from the Rent book (driverLedger → periods + payments),
+   so nothing is stored twice. Tap a day = same "Car off / half day" popup as the Rent page. */
+const rentMirrorDrivers = () => DB.drivers.filter(d => d.rentCycle === 'daily' && !d.endDate);
+const rmOpen = {};
+function rentMirrorHtml(d) {
+  const L = driverLedger(d), edit = !isViewer(), first = esc(d.name.split(' ')[0]);
+  const mon = rmOpen[d.id] || 'days';
+  const per = L.periods.slice().reverse();
+  const shown = ldMonthView ? per.filter(p => p.from.startsWith(ldMonth)) : per.slice(0, 3);
+  const pend = L.periods.filter(p => p.paid < p.due - 0.004);
+  const fromSidd = sum(L.pays.filter(p => p.direct), p => num(p.amount));
+  const block = p => {
+    const off = p.off ? p.off.length : 0, left = Math.max(0, p.due - p.paid);
+    const txt = p.due === 0 ? 'Day off' : left < 0.005 ? '✓ Paid ' + inr2(p.due) : p.paid > 0 ? 'Owes ' + inr2(left) : 'Owes ' + inr2(p.due);
+    const cls = p.due === 0 ? '' : left < 0.005 ? 'pos' : 'neg';
+    return `<div class="dday" ${edit ? `onclick="openPeriod('${d.id}','${p.from}')"` : ''}>
+      <div class="dtop"><b>${esc(periodLabel(d, p))}</b><b class="${cls}">${txt}</b></div>
+      <div class="dvals">${p.due === 0 ? '<span>Car off — no rent</span>'
+        : `<div class="dgrid"><div>Rent <b>${inr2(p.due)}</b></div><div>Paid <b class="pos">${inr2(p.paid)}</b></div>
+           ${off ? `<div>Half off <b>${esc(p.off[0].half)}</b></div><div></div>` : ''}</div>`}</div></div>`;
+  };
+  const mPays = L.pays.filter(p => p.date.startsWith(ldMonth)).sort((a, b) => b.date.localeCompare(a.date));
+  const mPer = L.periods.filter(p => p.from.startsWith(ldMonth));
+  const monthBox = `<div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px">
+      <button class="btn sm" onclick="ldShiftMonth(-1)">‹</button><b>${monthLabel(ldMonth)}</b>
+      <button class="btn sm" onclick="ldShiftMonth(1)" ${ldMonth >= todayStr().slice(0, 7) ? 'disabled style="opacity:.3"' : ''}>›</button></div>`;
+  return `<div class="card section">
+    <div class="driver-head"><div><h3 style="margin:0">Driver ledger · ${esc(d.name)}</h3>
+      <div class="meta">${inr2(num(d.rentAmount))} per day (whole car) since ${fmtDate(d.startDate)}${d.phone ? ' · ' + esc(d.phone) : ''}</div>
+      <div class="meta">Mirror of the Rent page — same data, nothing stored twice</div></div>
+      <div class="btn-row actions">
+        ${edit ? `<button class="btn primary sm" onclick="openPayment(null,'${d.id}')">+ Rent from ${first}</button>
+        <button class="btn sm" onclick="shareWhatsApp('${d.id}')">WhatsApp</button>
+        <button class="btn sm" onclick="printStatement('${d.id}')">PDF</button>` : ''}
+        <button class="btn sm" onclick="go('rent')">Rent page</button></div></div>
+    <div class="mini-kpis" style="grid-template-columns:repeat(2,1fr)">
+      <div><small>Rent</small><b>${inr2(L.due)}</b></div>
+      <div><small>Rent paid</small><b>${inr2(L.paid)}</b></div>
+      <div><small>Of which direct from ledger driver</small><b>${inr2(fromSidd)}</b></div>
+      <div><small>${L.balance > 0.004 ? first + ' still owes' : L.balance < -0.004 ? 'Advance' : 'Balance'}</small><b class="${L.balance > 0.004 ? 'neg' : 'pos'}">${inr2(Math.abs(L.balance))}</b></div>
+    </div>
+    ${pend.length && L.balance > 0.004 ? `<div class="muted" style="font-size:13px;margin:-4px 0 8px">Pending since ${esc(periodLabel(d, pend[0]))} · ${pend.length} day${pend.length > 1 ? 's' : ''}</div>` : ''}
+    <div class="btn-row" style="margin-bottom:8px"><button class="btn sm ${mon === 'days' ? 'primary' : ''}" onclick="rmOpen['${d.id}']='days';redrawLedger()">Day-wise</button>
+      <button class="btn sm ${mon === 'entries' ? 'primary' : ''}" onclick="rmOpen['${d.id}']='entries';redrawLedger()">Month-wise entries</button></div>
+    ${mon === 'entries' ? monthBox + `
+      <div class="mini-kpis" style="grid-template-columns:repeat(3,1fr)"><div><small>Rent</small><b>${inr2(sum(mPer, p => p.due))}</b></div>
+        <div><small>Paid in month</small><b class="pos">${inr2(sum(mPays, p => num(p.amount)))}</b></div><div><small>Days</small><b>${mPer.length}</b></div></div>
+      <div class="list">${mPays.map(p => lrow(fmtDate(p.date), (p.direct ? 'Direct from ' + esc(p.directFrom || 'driver') + ' · ' : '') + esc(p.mode || '') + (p.note ? ' · ' + esc(p.note) : ''),
+          '<span class="pos">' + inr2(num(p.amount)) + '</span>', '', edit ? `openPayment('${p.id}')` : '')).join('') || '<div class="empty">No payments this month</div>'}</div>`
+    : `${ldMonthView ? monthBox : ''}
+      <div class="dlist">${shown.map(block).join('')}</div>
+      ${shown.length ? '' : '<div class="empty">No days this month yet</div>'}
+      <button class="link-btn" onclick="ldMonthView=!ldMonthView;redrawLedger()">${ldMonthView ? '← Recent days only' : 'View month-wise →'}</button>
+      <div class="muted" style="font-size:11px;margin-top:6px">Tap a day to mark the car off / half day${edit ? ' or record its rent' : ''} (same as the Rent page).</div>`}
+  </div>`;
+}
+function siddiqueLedgersHtml() {
   const edit = !isViewer();
   const addBtn = edit ? `<button class="btn sm" style="margin-top:10px" onclick="openLdDriverForm()">+ Ledger driver</button>` : '';
   if (!LEDGER.drivers.length) return `<div class="card"><h3>Driver ledger</h3><div class="muted" style="font-size:13px">No drivers under the Driver Manager yet.</div>${addBtn}</div>`;
@@ -2398,7 +2458,7 @@ function redrawLedger() {
   const box = document.getElementById('ledgerBox'); if (box) box.innerHTML = ledgerHtml();
   // Menu item shows the driver's name when there is just one (e.g. "Siddique")
   const nav = document.getElementById('navLedger');
-  if (nav && LEDGER) nav.innerHTML = '<span class="ico">↗</span>' + (LEDGER.drivers.length === 1 ? esc(LEDGER.drivers[0].name.split(' ')[0]) : 'Driver ledger');
+  if (nav && LEDGER) nav.innerHTML = '<span class="ico">↗</span>' + (LEDGER.drivers.length === 1 && !rentMirrorDrivers().length ? esc(LEDGER.drivers[0].name.split(' ')[0]) : 'Driver ledger');
 }
 function setLdView(id, v) { ledgerView[id] = v; redrawLedger(); }
 const ldDrv = id => LEDGER.drivers.find(d => d.id === id);

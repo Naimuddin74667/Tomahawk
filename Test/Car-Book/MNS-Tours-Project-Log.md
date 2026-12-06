@@ -317,3 +317,10 @@ Owner asked for a hamburger menu. On phones (≤820px) the bottom tab bar is gon
 - **Owner UI:** Driver ledger → **☀/☾ Shift** (set shift / add swap + who did the double, preview of the work days, remove last line). Ledger header shows current shift; driver/manager screens show it too.
 - **Set (6 Dec):** Siddique Day from 1 Dec; swap 5 Dec → Night, double by Naushad (4–5 night + 5 day = Naushad, 5–6 night = Siddique, nights all December). Column added + value written directly in D1.
 - **Worker:** `ALTER TABLE ld_drivers ADD COLUMN shifts`, `/ledger` returns `shifts`, new `POST /ledger/driver/shifts` (owner only). **Paste mns-worker.js into Cloudflare.** SW cache `mns-tours-v27`.
+
+## 18. Naushad's Rent page mirrored in Driver ledger (6 Dec 2026)
+Owner plans a full portal redesign and doesn't want to lose any data, so Naushad now has a Driver-ledger card like Siddique's.
+- `rentMirrorHtml()` in index.html, shown above Siddique's card for every active daily-rent driver (`rentMirrorDrivers()`).
+- **Read-only mirror**: all figures come straight from `driverLedger()` (Rent book periods, offs, payments) — nothing stored twice, so it always equals the Rent page.
+- Header (₹1,200/day whole car), KPIs (Rent · Rent paid · Of which direct from ledger driver · Still owes), "Pending since…", Day-wise (latest 3 / month ‹ ›; Owes / ✓ Paid / Day off; tap = same Car off / half day popup), Month-wise entries (payments of the month). Buttons: + Rent, WhatsApp, PDF, Rent page.
+- Menu item / page title now "Driver ledger" (two ledgers). No worker change. SW cache `mns-tours-v28`.
