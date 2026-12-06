@@ -425,7 +425,9 @@ function renderLedger(tabs) {
     const es = ldEntries(drv.id).slice().sort((a, b) => b.date.localeCompare(a.date) || (b.createdAt || '').localeCompare(a.createdAt || ''));
     return `
       ${mgr || L.drivers.length > 1 ? `<div class="hello" style="font-size:19px;margin-top:6px">${esc(drv.name)}</div>` : `<div class="hello">Hi ${esc(first)} 👋</div>`}
-      <div class="sub">${inr2(drv.rent)} per day · since ${fmtDate(drv.startDate)}${drv.endDate ? ' · left ' + fmtDate(drv.endDate) : ''}</div>
+      <div class="sub">${inr2(drv.rent)} per ${UberReport.shiftsOf(drv).length ? 'shift' : 'day'} · since ${fmtDate(drv.startDate)}${drv.endDate ? ' · left ' + fmtDate(drv.endDate) : ''}</div>
+      ${(() => { const S = UberReport.shiftsOf(drv); if (!S.length) return ''; const cur = S.filter(x => x.date <= ymd(new Date())).pop() || S[0];
+        return `<div class="sub">Shift: <b>${cur.shift === 'night' ? '☾ Night · 12 PM → 12 PM' : '☀ Day · 12 AM → 12 AM'}</b> since ${fmtShort(cur.date)}</div>`; })()}
       <div class="card due ${owe ? 'pend' : 'clear'}">
         <div class="label">${head}</div>
         <div class="amt">${owe || back ? inr2(Math.abs(b)) : '✓'}</div>
@@ -662,7 +664,7 @@ async function driverLogin(id) {
 /* Short statement for WhatsApp */
 function shareLedger(id) {
   const d = ldDriver(id), T = ledgerTotals(d), b = T.balance;
-  const last = T.open.slice(-7).reverse().map(x => `${fmtShort(x.date)}: rent ${inr2(x.rent)}${x.credit ? ', platform ' + inr2(x.credit) : ''}${x.cash ? ', cash ' + inr2(x.cash) : ''} → ${inr2(x.bal)}`).join('\n');
+  const last = T.open.slice(-7).reverse().map(x => `${x.label || fmtShort(x.date)}: rent ${inr2(x.rent)}${x.credit ? ', platform ' + inr2(x.credit) : ''}${x.cash ? ', cash ' + inr2(x.cash) : ''} → ${inr2(x.bal)}`).join('\n');
   const text = `*MNS Tours & Travels — Rent account*\n${d.name} · ${inr2(d.rent)}/day since ${fmtDate(d.startDate)}\n\n` +
     `Rent: ${inr2(T.rent)}\nPlatform money (to bank): ${inr2(T.credit)}\nCash given: ${inr2(T.cash)}\n` +
     `*${b > 0.004 ? 'To give: ' + inr2(b) : b < -0.004 ? 'To get back: ' + inr2(-b) : 'All settled ✅'}*\n\nLast days:\n${last}`;

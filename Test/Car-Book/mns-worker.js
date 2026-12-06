@@ -116,6 +116,8 @@ async function setupTables(DB) {
     DB.prepare('CREATE TABLE IF NOT EXISTS ld_entries (id TEXT PRIMARY KEY, driver_id TEXT NOT NULL, date TEXT NOT NULL, kind TEXT NOT NULL, ' +
                'platform TEXT, amount REAL NOT NULL, note TEXT, created_by TEXT, created_at TEXT, deleted INTEGER DEFAULT 0)'),
   ]);
+  // Ledger driver's day/night shift schedule (JSON list of {date, shift, dbl}) — see workDay in uber-report.js
+  try { await DB.prepare('ALTER TABLE ld_drivers ADD COLUMN shifts TEXT').run(); } catch (e) { /* already there */ }
   const done = async k => !!(await DB.prepare('SELECT v FROM meta WHERE k = ?1').bind(k).first());
   const mark = k => DB.prepare('INSERT OR REPLACE INTO meta (k, v) VALUES (?1, ?2)').bind(k, now()).run();
 
@@ -493,7 +495,8 @@ export default {
             .bind(since, ...ids).all()).results || []) : [];
           return json({ role: me.role, platforms, uber,
             drivers: drivers.map(d => ({ id: d.id, name: d.name, mobile: d.mobile || '', rent: d.rent, startDate: d.start_date, endDate: d.end_date || '',
-              managerMobile: d.manager_mobile || '', managerName: mgrNames[d.manager_mobile] || '', hasLogin: users.some(u => u.driverId === d.id) })),
+              managerMobile: d.manager_mobile || '', managerName: mgrNames[d.manager_mobile] || '', hasLogin: users.some(u => u.driverId === d.id),
+              shifts: (() => { try { return JSON.parse(d.shifts || '[]'); } catch { return []; } })() })),
             entries });
         }
         if (!canEdit) return notAllowed();
@@ -516,6 +519,17 @@ export default {
           await DB.prepare('INSERT INTO ld_drivers (id, name, mobile, rent, start_date, end_date, manager_mobile, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)')
             .bind(id, name, m, rent, body.startDate, end, isManager ? me.mobile : (body.managerMobile ? mobile10(body.managerMobile) : null), now()).run();
           return json({ ok: true, id });
+        }
+
+        if (path === '/ledger/driver/shifts' && req.method === 'POST') {   // owner: set a driver's day/night shift schedule
+          if (!isOwner) return notAllowed();
+          if (!await ownDriver(String(body.id || ''))) return notAllowed();
+          const list = (Array.isArray(body.shifts) ? body.shifts : []).slice(0, 200)
+            .filter(x => x && isYmd(x.date) && (x.shift === 'day' || x.shift === 'night'))
+            .map(x => ({ date: x.date, shift: x.shift, ...(x.dbl === 'self' || x.dbl === 'other' ? { dbl: x.dbl } : {}) }))
+            .sort((a, b) => a.date.localeCompare(b.date));
+          await DB.prepare('UPDATE ld_drivers SET shifts = ?1 WHERE id = ?2').bind(JSON.stringify(list), String(body.id)).run();
+          return json({ ok: true, shifts: list });
         }
 
         if (path === '/ledger/entry' && req.method === 'POST') {

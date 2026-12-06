@@ -2252,12 +2252,14 @@ function ledgerHtml() {
     const mgr = (USERS.find(u => u.mobile === drv.managerMobile) || {}).name;
     return `<div class="card section">
       <div class="driver-head"><div><h3 style="margin:0">Driver ledger · ${esc(drv.name)}</h3>
-        <div class="meta">${mgr ? 'Under ' + esc(mgr) + ' · ' : ''}${inr2(drv.rent)} per day since ${fmtDate(drv.startDate)}${drv.endDate ? ' · left ' + fmtDate(drv.endDate) : ''}${drv.hasLogin ? ' · has login' : ''}</div></div>
+        <div class="meta">${mgr ? 'Under ' + esc(mgr) + ' · ' : ''}${inr2(drv.rent)} per ${UberReport.shiftsOf(drv).length ? 'shift' : 'day'} since ${fmtDate(drv.startDate)}${drv.endDate ? ' · left ' + fmtDate(drv.endDate) : ''}${drv.hasLogin ? ' · has login' : ''}</div>
+        <div class="meta">${shiftNow(drv)}</div></div>
         <div class="btn-row actions">
           ${edit ? `<button class="btn primary sm" onclick="openLdEntry('${drv.id}','cash')">+ Rent from ${first}</button>
           <button class="btn sm" onclick="openLdEntry('${drv.id}','credit')">+ Platform money</button>
           <button class="btn sm" onclick="openLdEntry('${drv.id}','waive')">Rent off day</button>
           <button class="btn sm" onclick="openUberImport('${drv.id}')">⬆ Uber report</button>
+          <button class="btn sm" onclick="openLdShifts('${drv.id}')">☀/☾ Shift</button>
           <button class="btn sm" onclick="shareLdWhatsApp('${drv.id}')">WhatsApp</button>
           <button class="btn sm" onclick="openLdDriverForm('${drv.id}')">Edit</button>` : ''}
           <button class="btn sm" onclick="loadLedger()">↻</button></div></div>
@@ -2285,6 +2287,70 @@ function ledgerHtml() {
       <div class="muted" style="font-size:11px;margin-top:6px">Tap a day to see its trips and settlement${edit ? ' and change its entries' : ''}.</div>`}
     </div>`;
   }).join('') + addBtn;
+}
+
+/* ── Shift schedule (day / night swap) — maths in UberReport.workDay (uber-report.js) ──
+   drv.shifts = [{date, shift:'day'|'night', dbl:'self'|'other'}]; first line = his shift from that date,
+   later lines = a swap on that date + who worked the double shift. Saved on the server (POST /ledger/driver/shifts). */
+function shiftNow(drv) {
+  const S = UberReport.shiftsOf(drv);
+  if (!S.length) return 'Shift: not set · calendar days (12 AM → 11:59 PM)';
+  const cur = S.filter(x => x.date <= todayStr()).pop() || S[0];
+  const next = S.find(x => x.date > todayStr());
+  return 'Shift: <b>' + (cur.shift === 'night' ? '☾ Night · 12 PM → 12 PM' : '☀ Day · 12 AM → 12 AM') + '</b> since ' + fmtShort(cur.date)
+    + (next ? ' · swaps to ' + next.shift + ' on ' + fmtShort(next.date) : '');
+}
+function openLdShifts(id) {
+  if (viewOnly()) return;
+  const drv = ldDrv(id); if (!drv) return;
+  const first = s => esc(String(s || '').split(' ')[0]), me = first(drv.name), other = first(drv.managerName || 'Naushad');
+  let list = UberReport.shiftsOf(drv).map(x => ({ ...x }));
+  let f = { date: todayStr(), shift: list.length ? (list[list.length - 1].shift === 'day' ? 'night' : 'day') : 'night', dbl: '' };
+  const lineTxt = (x, i) => i === 0
+    ? `From <b>${fmtShort(x.date)}</b> · ${x.shift === 'night' ? '☾ Night' : '☀ Day'} shift`
+    : `<b>${fmtShort(x.date)}</b> · swap to ${x.shift === 'night' ? '☾ Night' : '☀ Day'} · double by ${x.dbl === 'self' ? me : other}`;
+  const draw = () => {
+    const isFirst = !list.length, nextShift = isFirst ? f.shift : (list[list.length - 1].shift === 'day' ? 'night' : 'day');
+    if (!isFirst) f.shift = nextShift;
+    // Preview: the work days around the swap with the new line in place
+    let prev = '';
+    if (f.date && (isFirst || f.dbl)) {
+      const tmp = { ...drv, shifts: [...list.filter(x => x.date !== f.date), { ...f }] };
+      prev = [-1, 0, 1, 2].map(k => { const d = ymd(addDays(parseYmd(f.date), k)), w = UberReport.workDay(tmp, d);
+        return `<div style="display:flex;justify-content:space-between;gap:8px;font-size:12px;padding:3px 0"><span>${esc(UberReport.dayLabel(tmp, d))}</span>
+          <b>${w.mult === 0 ? 'not his shift · ₹0' : inr(num(drv.rent) * w.mult) + (w.mult === 2 ? ' (double)' : '')}</b></div>`; }).join('');
+      prev = `<div class="muted" style="margin-top:10px;font-size:12px">${me}’s work days:</div><div style="background:var(--surface2);border-radius:8px;padding:6px 10px;margin-top:4px">${prev}</div>`;
+    }
+    document.getElementById('modal').innerHTML = `<h3>${me}’s shift</h3>
+      <p class="muted" style="margin:-6px 0 12px;font-size:13px">Day = 12 AM → 12 AM · Night = 12 PM → 12 PM (e.g. "6–7 Dec night"). Uber trips are grouped by these.</p>
+      ${list.length ? `<div class="list" style="margin-bottom:12px">${list.map((x, i) => `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:7px 0;border-bottom:1px solid var(--border);font-size:13px">
+          <span>${lineTxt(x, i)}</span>${i === list.length - 1 ? `<button class="btn sm" onclick="window._sd(${i})">Remove</button>` : ''}</div>`).join('')}</div>` : ''}
+      <div style="font-weight:700;font-size:14px;margin-bottom:6px">${isFirst ? 'Set his shift' : 'Shift swap'}</div>
+      <div class="field"><label>${isFirst ? 'From date' : 'Swap date (the day of the double shift)'}</label><input type="date" id="shDate" value="${f.date}" onchange="window._sf('date',this.value)"></div>
+      ${isFirst ? `<div class="btn-row" style="margin-top:8px">${['day', 'night'].map(x => `<button class="btn sm ${f.shift === x ? 'primary' : ''}" onclick="window._sf('shift','${x}')">${x === 'day' ? '☀ Day' : '☾ Night'}</button>`).join('')}</div>`
+        : `<div style="font-size:13px;margin-top:6px">${me} goes to <b>${nextShift === 'night' ? '☾ Night' : '☀ Day'}</b>. Who works the double shift?</div>
+           <div class="btn-row" style="margin-top:6px">${[['self', me], ['other', other]].map(([k, nm]) => `<button class="btn sm ${f.dbl === k ? 'primary' : ''}" onclick="window._sf('dbl','${k}')">${nm}</button>`).join('')}</div>`}
+      ${prev}
+      <div class="modal-actions"><div class="right"><button class="btn" onclick="closeModal()">Cancel</button>
+        <button class="btn primary" onclick="window._ss()">Save</button></div></div>`;
+    document.getElementById('overlay').classList.add('open');
+  };
+  window._sf = (k, v) => { f[k] = v; draw(); };
+  window._sd = i => { if (!confirm('Remove this line?')) return; list.splice(i, 1); saveShifts(id, list); };
+  window._ss = () => {
+    if (!f.date) { toast('Pick the date'); return; }
+    if (list.length) {
+      if (!f.dbl) { toast('Pick who works the double'); return; }
+      if (f.date <= list[list.length - 1].date) { toast('Swap date must be after ' + fmtShort(list[list.length - 1].date)); return; }
+    }
+    saveShifts(id, [...list, list.length ? { date: f.date, shift: f.shift, dbl: f.dbl } : { date: f.date, shift: f.shift }]);
+  };
+  draw();
+}
+async function saveShifts(id, shifts) {
+  const r = await cloudFetch('/ledger/driver/shifts', { method: 'POST', body: JSON.stringify({ id, shifts }) }).catch(() => null);
+  if (!r || r.status >= 400) { alert((r && r.body && r.body.error) || 'Could not save the shift. If this keeps happening, the new mns-worker.js may not be deployed yet.'); return; }
+  closeModal(); toast('Shift saved'); await loadLedger();
 }
 
 /* ── Owner editing of the Driver Ledger (same server endpoints the Driver Manager uses) ── */
@@ -2359,7 +2425,7 @@ function openLdDay(id, date) {
   if (isViewer()) { document.getElementById('modal').innerHTML = card + `<div class="modal-actions"><div class="right"><button class="btn" onclick="closeModal()">Close</button></div></div>`;
     document.getElementById('overlay').classList.add('open'); return; }
   const es = LEDGER.entries.filter(e => e.driverId === id && e.date === date);
-  document.getElementById('modal').innerHTML = card + `<h3 style="margin-top:16px">Entries · ${fmtDate(date)}</h3>
+  document.getElementById('modal').innerHTML = card + `<h3 style="margin-top:16px">Entries · ${fmtDate(date)}</h3>${UberReport.shiftsOf(drv).length ? `<div class="muted" style="font-size:12px;margin:-4px 0 6px">Rent / payments for ${esc(UberReport.dayLabel(drv, date))} are entered on ${fmtShort(date)}</div>` : ''}
     <div class="list">${es.map(e => ldEntryRow(e, true)).join('') || '<div class="empty">Nothing entered for this day</div>'}</div>
     <div class="btn-row" style="margin-top:14px"><button class="btn primary sm" onclick="openLdEntry('${id}','cash',null,'${date}')">+ Rent paid</button>
       <button class="btn sm" onclick="openLdEntry('${id}','credit',null,'${date}')">+ Platform money</button>
@@ -2434,7 +2500,7 @@ async function openLdDriverForm(id) {
 }
 function shareLdWhatsApp(id) {
   const d = ldDrv(id), info = UberReport.ledgerInfo(d, LEDGER.entries, LEDGER.uber || []), days = info.open, s = k => info[k], b = info.balance;
-  const last = days.slice(-7).reverse().map(x => `${fmtShort(x.date)}: rent ${inr2(x.rent)}${x.credit ? ', platform ' + inr2(x.credit) : ''}${x.cash ? ', cash ' + inr2(x.cash) : ''} → ${inr2(x.bal)}`).join('\n');
+  const last = days.slice(-7).reverse().map(x => `${x.label || fmtShort(x.date)}: rent ${inr2(x.rent)}${x.credit ? ', platform ' + inr2(x.credit) : ''}${x.cash ? ', cash ' + inr2(x.cash) : ''} → ${inr2(x.bal)}`).join('\n');
   const text = `*MNS Tours & Travels — Rent account*\n${d.name} · ${inr2(d.rent)}/day since ${fmtDate(d.startDate)}\n\n` +
     `Rent: ${inr2(s('rent'))}\nPlatform money (to bank): ${inr2(s('credit'))}\nCash given: ${inr2(s('cash'))}\n` +
     `*${b > 0.004 ? 'To give: ' + inr2(b) : b < -0.004 ? 'To get back: ' + inr2(-b) : 'All settled ✅'}*\n\nLast days:\n${last}`;

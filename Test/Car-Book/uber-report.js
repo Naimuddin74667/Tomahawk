@@ -264,11 +264,77 @@ const UberReport = (() => {
     const d = new Date(r.date + 'T00:00:00'); d.setDate(d.getDate() + 1);
     return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
   };
-  function earnDays(rows) {
-    const D = {};
+  /* ── Shift schedule (day / night drivers who swap now and then) ──
+     drv.shifts = [{ date, shift:'day'|'night', dbl:'self'|'other' }, …] sorted by date.
+       • first line: he is on that shift from that date (before it: calendar days, as before)
+       • later line = a swap on that date; dbl = who worked the double shift to make the swap
+     Each work day is keyed by its START date:
+       day   → key D = D 12 AM → D+1 12 AM            ("6 Dec")
+       night → key D = D 12 PM → D+1 12 PM            ("6–7 Dec night")
+     Swap day D:
+       day → night, he works the double → D 12 AM → D+1 12 PM, rent × 2  ("15 Dec + 15–16 night")
+       day → night, other driver double → plain night D
+       night → day, he works the double → D 12 PM → D+1 12 AM (rest of the day after his night), rent × 1
+       night → day, other driver double → not his shift, rent 0
+     Trips go to the work day whose window holds their time (Uber "Processed at"). */
+  const addD = (ymd, k) => { const d = new Date(ymd + 'T00:00:00'); d.setDate(d.getDate() + k); return ymdL(d); };
+  const SH = {};   // cache per driver id + schedule
+  function shiftsOf(drv) {
+    const a = drv && Array.isArray(drv.shifts) ? drv.shifts : [];
+    return a.filter(x => x && /^\d{4}-\d{2}-\d{2}$/.test(x.date) && (x.shift === 'day' || x.shift === 'night')).sort((x, y) => x.date.localeCompare(y.date));
+  }
+  // → { key, shift:'cal'|'day'|'night'|'none', start:'YYYY-MM-DD HH:MM', end, mult, dbl }
+  function workDay(drv, key) {
+    const S = shiftsOf(drv), cal = { key, shift: 'cal', start: key + ' 00:00', end: addD(key, 1) + ' 00:00', mult: 1 };
+    if (!S.length || key < S[0].date) return cal;
+    let i = 0; S.forEach((x, j) => { if (x.date <= key) i = j; });
+    const L = S[i], prev = i > 0 ? S[i - 1].shift : '';
+    const day = { key, shift: 'day', start: key + ' 00:00', end: addD(key, 1) + ' 00:00', mult: 1 };
+    const night = { key, shift: 'night', start: key + ' 12:00', end: addD(key, 1) + ' 12:00', mult: 1 };
+    if (i === 0 || L.date !== key || prev === L.shift) return L.shift === 'day' ? day : night;
+    if (L.shift === 'night') return L.dbl === 'self' ? { ...day, shift: 'double', end: addD(key, 1) + ' 12:00', mult: 2, dbl: 'self' } : night;
+    return L.dbl === 'self' ? { ...day, start: key + ' 12:00', dbl: 'self' } : { key, shift: 'none', start: '', end: '', mult: 0, dbl: 'other' };
+  }
+  // Work day a trip / Drive Pass row belongs to
+  function keyOf(drv, r) {
+    const at = r.date + ' ' + (String(r.time || '').slice(0, 5) || '00:00');
+    for (const k of [addD(r.date, -1), r.date]) { const w = workDay(drv, k); if (w.mult && at >= w.start && at < w.end) return k; }
+    const p = workDay(drv, addD(r.date, -1));                 // in a gap (shouldn't happen) → the earlier work day
+    return p.mult && at >= p.start ? p.key : r.date;
+  }
+  const mon = ymd => new Date(ymd + 'T00:00:00').toLocaleDateString('en-IN', { month: 'short' });
+  const dnum = ymd => +ymd.slice(8);
+  // "6 Dec" · "6–7 Dec night" · "30 Nov–1 Dec night" · "15 Dec + 15–16 night"
+  function dayLabel(drv, key) {
+    const w = workDay(drv, key), nx = addD(key, 1);
+    const pair = mon(key) === mon(nx) ? dnum(key) + '–' + dnum(nx) + ' ' + mon(key) : dnum(key) + ' ' + mon(key) + '–' + dnum(nx) + ' ' + mon(nx);
+    if (w.shift === 'night') return pair + ' night';
+    if (w.shift === 'double') return fd(key) + ' + ' + (mon(key) === mon(nx) ? dnum(key) + '–' + dnum(nx) : pair) + ' night';
+    return fd(key);
+  }
+  // "Sat · 12 PM → Sun 12 PM"
+  function dayRange(drv, key) {
+    const w = workDay(drv, key), wd = s => new Date(s.slice(0, 10) + 'T00:00:00').toLocaleDateString('en-IN', { weekday: 'short' });
+    const tm = s => s.slice(11) === '12:00' ? '12 PM' : '12 AM';
+    if (w.shift === 'none') return 'Not his shift — the other driver worked the double';
+    if (w.shift === 'cal') return new Date(key + 'T00:00:00').toLocaleDateString('en-IN', { weekday: 'long' }) + ' · 12 AM → 11:59 PM';
+    const tag = w.shift === 'double' ? 'Double shift · ' : w.shift === 'night' ? 'Night · ' : 'Day · ';
+    const at = x => wd(x) + ' ' + dnum(x.slice(0, 10)) + ', ' + tm(x);        // "Sat 5, 12 PM"
+    return tag + at(w.start) + ' → ' + at(w.end);
+  }
+  // Uber data reaches this point in time: the latest row, rounded up to the next 12 AM / 12 PM
+  // (Fleet Hub windows always end on one of those). Never later than the real report end.
+  function dataUntil(rows) {
+    const m = rows.reduce((t, r) => { const a = r.date + ' ' + (String(r.time || '').slice(0, 5) || '00:00'); return a > t ? a : t; }, '');
+    if (!m) return '';
+    return m.slice(11) < '12:00' ? m.slice(0, 10) + ' 12:00' : addD(m.slice(0, 10), 1) + ' 00:00';
+  }
+
+  function earnDays(rows, drv) {
+    const D = {}, useShift = shiftsOf(drv).length > 0;
     rows.forEach(r => {
       if (r.kind !== 'trip' && r.kind !== 'pass' && r.kind !== 'payout') return;
-      const k = r.kind === 'payout' ? r.date : rentDay(r);
+      const k = r.kind === 'payout' ? r.date : useShift ? keyOf(drv, r) : rentDay(r);
       const d = D[k] = D[k] || { day: k, trips: [], earned: 0, toll: 0, tip: 0, cash: 0, online: 0, onl: 0, adj: 0, pass: 0, payout: 0 };
       if (r.kind === 'trip') {
         const earned = r2(n(r.paid) + n(r.cash) - n(r.toll));
@@ -288,14 +354,14 @@ const UberReport = (() => {
        • Day OFF        — whole day's rent waived (car off)
        • Not uploaded   — no Uber report covers that day yet
        • ₹0 earning     — report covers the day but no trips → rent still due */
-    const L0 = who.ledger, byDay = {};
-    earnDays(rows).filter(d => d.trips.length || d.pass).forEach(d => byDay[d.day] = d);
+    const L0 = who.ledger, byDay = {}, sdrv = L0 && L0.drv;
+    earnDays(rows, sdrv).filter(d => d.trips.length || d.pass).forEach(d => byDay[d.day] = d);
     const blank = day => ({ day, trips: [], earned: 0, toll: 0, tip: 0, cash: 0, online: 0, onl: 0, adj: 0, pass: 0, payout: 0, toBank: 0 });
-    (L0 ? L0.rows : []).forEach(r => { if (!byDay[r.date]) byDay[r.date] = blank(r.date); });
+    (L0 ? L0.rows : []).forEach(r => { if (!byDay[r.date] && !r.noShift) byDay[r.date] = blank(r.date); });   // swap day of the other driver: skip
     const days = Object.values(byDay).sort((a, b) => a.day.localeCompare(b.day));
     const lrowOf = day => L0 ? L0.rows.find(r => r.date === day) : null;
     const stateOf = x => { const r = lrowOf(x.day), has = x.trips.length || x.pass;
-      return r && r.rent < 0.005 && r.waive > 0 && !has ? 'off' : r && !r.covered && !has ? 'none' : 'ok'; };
+      return r && r.rent < 0.005 && r.waive > 0 && !has ? 'off' : r && r.waiting ? 'wait' : r && !r.covered && !has ? 'none' : 'ok'; };
     const rentOf = x => { const r = lrowOf(x.day); return r ? r.rent : n(rent); };   // half day off → half rent
     if (!days.length) return `<div style="color:var(--text2);font-size:13px;padding:14px 0">No Uber data yet. Upload the Fleet Hub “Payments Transaction” report (Driver ledger → ⬆ Uber report) to see earnings here.</div>`;
     if (!st.day || !days.some(d => d.day === st.day)) { const up = days.filter(x => x.trips.length || x.pass); st.day = (up.length ? up[up.length - 1] : days[days.length - 1]).day; }
@@ -309,20 +375,25 @@ const UberReport = (() => {
     const oweW = (isDrv ? 'You give ' : drv + ' gives ') + (who.me === 'owner' ? 'you' : 'Owner');
     const backW = (who.me === 'owner' ? 'You give ' : 'Owner gives ') + (isDrv ? 'you' : drv);
     const prev = new Date(d.day + 'T00:00:00'); prev.setDate(prev.getDate() - 1);
-    const range = SPLIT_AT ? prev.toLocaleDateString('en-IN', { day: 'numeric', month: 'short' }) + ' 8 PM → ' + fd(d.day) + ' 8 PM'
+    const title = esc(lr0 && lr0.label ? lr0.label : sdrv ? dayLabel(sdrv, d.day) : fd(d.day));
+    const range = sdrv && shiftsOf(sdrv).length ? dayRange(sdrv, d.day) : SPLIT_AT ? prev.toLocaleDateString('en-IN', { day: 'numeric', month: 'short' }) + ' 8 PM → ' + fd(d.day) + ' 8 PM'
       : new Date(d.day + 'T00:00:00').toLocaleDateString('en-IN', { weekday: 'long' }) + ' · 12 AM → 11:59 PM';
     const nav = (dir, ok) => `<button type="button" onclick="UberReport.eday('${esc(key)}',${dir})" ${ok ? '' : 'disabled'} style="border:1px solid var(--border);background:var(--surface);border-radius:8px;padding:6px 14px;font:inherit;font-size:16px;${ok ? 'cursor:pointer' : 'opacity:.3'}">${dir < 0 ? '‹' : '›'}</button>`;
     const line = (l, v, opt = {}) => `<div style="display:flex;justify-content:space-between;gap:10px;padding:6px 0;${opt.top ? 'border-top:1px solid var(--border);margin-top:4px;padding-top:8px;' : ''}font-size:${opt.big ? 15 : 13}px">
         <span style="${opt.muted ? 'color:var(--text2)' : ''}">${l}</span><b class="${opt.cls || ''}" style="white-space:nowrap">${v}</b></div>`;
     const sub = (l, v, cls) => line(l, v, { cls, muted: true });
     const head = `<div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:4px">${nav(-1, i > 0)}
-        <div style="text-align:center"><b style="font-size:16px">${fd(d.day)}</b><div style="font-size:11px;color:var(--text2)">${range}</div></div>${nav(1, i < days.length - 1)}</div>`;
+        <div style="text-align:center"><b style="font-size:16px">${title}</b><div style="font-size:11px;color:var(--text2)">${range}</div></div>${nav(1, i < days.length - 1)}</div>`;
     if (state === 'off') return head + `<div style="background:var(--surface2);border-radius:12px;padding:26px 14px;margin-top:12px;text-align:center">
         <div style="font-size:24px;font-weight:800">Day OFF</div>
         <div style="font-size:13px;color:var(--text2);margin-top:6px">Car didn’t run · no rent (${inr(lr0.waive)} off)</div></div>`;
+    if (state === 'wait') return head + `<div style="background:var(--surface2);border-radius:12px;padding:26px 14px;margin-top:12px;text-align:center">
+        <div style="font-size:20px;font-weight:800;color:var(--text2)">Waiting for the Uber report</div>
+        <div style="font-size:13px;color:var(--text2);margin-top:6px">This shift runs till ${esc(range.split('→ ').pop())}. Upload a report that covers up to then — trips so far: ${d.trips.length}.</div>
+        <div style="font-size:13px;margin-top:10px">Rent for this shift: <b>${inr(dRent)}</b></div></div>`;
     if (state === 'none') return head + `<div style="background:var(--surface2);border-radius:12px;padding:26px 14px;margin-top:12px;text-align:center">
         <div style="font-size:20px;font-weight:800;color:var(--text2)">Not uploaded yet</div>
-        <div style="font-size:13px;color:var(--text2);margin-top:6px">Uber report for ${fd(d.day)} isn’t uploaded — trips and settlement will show once it is.</div>
+        <div style="font-size:13px;color:var(--text2);margin-top:6px">Uber report for ${title} isn’t uploaded — trips and settlement will show once it is.</div>
         <div style="font-size:13px;margin-top:10px">Rent for the day: <b>${inr(dRent)}</b></div></div>`;
     const tripRows = d.trips.slice().sort((a, b) => (a.date + a.time).localeCompare(b.date + b.time)).map((t, k) => {
       const isCash = n(t.cash) > 0;
@@ -352,7 +423,7 @@ const UberReport = (() => {
         : lrow.bal <= -1 ? backW + ' ' + inr(-lrow.bal) : '✓ ₹0'}</b></div>` : '';
     const keep = r2(d.earned - d.pass - n(rent));
     return `<div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:4px">${nav(-1, i > 0)}
-        <div style="text-align:center"><b style="font-size:16px">${fd(d.day)}</b><div style="font-size:11px;color:var(--text2)">${range}</div></div>${nav(1, i < days.length - 1)}</div>
+        <div style="text-align:center"><b style="font-size:16px">${title}</b><div style="font-size:11px;color:var(--text2)">${range}</div></div>${nav(1, i < days.length - 1)}</div>
       <div style="margin:10px 0 4px;font-weight:700;font-size:14px">Trips (${d.trips.length})</div>
       ${tripRows || '<div style="color:var(--text2);font-size:13px;padding:8px 0">No trips this day</div>'}
       <div style="margin:14px 0 2px;font-weight:700;font-size:14px">Earnings</div>
@@ -371,7 +442,7 @@ const UberReport = (() => {
       ${line('= Uber sends to ' + mgrP + ' bank', inr(d.toBank), { top: true, cls: d.toBank < 0 ? 'neg' : 'pos' })}
       ${d.toBank < 0 ? `<div style="font-size:11px;color:var(--text2)">Negative: Uber takes this from the next online money.</div>` : ''}
       <div style="margin:14px 0 2px;font-weight:700;font-size:14px">Settlement</div>
-      ${line('Rent' + (lr0 && lr0.waive > 0 ? ' (half day off)' : ''), inr(n(rent)))}
+      ${line('Rent' + (lr0 && lr0.shift === 'double' ? ' (double shift × 2)' : '') + (lr0 && lr0.waive > 0 ? ' (half day off)' : ''), inr(n(rent)))}
       ${d.toBank < 0 ? line('+ Uber will cut from ' + mgrP + ' next payout', '+' + inr(-d.toBank)) : line('− Uber sends to ' + mgrP + ' bank', '−' + inr(d.toBank))}
       ${settle}${after}
       <div style="font-size:12px;color:var(--text2);margin-top:8px;text-align:center">${isDrv ? 'Your' : drv + '’s'} earnings after rent &amp; Drive Pass: <b class="${keep < 0 ? 'neg' : 'pos'}">${inr(keep)}</b></div>
@@ -399,16 +470,23 @@ const UberReport = (() => {
     // made this morning) is counted on the last finished day, so the balance is right without a "today" row.
     es = es.map(e => e.date > last ? { ...e, date: last } : e);
     const settledTill = es.filter(isSettle).map(e => e.date).sort().pop() || '';
-    const uDays = {}, uDet = {}; earnDays(ub).forEach(d => { if (d.trips.length || d.pass) { uDays[d.day] = d.toBank; uDet[d.day] = d; } });
+    const uDays = {}, uDet = {}; earnDays(ub, drv).forEach(d => { if (d.trips.length || d.pass) { uDays[d.day] = d.toBank; uDet[d.day] = d; } });
     const uKeys = Object.keys(uDays).sort(), uFrom = uKeys[0] || '', uTo = uKeys[uKeys.length - 1] || '';
-    const covered = date => uFrom && date >= uFrom && date <= uTo;
+    // A work day counts as covered once the uploaded Uber data reaches its end (night = 12 PM next day).
+    // Before the shift schedule: same as before (any day up to the last uploaded day).
+    const until = dataUntil(ub.filter(r => r.kind === 'trip' || r.kind === 'pass'));
+    const covered = date => { if (!uFrom || date < uFrom) return false;
+      const w = workDay(drv, date);
+      if (w.shift === 'cal') return date <= uTo;
+      return w.mult > 0 && !!until && w.end <= until; };
     const dates = new Set();
     for (let d = new Date(drv.startDate + 'T00:00:00'), i = 0; ymdL(d) <= last && i < 3000; d.setDate(d.getDate() + 1), i++) dates.add(ymdL(d));
     es.forEach(e => dates.add(e.date));   // entries outside the rent dates still get a row
     let bal = 0;
     const rows = [...dates].sort().map(date => {
       const of = (k, f) => r2(es.filter(e => e.date === date && e.kind === k && (!f || f(e))).reduce((t, e) => t + n(e.amount), 0));
-      const rentDay = date >= drv.startDate && date <= last ? n(drv.rent) : 0;
+      const wd = workDay(drv, date);
+      const rentDay = date >= drv.startDate && date <= last ? n(drv.rent) * wd.mult : 0;   // double shift → × 2, other driver's double → 0
       const waive = Math.min(of('waive'), rentDay), rent = r2(rentDay - waive);
       const uber = covered(date) ? r2(uDays[date] || 0) : 0;
       const other = of('credit', e => !(covered(date) && String(e.platform || '').toLowerCase() === 'uber'));
@@ -421,7 +499,9 @@ const UberReport = (() => {
         today: date > last,                           // after the last rent day (e.g. a payment dated today) — rent not charged yet, not "off"
         due: r2(rent - uber - other),                 // the day's settlement before any cash given: rent − Uber − other platforms
         earned: u ? u.earned : 0, cashColl: u ? u.cash : 0, online: u ? u.onl : 0, otherU: u ? r2(u.adj - u.pass) : 0, trips: u ? u.trips.length : 0,
-        pass: u ? u.pass : 0, toll: u ? u.toll : 0 };
+        pass: u ? u.pass : 0, toll: u ? u.toll : 0,
+        shift: wd.shift, noShift: wd.mult === 0, label: dayLabel(drv, date), range: dayRange(drv, date),
+        waiting: wd.shift !== 'cal' && wd.mult > 0 && !covered(date) && !!uFrom && date >= uFrom };
     });
     // A cash payment that brings the balance to ₹0 — or within paise of it (under ₹1, a round-off) — shows
     // everything up to that day as settled. The paise are only HIDDEN, not written off: they stay in the
@@ -451,7 +531,7 @@ const UberReport = (() => {
     }
     const open = rows.filter(r => !r.settled), settledTill = rows.filter(r => r.settled).map(r => r.date).pop() || '';
     const S = k => r2(open.reduce((t, r) => t + r[k], 0));
-    return { rows, open, settledTill, balance: open.length ? open[open.length - 1].bal : 0,
+    return { drv, rows, open, settledTill, balance: open.length ? open[open.length - 1].bal : 0,
       rent: S('rent'), uber: S('uber'), other: S('other'), credit: S('credit'), cash: S('cash') };
   }
   /* One day in the Day-wise list (same on all three screens). Right side = the day's status in plain words:
@@ -461,6 +541,7 @@ const UberReport = (() => {
     const isDrv = who.me === 'driver', g = r2(d.due), pend = r2(d.pendingAmt || 0);
     let txt, cls = '';
     if (d.today) txt = '—';
+    else if (d.noShift && !d.cash) txt = 'Not his shift';
     else if (!d.rent && d.waive) txt = 'Day off';
     else if (d.status === 'pending' || d.status === 'part') { txt = (isDrv ? 'You give ' : 'Owes ') + inr(pend || g); cls = 'neg'; }
     else if (d.status === 'getback') { txt = (isDrv ? 'Get ' : 'Gets ') + inr(pend || -g); cls = 'pos'; }
@@ -477,13 +558,15 @@ const UberReport = (() => {
     const cell = (l, x, c) => `<div>${l} <b class="${c || ''}">${x}</b></div>`;
     const sg = x => x < -0.004 ? 'neg' : x > 0.004 ? 'pos' : '';
     const vals = d.today ? '<span>Today — rent not charged yet</span>'
+      : d.noShift && !d.earned ? '<span>Swap day — the other driver worked the double · no rent</span>'
       : !d.rent && d.waive && !d.earned ? '<span>Car off — no rent</span>'
+      : d.waiting ? '<span>Waiting for the Uber report up to ' + esc(String(d.range || '').split('→ ').pop()) + '</span>' + (d.credit ? v('Platform paid', inr(d.credit), 'pos') : '')
       : has ? `<div class="dgrid">${cell('Earning', inr(d.earned))}${cell('Cash', inr(d.cashColl))}
               ${cell('Other', inr(other))}${cell('Online', inr(d.uber), sg(d.uber))}</div>`
               + (ot ? v('+ Ola/other platforms', inr(ot), 'pos') : '')
       : '<span>Uber report not uploaded yet</span>' + (d.credit ? v('Platform paid', inr(d.credit), 'pos') : '');
     return `<div class="dday" onclick="${onclick}">
-      <div class="dtop"><b>${fd(d.date)}</b><b class="${cls}">${txt}</b></div>
+      <div class="dtop"><b>${esc(d.label || fd(d.date))}${d.shift === 'double' ? ' <span style="font-size:11px;color:var(--accent)">× 2 rent</span>' : ''}</b><b class="${cls}">${txt}</b></div>
       <div class="dvals">${vals}</div></div>`;
   }
   // Top-card summary in one line: "Pending since 26 Nov · 3 days" (the full breakdown is owedLines, shown on tap)
@@ -491,7 +574,7 @@ const UberReport = (() => {
     if (Math.abs(info.balance) < 1) return '';
     const want = info.balance > 0 ? ['pending', 'part'] : ['getback'], ds = info.rows.filter(r => want.includes(r.status));
     if (!ds.length) return '';
-    return (info.balance > 0 ? 'Pending since ' : 'Extra paid since ') + fd(ds[0].date) + ' · ' + ds.length + ' day' + (ds.length > 1 ? 's' : '');
+    return (info.balance > 0 ? 'Pending since ' : 'Extra paid since ') + (ds[0].label || fd(ds[0].date)) + ' · ' + ds.length + ' day' + (ds.length > 1 ? 's' : '');
   }
   // Earnings card for one chosen day (used in the "tap a day" sheet)
   function setDay(key, day) { const st = ST['e:' + key] = ST['e:' + key] || { day: '' }; st.day = day; }
@@ -508,7 +591,7 @@ const UberReport = (() => {
                                : (own ? 'you give ' + drv : 'Owner gives ' + (isDrv ? 'you' : drv));
     if (!pick.length || Math.abs(info.balance) < 0.005) return '';   // all settled → nothing to explain
     return `<div style="margin-top:8px;text-align:left">${days.length > pick.length ? row('Earlier days', inr(r2(days.slice(0, -6).reduce((t, r) => t + r.net, 0))), '') : ''}
-      ${pick.map(r => row(fd(r.date) + ' · ' + say(r.net), (r.net < 0 ? '−' : '') + inr(Math.abs(r.net)), r.net > 0 ? 'neg' : 'pos')).join('')}
+      ${pick.map(r => row(esc(r.label || fd(r.date)) + ' · ' + say(r.net), (r.net < 0 ? '−' : '') + inr(Math.abs(r.net)), r.net > 0 ? 'neg' : 'pos')).join('')}
       ${row('Balance', inr(Math.abs(info.balance)), info.balance > 0.004 ? 'neg' : 'pos', true)}</div>`;
   }
 
@@ -519,5 +602,5 @@ const UberReport = (() => {
   const tag = r => { const t = STATUS[r.today ? 'today' : r.status || 'none'];
     return `<span style="display:inline-block;padding:2px 7px;border-radius:20px;font-size:10px;font-weight:700;white-space:nowrap;background:${t[1]};color:${t[2]}">${t[0]}</span>`; };
   return { tag, parse, plan, guessDriver, previewHtml, importNew, pickFile, viewHtml, toggle, month, saveRows, earningsHtml, eday, eset, earnDays, takeShared, isShared,
-           ledgerRows, ledgerInfo, owedLines, owedShort, dayBlock, setDay, getDay, isSettle };
+           ledgerRows, ledgerInfo, owedLines, owedShort, dayBlock, setDay, getDay, isSettle, workDay, dayLabel, dayRange, shiftsOf, keyOf };
 })();
