@@ -2183,11 +2183,15 @@ function withQty(text, qty) { return (qty || 1) + ' X ' + text; }
 function skuLine(sku, qty) { return pdfSafe(withQty(sku, qty)); }
 
 // Spare parts: UC only says "Spare Parts & Free Replacements" (RECO-DUMMY),
-// so the label names the part from the Shopify title, brand word removed:
-// "TOMAHAWK T12-A Chainsaw — Chain 6 inch" → "SPARE PART: T12-A Chainsaw — Chain 6 inch"
+// so the label names the part from the Shopify title — model code + part,
+// brand word removed. They go under their own "SPARE PART" heading:
+// "TOMAHAWK TLP-8005 Leaf Picker — Spare Blade" → "1 X TLP-8005 - Spare Blade"
+// "TOMAHAWK Laser Level Charger"                → "1 X Laser Level Charger"
 function spareLine(title, qty) {
   var name = String(title || '').replace(/^\s*TOMAHAWK\s*[®™]?\s*/i, '').replace(/[®™]/g, '').trim();
-  return pdfSafe(withQty('SPARE PART: ' + (name || 'see Shopify order'), qty));
+  var parts = name.split(/\s+[—–]\s+/);
+  if (parts.length > 1) name = parts[0].split(/\s+/)[0] + ' - ' + parts.slice(1).join(' - ');
+  return pdfSafe(withQty(name || 'Spare part (see Shopify order)', qty));
 }
 function isPlaceholder(sku) { return PLACEHOLDER_SKUS.indexOf(sku) !== -1; }
 
@@ -2206,41 +2210,52 @@ function decideFix(info, order, lookupError) {
 
   var pkg = pickPackage(order, info);
   var shopItems = (order.shopify_items || []).filter(function (it) { return it.qty > 0; });
-  var lines = null;
+  var main = null, spare = [];          // product lines / spare-part lines
   if (pkg && pkg.items.length) {
     var real = pkg.items.filter(function (it) { return !isPlaceholder(it.sku) && it.qty > 0; });
     var spareQty = pkg.items.filter(function (it) { return isPlaceholder(it.sku); })
       .reduce(function (n, it) { return n + it.qty; }, 0);
-    lines = real.map(function (it) { return skuLine(it.sku, it.qty); });
+    main = real.map(function (it) { return skuLine(it.sku, it.qty); });
     if (spareQty) {
       // Shopify lines UC links to RECO-DUMMY are the spares; if a SKU has no
       // UC link yet, any Shopify line that isn't one of the package's real SKUs.
       var have = real.map(function (it) { return it.sku; });
       var spares = shopItems.filter(function (it) { return it.uc_sku ? isPlaceholder(it.uc_sku) : have.indexOf(it.sku) === -1; });
       if (spares.length) {
-        spares.forEach(function (it) { lines.push(spareLine(it.title || it.sku, it.qty)); });
+        spares.forEach(function (it) { spare.push(spareLine(it.title || it.sku, it.qty)); });
       } else {
-        lines.push(pdfSafe(withQty('SPARE PART', spareQty)));
+        spare.push(pdfSafe(withQty('Spare part (name not synced)', spareQty)));
         fix.notes.push('Spare part — Shopify lines not synced yet, part name missing');
       }
     }
   } else if ((!(order.packages || []).length || pkg) && shopItems.length) {
     // no UC package yet, or the mirror has the package without its items
-    lines = shopItems.map(function (it) { return it.uc_sku && isPlaceholder(it.uc_sku) ? spareLine(it.title || it.sku, it.qty) : skuLine(it.uc_sku || it.sku || it.title, it.qty); });
+    main = [];
+    shopItems.forEach(function (it) {
+      if (it.uc_sku && isPlaceholder(it.uc_sku)) spare.push(spareLine(it.title || it.sku, it.qty));
+      else main.push(skuLine(it.uc_sku || it.sku || it.title, it.qty));
+    });
     fix.notes.push(pkg ? 'UC package items not in the mirror — items taken from the Shopify order' : 'UC package not synced yet — items taken from the Shopify order');
   } else if ((order.packages || []).length > 1) {
     fix.notes.push('Order ships in several packages and this label could not be matched to one');
   } else {
     fix.notes.push('No item data synced for this order yet');
   }
-  if (lines && lines.length) fix.lines = lines;
+  // With spare parts the box gets headed sections: MAIN PRODUCT (if any) + SPARE PART
+  if (spare.length) {
+    fix.groups = [];
+    if (main && main.length) fix.groups.push({ title: 'MAIN PRODUCT', lines: main });
+    fix.groups.push({ title: 'SPARE PART', lines: spare });
+    fix.lines = [];
+    fix.groups.forEach(function (g) { fix.lines = fix.lines.concat([g.title + ':'], g.lines); });
+  } else if (main && main.length) fix.lines = main;
 
   // Delhivery labels already print the order no. — just check it is the same order
   if (dl && fix.orderNo && info.printedOrderNo && fix.orderNo.replace(/\D/g, '') !== info.printedOrderNo) {
     fix.notes.push('Label shows order ' + info.printedOrderNo + ' but the AWB belongs to ' + fix.orderNo + ' — check this label');
   }
   if (!dl && !info.orderNo && fix.orderNo) { fix.orderNo = null; fix.notes.push('Order No box not found on the label'); }
-  if (!info.products && fix.lines) { fix.lines = null; fix.notes.push('Product box not found on the label'); }
+  if (!info.products && fix.lines) { fix.lines = null; fix.groups = null; fix.notes.push('Product box not found on the label'); }
   fix.status = fix.orderNo && fix.lines ? 'ok' : (fix.orderNo || fix.lines ? 'part' : 'skip');
   return fix;
 }
@@ -2304,6 +2319,42 @@ function fitLines(lines, font, w, h, maxSize) {
   return { size: s, lh: s * 1.2, rows: [clip(lines[0] + ' +' + (lines.length - 1) + ' more', s)] };
 }
 
+// Headed sections (MAIN PRODUCT / SPARE PART) laid out to fit the box: the
+// biggest font where every row fits, long lines wrapped at spaces. Each
+// heading is smaller, regular weight, with a dotted rule under it.
+// Returns { size, rows:[{ head?, text, size, gapAfter }] }.
+function fitGroups(groups, fonts, w, h, maxSize) {
+  var clip = function (t, font, sz) {
+    if (font.widthOfTextAtSize(t, sz) <= w) return t;
+    while (t.length > 3 && font.widthOfTextAtSize(t + '…', sz) > w) t = t.slice(0, -1);
+    return t + '…';
+  };
+  var wrapRows = function (t, sz) {
+    var rows = [], cur = '';
+    t.split(' ').forEach(function (wd) {
+      var next = cur ? cur + ' ' + wd : wd;
+      if (cur && fonts.bold.widthOfTextAtSize(next, sz) > w) { rows.push(cur); cur = wd; } else cur = next;
+    });
+    if (cur) rows.push(cur);
+    return rows.map(function (r) { return clip(r, fonts.bold, sz); });
+  };
+  var build = function (s) {
+    var hs = Math.max(5, s * 0.8), rows = [];
+    groups.forEach(function (g, gi) {
+      rows.push({ head: true, text: g.title, size: hs, lh: hs * 1.2 + 3 });    // +3 = dotted rule
+      g.lines.forEach(function (t) { wrapRows(t, s).forEach(function (r) { rows.push({ text: r, size: s, lh: s * 1.2 }); }); });
+      if (gi < groups.length - 1) rows[rows.length - 1].lh += s * 0.6;          // space between sections
+    });
+    var total = rows.reduce(function (n, r) { return n + r.lh; }, 0) - rows[rows.length - 1].size * 0.2;
+    return { size: s, rows: rows, height: total };
+  };
+  for (var s = maxSize; s >= 5.5; s -= 0.25) {
+    var b = build(s);
+    if (b.height <= h) return b;
+  }
+  return build(5.5);                                    // very long orders: smallest size
+}
+
 // Draws the fix onto a pdf-lib page. White boxes cover only the old text,
 // so table lines and barcodes are never touched.
 function stampPage(page, info, fix, fonts) {
@@ -2324,7 +2375,25 @@ function stampPage(page, info, fix, fonts) {
     page.drawText(fix.orderNo, { x: x, y: first.y, size: size, font: fonts.bold, color: black });
   }
 
-  if (fix.lines && fix.lines.length && info.products) {
+  if (fix.groups && fix.groups.length && info.products) {
+    var gp = info.products;
+    gp.desc.forEach(blank);
+    // use the whole product cell (2pt padding) — sections need the room
+    var gTop = gp.headerBottom - 2, gBottom = gp.totalTop + 2, gw = gp.right - gp.left;
+    var lay = fitGroups(fix.groups, fonts, gw, gTop - gBottom, Math.min(10, gp.size * 1.15));
+    var yy = gTop - Math.max(0, (gTop - gBottom - lay.height) / 2);
+    lay.rows.forEach(function (r) {
+      var base = yy - r.size * 0.8;
+      if (r.head) {
+        page.drawText(r.text, { x: gp.left, y: base, size: r.size, font: fonts.regular, color: black });
+        page.drawLine({ start: { x: gp.left, y: base - 2 }, end: { x: gp.left + gw, y: base - 2 },
+          thickness: 0.6, color: black, dashArray: [1, 1.5] });
+      } else {
+        page.drawText(r.text, { x: gp.left, y: base, size: r.size, font: fonts.bold, color: black });
+      }
+      yy -= r.lh;
+    });
+  } else if (fix.lines && fix.lines.length && info.products) {
     var p = info.products;
     p.desc.forEach(blank);
     var descTop = Math.max.apply(null, p.desc.map(function (d) { return d.y + d.size * 0.8; }));
@@ -2476,7 +2545,7 @@ function stampPage(page, info, fix, fonts) {
   // One output PDF: all pages in upload order, fixed ones stamped, others as-is
   async function slBuildPdf() {
     var out = await PDFLib.PDFDocument.create();
-    var fonts = { bold: await out.embedFont(PDFLib.StandardFonts.HelveticaBold) };
+    var fonts = { bold: await out.embedFont(PDFLib.StandardFonts.HelveticaBold), regular: await out.embedFont(PDFLib.StandardFonts.Helvetica) };
     for (var f = 0; f < slState.files.length; f++) {
       var src = await PDFLib.PDFDocument.load(slState.files[f].bytes, { ignoreEncryption: true });
       var mine = slState.pages.filter(function (pg) { return pg.file === f; });
@@ -2509,7 +2578,9 @@ function stampPage(page, info, fix, fonts) {
         ? '<span class="sl-order">' + slEsc(f.orderNo) + '</span>'
         : '<span class="sl-mono">' + slEsc(info.orderId || '—') + '</span>';
       var skuCell = f.lines
-        ? '<div class="sl-mono">' + f.lines.map(slEsc).join('<br>') + '</div>'
+        ? '<div class="sl-mono">' + (f.groups
+            ? f.groups.map(function (g) { return '<span class="sl-note">' + slEsc(g.title) + '</span><br>' + g.lines.map(slEsc).join('<br>'); }).join('<br>')
+            : f.lines.map(slEsc).join('<br>')) + '</div>'
         : '<span class="sl-note">' + slEsc(info.products ? info.products.text : '—') + '</span>';
       return '<tr data-i="' + i + '">' +
         '<td>' + (i + 1) + (multiFile ? '<div class="sl-note">' + slEsc(slState.files[pg.file].name) + ' p' + (pg.page + 1) + '</div>' : '') + '</td>' +
