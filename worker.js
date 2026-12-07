@@ -1366,6 +1366,7 @@ const ACTION_TIERS = {
   ccLogisticsQuote: 'manager_up', // Out-of-warranty pickup + delivery quote (Delhivery + Ekart rates, Amazon dimensions)
   // Shikhar's Care Desk server — checked by the X-Care-Key header (env.CARE_KEY) inside the handler
   externalPickupRecord: 'public', warrantyRegistrations: 'public',
+  careFindRequests: 'public', // SK's Bot Replies screen: a customer's requests by email / mobile / ID / order (07-Dec-2026)
   warrantyRegister: 'public', // public product-registration form (tomahawk.tools) — rate-limited
 
   // — Admin only: portal user management + "wipe everything" dev actions —
@@ -3185,6 +3186,11 @@ export default {
         if (!careKeyOk(request, env)) return json({ ok: false, error: 'Invalid or missing X-Care-Key' }, 401);
         const days = Math.min(365, Math.max(1, parseInt(url.searchParams.get('days') || '90', 10) || 90));
         return json(await listWarrantyRegistrations(env, days));
+      }
+      if (request.method === 'GET' && action === 'careFindRequests') {
+        if (!careKeyOk(request, env)) return json({ ok: false, error: 'Invalid or missing X-Care-Key' }, 401);
+        try { const r = await careFindRequests(env, Object.fromEntries(url.searchParams)); return json(r, r.ok ? 200 : 400); }
+        catch (e) { console.error('careFindRequests failed:', e.message); return json({ ok: false, error: 'Server error' }, 500); }
       }
 
       // ── Product registration form (public, tomahawk.tools) ──
@@ -12158,6 +12164,42 @@ function careKeyOk(request, env) {
   let diff = 0;
   for (let i = 0; i < want.length; i++) diff |= want.charCodeAt(i) ^ got.charCodeAt(i);
   return diff === 0;
+}
+
+// ── Find a customer's requests (SK's Bot Replies screen, 07-Dec-2026) ──
+// GET ?action=careFindRequests&email=..|phone=..|id=..|order=..  (X-Care-Key)
+// Staff-only lookup for the email bot: every request type (WRN / SRN / DRN /
+// NV, older WN / SN / WC), newest first, max 20. Any one field is enough;
+// several are OR-ed. Returns status + the same steps the public tracking page
+// shows. No address and the mobile is masked.
+async function careFindRequests(env, q) {
+  await ensureServiceRequestCols(env.DB);
+  const email = String(q.email || '').trim().toLowerCase();
+  const phone = String(q.phone || '').replace(/\D/g, '').slice(-10);
+  const id = String(q.id || '').trim().toUpperCase().replace(/[\s#]/g, '');
+  const order = q.order ? normOrderId(q.order) : '';
+  const where = [], binds = [];
+  if (email.includes('@')) { where.push('LOWER(TRIM(email)) = ?'); binds.push(email); }
+  if (phone.length === 10) { where.push('phone = ?'); binds.push(phone); }
+  if (id) { where.push('UPPER(claim_id) = ? OR UPPER(prev_claim_id) = ?'); binds.push(id, id); }
+  if (order) { where.push('order_key = ?'); binds.push(order); }
+  if (!where.length) return { ok: false, error: 'Give email, phone (10 digits), id or order.' };
+  const rows = (await env.DB.prepare(
+    'SELECT * FROM warranty_claims WHERE ' + where.map(w => '(' + w + ')').join(' OR ') + ' ORDER BY created_at DESC LIMIT 20'
+  ).bind(...binds).all()).results || [];
+  const requests = [];
+  for (const row of rows) {
+    const s = srSteps(row, await srCaseLegs(env.DB, row.case_id));
+    requests.push({
+      claim_id: row.claim_id, prev_claim_id: row.prev_claim_id || null, request_type: row.request_type || null,
+      order_id: row.order_id, platform: row.platform, product: row.confirmed_product || row.product,
+      issue_type: row.issue_type || null, warranty_status: row.warranty_status || null,
+      created_at: row.created_at, status: row.status || 'new',
+      phone_masked: row.phone ? String(row.phone).slice(0, 2) + 'XXXX' + String(row.phone).slice(-4) : null,
+      steps: s.steps, final: s.final
+    });
+  }
+  return { ok: true, count: requests.length, requests };
 }
 
 // POST { claim_id, courier, waybill, order_number, booked_by, booked_at,
