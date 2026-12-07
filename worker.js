@@ -14967,6 +14967,32 @@ async function handleG4Gatepass(act, body, url, env, user) {
       } catch (e) { /* status column just stays blank */ }
     }
     gps.forEach(g => { g.uc_status = g.uc_code ? (ucStatus[g.uc_code] || null) : null; });
+    // Stock transfers just created from the G4 page aren't in the Supabase sync for
+    // ~15 min. Add them to the pending list straight from our own D1 lines so they
+    // show under "Stock Transfer · pending" at once (ready to inward at E3). Once the
+    // sync has the code, the synced row takes over (7-Dec-2026).
+    const inList = new Set((live.openList || []).map(o => o.code));
+    const fresh = gps.filter(g => g.status === 'pushed' && g.uc_code && g.gp_type === 'STOCK_TRANSFER' &&
+      !ucStatus[g.uc_code] && !inList.has(g.uc_code) &&
+      g.pushed_at && Date.parse(g.pushed_at.replace(' ', 'T') + 'Z') > Date.now() - 3 * 86400000);
+    if (fresh.length) {
+      const its = await env.DB.prepare('SELECT gp_id, sku, qty FROM g4_gatepass_items WHERE gp_id IN (' +
+        fresh.map(() => '?').join(',') + ') ORDER BY line_no, id').bind(...fresh.map(g => g.id)).all();
+      const todayIst = new Date(Date.now() + 19800000).toISOString().slice(0, 10);
+      fresh.forEach(g => {
+        const lines = (its.results || []).filter(i => i.gp_id === g.id)
+          .map(i => ({ sku: i.sku, qty: Number(i.qty) || 0, received: 0, pending: Number(i.qty) || 0 }));
+        const qty = lines.reduce((a, l) => a + l.qty, 0);
+        const created = g.pushed_at.replace(' ', 'T') + 'Z';
+        live.openList.push({ code: g.uc_code, to_party: g.to_party || '', type: 'STOCK_TRANSFER', status: 'CREATED',
+          closed: false, created, qty, received: 0, pending: qty, lines, unsynced: true });
+        if (new Date(Date.parse(created) + 19800000).toISOString().slice(0, 10) === todayIst && live.todayGp) {
+          live.todayGp.count++;
+          if (!live.todayGp.last || created > live.todayGp.last) live.todayGp.last = created;
+        }
+      });
+      live.openList.sort((a, b) => (Date.parse(a.created) || 0) - (Date.parse(b.created) || 0));
+    }
     return json({ ok: true, ...live, draftReserved: await g4gpDraftReserved(env.DB, 0),
       gatepasses: gps, destinations: G4GP_DESTINATIONS, types: G4GP_TYPES, pushReady });
   }
