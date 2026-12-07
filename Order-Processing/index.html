@@ -2139,7 +2139,8 @@ function parseLabelPage(items) {
           desc: desc,
           text: desc.map(function (d) { return d.s; }).join(' ').trim(),
           left: Math.min.apply(null, desc.map(function (d) { return d.x; })),
-          right: Math.min(priceHit.x - 6, moneyX - 4), // stay clear of the column line and price
+          // stay clear of the column line — on Delhivery labels it sits ~10pt left of the "₹"
+          right: Math.min(priceHit.x - 6, moneyX - 12),
           headerBottom: header.y - hSize * 0.25,
           totalTop: totalLine.y + tSize * 0.8,
           size: Math.max.apply(null, desc.map(function (d) { return d.size; }))
@@ -2176,9 +2177,9 @@ function pdfSafe(t) {
   }).join('').replace(/ {2,}/g, ' ').trim();
 }
 
-// Qty is only printed when more than one. The no-break spaces keep "× 2"
-// on the same line as its SKU when a long line has to wrap.
-function withQty(text, qty) { return qty > 1 ? text + ' × ' + qty : text; }
+// Qty always comes first: "1 X TPW-A", "2 X TBA-3000-…" (07-Dec-2026). The
+// no-break spaces keep "2 X" on the same line as its SKU when a line wraps.
+function withQty(text, qty) { return (qty || 1) + ' X ' + text; }
 function skuLine(sku, qty) { return pdfSafe(withQty(sku, qty)); }
 
 // Spare parts: UC only says "Spare Parts & Free Replacements" (RECO-DUMMY),
@@ -2206,7 +2207,7 @@ function decideFix(info, order, lookupError) {
   var pkg = pickPackage(order, info);
   var shopItems = (order.shopify_items || []).filter(function (it) { return it.qty > 0; });
   var lines = null;
-  if (pkg) {
+  if (pkg && pkg.items.length) {
     var real = pkg.items.filter(function (it) { return !isPlaceholder(it.sku) && it.qty > 0; });
     var spareQty = pkg.items.filter(function (it) { return isPlaceholder(it.sku); })
       .reduce(function (n, it) { return n + it.qty; }, 0);
@@ -2223,9 +2224,10 @@ function decideFix(info, order, lookupError) {
         fix.notes.push('Spare part — Shopify lines not synced yet, part name missing');
       }
     }
-  } else if (!(order.packages || []).length && shopItems.length) {
+  } else if ((!(order.packages || []).length || pkg) && shopItems.length) {
+    // no UC package yet, or the mirror has the package without its items
     lines = shopItems.map(function (it) { return it.uc_sku && isPlaceholder(it.uc_sku) ? spareLine(it.title || it.sku, it.qty) : skuLine(it.uc_sku || it.sku || it.title, it.qty); });
-    fix.notes.push('UC package not synced yet — items taken from the Shopify order');
+    fix.notes.push(pkg ? 'UC package items not in the mirror — items taken from the Shopify order' : 'UC package not synced yet — items taken from the Shopify order');
   } else if ((order.packages || []).length > 1) {
     fix.notes.push('Order ships in several packages and this label could not be matched to one');
   } else {
@@ -2361,18 +2363,46 @@ function stampPage(page, info, fix, fonts) {
     slEl(id).textContent = text || '';
   }
 
-  async function slLookup(ids, awbs) {
+  async function slLookup(ids, awbs, names) {
     var token = null;
     try { token = (JSON.parse(localStorage.getItem('tm_session_v1') || 'null') || {}).token || null; } catch (e) {}
     var resp = await fetch(SL_LOOKUP_URL, {
       method: 'POST',
       headers: Object.assign({ 'Content-Type': 'application/json' }, token ? { 'X-Tomahawk-Session': token } : {}),
-      body: JSON.stringify({ action: 'shopifyLabelLookup', order_ids: ids, awbs: awbs })
+      body: JSON.stringify({ action: 'shopifyLabelLookup', order_ids: ids, awbs: awbs, names: names })
     });
     var data = null;
     try { data = await resp.json(); } catch (e) {}
     if (!resp.ok || !data || !data.ok) throw new Error((data && data.error) || ('HTTP ' + resp.status));
-    return { orders: data.orders || {}, awbOrders: data.awb_orders || {} };
+    return { orders: data.orders || {}, awbOrders: data.awb_orders || {}, nameOrders: data.name_orders || {} };
+  }
+
+  // Uniware prints the Delhivery label small on an A4 page. Render the page,
+  // find the outer edge of everything printed on it (the label border) and
+  // return that box in PDF points, so the download is the label alone.
+  async function slFindLabelBox(page) {
+    var vp = page.getViewport({ scale: 2 });
+    var c = document.createElement('canvas');
+    c.width = Math.ceil(vp.width); c.height = Math.ceil(vp.height);
+    var ctx = c.getContext('2d', { willReadFrequently: true });
+    ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, c.width, c.height);
+    await page.render({ canvasContext: ctx, viewport: vp }).promise;
+    var px = ctx.getImageData(0, 0, c.width, c.height).data;
+    var minX = c.width, minY = c.height, maxX = -1, maxY = -1;
+    for (var y = 0; y < c.height; y++) {
+      for (var x = 0; x < c.width; x++) {
+        var k = (y * c.width + x) * 4;
+        if (px[k] < 200 || px[k + 1] < 200 || px[k + 2] < 200) {
+          if (x < minX) minX = x; if (x > maxX) maxX = x;
+          if (y < minY) minY = y; if (y > maxY) maxY = y;
+        }
+      }
+    }
+    if (maxX < 0) return null;                                // blank page — leave as is
+    var a = vp.convertToPdfPoint(minX, maxY + 1), b = vp.convertToPdfPoint(maxX + 1, minY);
+    var pad = 3;                                               // a little white round the border
+    var x0 = Math.min(a[0], b[0]) - pad, y0 = Math.min(a[1], b[1]) - pad;
+    return { x: x0, y: y0, w: Math.abs(b[0] - a[0]) + pad * 2, h: Math.abs(b[1] - a[1]) + pad * 2 };
   }
 
   // Read every page of every uploaded PDF
@@ -2390,7 +2420,9 @@ function stampPage(page, info, fix, fonts) {
           slBusy('Reading labels… ' + files[f].name + ' page ' + p + ' of ' + doc.numPages);
           var page = await doc.getPage(p);
           var tc = await page.getTextContent();
-          slState.pages.push({ file: f, page: p - 1, info: parseLabelPage(readTextItems(tc.items)), fix: null });
+          var info = parseLabelPage(readTextItems(tc.items));
+          if (info.courier === 'delhivery') info.cropBox = await slFindLabelBox(page);
+          slState.pages.push({ file: f, page: p - 1, info: info, fix: null });
         }
         doc.destroy();
       }
@@ -2404,19 +2436,27 @@ function stampPage(page, info, fix, fonts) {
 
   async function slLookupAndBuild() {
     // Ekart labels give the order ID; Delhivery labels only the AWB
-    var ids = [], awbs = [];
+    var ids = [], awbs = [], names = [];
     slState.pages.forEach(function (pg) {
       var inf = pg.info;
-      if (inf.courier === 'delhivery') { inf.orderId = null; if (inf.awb && awbs.indexOf(inf.awb) === -1) awbs.push(inf.awb); }
+      if (inf.courier === 'delhivery') {
+        inf.orderId = null;
+        if (inf.awb && awbs.indexOf(inf.awb) === -1) awbs.push(inf.awb);
+        if (inf.printedOrderNo && names.indexOf(inf.printedOrderNo) === -1) names.push(inf.printedOrderNo);
+      }
       else if (inf.orderId && ids.indexOf(inf.orderId) === -1) ids.push(inf.orderId);
     });
     var n = ids.length + awbs.length;
     slBusy('Looking up ' + n + ' Shopify order' + (n === 1 ? '' : 's') + '…');
     slState.lookupError = null;
     try {
-      var res = n ? await slLookup(ids, awbs) : { orders: {}, awbOrders: {} };
+      var res = n ? await slLookup(ids, awbs, names) : { orders: {}, awbOrders: {}, nameOrders: {} };
       slState.orders = res.orders;
-      slState.pages.forEach(function (pg) { if (pg.info.courier === 'delhivery' && pg.info.awb) pg.info.orderId = res.awbOrders[pg.info.awb] || null; });
+      // AWB first; the order no. printed at the bottom of the label as fallback
+      slState.pages.forEach(function (pg) {
+        var inf = pg.info;
+        if (inf.courier === 'delhivery') inf.orderId = (inf.awb && res.awbOrders[inf.awb]) || (inf.printedOrderNo && res.nameOrders[inf.printedOrderNo]) || null;
+      });
     }
     catch (e) { slState.orders = {}; slState.lookupError = e.message; }
     slState.pages.forEach(function (pg) { pg.fix = decideFix(pg.info, slState.orders[pg.info.orderId], slState.lookupError); });
@@ -2444,6 +2484,8 @@ function stampPage(page, info, fix, fonts) {
       copied.forEach(function (pdfPage, k) {
         out.addPage(pdfPage);
         if (mine[k].fix.status !== 'skip') stampPage(pdfPage, mine[k].info, mine[k].fix, fonts);
+        var cb = mine[k].info.cropBox;                          // Delhivery: label only, no A4 margin
+        if (cb) { pdfPage.setMediaBox(cb.x, cb.y, cb.w, cb.h); pdfPage.setCropBox(cb.x, cb.y, cb.w, cb.h); }
       });
     }
     return out.save();

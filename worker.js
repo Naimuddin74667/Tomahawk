@@ -2564,15 +2564,18 @@ export default {
         const clean = list => [...new Set((list || [])
           .map(x => String(x || '').replace(/\D/g, '')).filter(x => x.length >= 6))].slice(0, 1000);
         const ids = clean(body && body.order_ids), awbs = clean(body && body.awbs);
-        if (!ids.length && !awbs.length) return json({ ok: true, orders: {}, awb_orders: {} });
+        // names: order no. printed on the Delhivery label (3277) — used only when the AWB isn't found
+        const names = [...new Set(((body && body.names) || []).map(x => String(x || '').replace(/\D/g, '')).filter(x => x.length >= 3 && x.length <= 7))].slice(0, 1000);
+        if (!ids.length && !awbs.length && !names.length) return json({ ok: true, orders: {}, awb_orders: {}, name_orders: {} });
         if (!env.SUPABASE_URL || !env.SUPABASE_SECRET_KEY) {
           return json({ ok: false, error: 'Supabase not configured on Worker (SUPABASE_URL / SUPABASE_SECRET_KEY)' }, 500);
         }
         try {
           const awb_orders = awbs.length ? await shopifyOrdersByAwb(env, awbs) : {};
-          Object.values(awb_orders).forEach(id => { if (!ids.includes(id)) ids.push(id); });
+          const name_orders = names.length ? await shopifyOrdersByName(env, names) : {};
+          Object.values(awb_orders).concat(Object.values(name_orders)).forEach(id => { if (!ids.includes(id)) ids.push(id); });
           const orders = ids.length ? await shopifyLabelLookup(env, ids) : {};
-          return json({ ok: true, orders, awb_orders, requested: ids.length, found: Object.keys(orders).length });
+          return json({ ok: true, orders, awb_orders, name_orders, requested: ids.length, found: Object.keys(orders).length });
         } catch (e) {
           return json({ ok: false, error: e.message }, 502);
         }
@@ -8631,16 +8634,38 @@ async function shopifyLabelLookup(env, ids) {
   return out;
 }
 
-// AWB → UC sale order code (= Shopify order ID) from the mirror's shipping
-// packages. AWBs are digits only, so they go straight into the URL.
+// AWB → UC sale order code (= Shopify order ID). UC shipping packages first;
+// many package rows in the mirror have an empty raw (no AWB), so AWBs not
+// found there are looked up in Shopify's own fulfilments. Digits only → safe in the URL.
 async function shopifyOrdersByAwb(env, awbs) {
   const base = env.SUPABASE_URL.replace(/\/$/, '') + '/rest/v1/';
   const out = {};
+  async function get(path, what) {
+    const r = await fetch(base + path, { headers: supabaseHeaders(env) });
+    if (!r.ok) throw new Error('Supabase ' + what + ' (by AWB) failed: ' + r.status);
+    return (await r.json()) || [];
+  }
   for (let i = 0; i < awbs.length; i += 150) {
-    const r = await fetch(base + 'uc_shipping_packages?select=sale_order_code,awb:raw->>trackingNumber&raw->>trackingNumber=in.(' + awbs.slice(i, i + 150).join(',') + ')',
-      { headers: supabaseHeaders(env) });
-    if (!r.ok) throw new Error('Supabase uc_shipping_packages (by AWB) failed: ' + r.status);
-    (await r.json() || []).forEach(p => { if (p.awb && p.sale_order_code) out[String(p.awb)] = String(p.sale_order_code); });
+    (await get('uc_shipping_packages?select=sale_order_code,awb:raw->>trackingNumber&raw->>trackingNumber=in.(' + awbs.slice(i, i + 150).join(',') + ')', 'uc_shipping_packages'))
+      .forEach(p => { if (p.awb && p.sale_order_code) out[String(p.awb)] = String(p.sale_order_code); });
+  }
+  const missing = awbs.filter(a => !out[a]);
+  for (let i = 0; i < missing.length; i += 150) {
+    (await get('shopify_fulfillments?select=order_id,tracking_number&tracking_number=in.(' + missing.slice(i, i + 150).join(',') + ')', 'shopify_fulfillments'))
+      .forEach(f => { if (f.tracking_number && f.order_id) out[String(f.tracking_number)] = String(f.order_id); });
+  }
+  return out;
+}
+
+// Shopify order no. (3277, as printed on the label) → Shopify order ID
+async function shopifyOrdersByName(env, nums) {
+  const base = env.SUPABASE_URL.replace(/\/$/, '') + '/rest/v1/';
+  const out = {};
+  for (let i = 0; i < nums.length; i += 150) {
+    const list = encodeURIComponent(nums.slice(i, i + 150).map(n => '"#' + n + '"').join(','));
+    const r = await fetch(base + 'shopify_orders?select=order_id,name&name=in.(' + list + ')', { headers: supabaseHeaders(env) });
+    if (!r.ok) throw new Error('Supabase shopify_orders (by name) failed: ' + r.status);
+    ((await r.json()) || []).forEach(o => { if (o.name && o.order_id) out[String(o.name).replace(/\D/g, '')] = String(o.order_id); });
   }
   return out;
 }
