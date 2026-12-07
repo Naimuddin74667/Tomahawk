@@ -2557,16 +2557,22 @@ export default {
       // Shopify order name (#2879), its UC shipping packages (AWB, invoice,
       // SKU × qty) and the Shopify order lines (real SKUs behind UC's
       // RECO-DUMMY spare-part placeholder). IDs not synced yet are absent.
+      // Delhivery labels (07-Dec-2026) carry no order ID, only the AWB:
+      // send awbs:['44787410017894', ...] and the reply also has
+      // awb_orders { '<awb>': '<order id>' }, with those orders in `orders`.
       if (request.method === 'POST' && act === 'shopifyLabelLookup') {
-        const ids = [...new Set(((body && body.order_ids) || [])
+        const clean = list => [...new Set((list || [])
           .map(x => String(x || '').replace(/\D/g, '')).filter(x => x.length >= 6))].slice(0, 1000);
-        if (!ids.length) return json({ ok: true, orders: {} });
+        const ids = clean(body && body.order_ids), awbs = clean(body && body.awbs);
+        if (!ids.length && !awbs.length) return json({ ok: true, orders: {}, awb_orders: {} });
         if (!env.SUPABASE_URL || !env.SUPABASE_SECRET_KEY) {
           return json({ ok: false, error: 'Supabase not configured on Worker (SUPABASE_URL / SUPABASE_SECRET_KEY)' }, 500);
         }
         try {
-          const orders = await shopifyLabelLookup(env, ids);
-          return json({ ok: true, orders, requested: ids.length, found: Object.keys(orders).length });
+          const awb_orders = awbs.length ? await shopifyOrdersByAwb(env, awbs) : {};
+          Object.values(awb_orders).forEach(id => { if (!ids.includes(id)) ids.push(id); });
+          const orders = ids.length ? await shopifyLabelLookup(env, ids) : {};
+          return json({ ok: true, orders, awb_orders, requested: ids.length, found: Object.keys(orders).length });
         } catch (e) {
           return json({ ok: false, error: e.message }, 502);
         }
@@ -8621,6 +8627,20 @@ async function shopifyLabelLookup(env, ids) {
         sku: it.sku || null, title: it.title || null, qty, uc_sku: (it.sku && ucSkuOf[it.sku]) || null
       });
     });
+  }
+  return out;
+}
+
+// AWB → UC sale order code (= Shopify order ID) from the mirror's shipping
+// packages. AWBs are digits only, so they go straight into the URL.
+async function shopifyOrdersByAwb(env, awbs) {
+  const base = env.SUPABASE_URL.replace(/\/$/, '') + '/rest/v1/';
+  const out = {};
+  for (let i = 0; i < awbs.length; i += 150) {
+    const r = await fetch(base + 'uc_shipping_packages?select=sale_order_code,awb:raw->>trackingNumber&raw->>trackingNumber=in.(' + awbs.slice(i, i + 150).join(',') + ')',
+      { headers: supabaseHeaders(env) });
+    if (!r.ok) throw new Error('Supabase uc_shipping_packages (by AWB) failed: ' + r.status);
+    (await r.json() || []).forEach(p => { if (p.awb && p.sale_order_code) out[String(p.awb)] = String(p.sale_order_code); });
   }
   return out;
 }

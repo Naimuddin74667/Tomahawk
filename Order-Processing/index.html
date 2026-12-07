@@ -775,7 +775,7 @@ input:focus, select:focus, textarea:focus { border-color: var(--hero); outline: 
 
 <div id="tab-shopify" class="tab-content">
   <div class="sl-wrap" id="sl-upload">
-    <div class="sl-intro">Upload the Ekart label PDF printed from Uniware for Shopify orders &rarr; writes the Shopify order number (#2879) and the SKUs onto each label &rarr; one PDF to print. Barcodes, AWB, address and price stay exactly as they are.</div>
+    <div class="sl-intro">Upload the Ekart or Delhivery label PDF printed from Uniware for Shopify orders &rarr; writes the Shopify order number (#2879, Ekart only &mdash; Delhivery already prints it) and the SKUs onto each label &rarr; one PDF to print. Barcodes, AWB, address and price stay exactly as they are.</div>
     <div class="drop-zone" id="sl-dropzone" style="width:100%;">
       <div class="icon">&#127991;&#65039;</div>
       <div class="label"><strong>Drop label PDFs here</strong> or click to browse</div>
@@ -2061,7 +2061,7 @@ function collectValue(lines, hit, okRe, stopY) {
 
 // Everything the fixer needs to know about one label page
 function parseLabelPage(items) {
-  var info = { orderId: null, awb: null, invoice: null, orderNo: null, products: null, problems: [] };
+  var info = { courier: 'ekart', orderId: null, awb: null, invoice: null, orderNo: null, printedOrderNo: null, products: null, problems: [] };
   var up = items.filter(function (i) { return i.upright; });
   if (!up.length) { info.problems.push('No readable text on this page (scanned image?)'); return info; }
   var lines = groupLines(up);
@@ -2093,13 +2093,26 @@ function parseLabelPage(items) {
     if (inv) info.invoice = inv;
   }
 
-  // Shopify order ID: Order No value first; barcode caption (12–16 digits) as fallback
-  if (info.orderNo && info.orderNo.digits.length >= 12) info.orderId = info.orderNo.digits;
+  // Delhivery label (Uniware, 07-Dec-2026): no Order No box and no order ID —
+  // the top barcode caption is the AWB (44787410017894) and the small barcode
+  // at the bottom left carries the Shopify order no. (3584) already. The order
+  // is found by AWB (see slLookupAndBuild); only the product box gets stamped.
+  var isDelhivery = !ol && findText(lines, /Shipping\s*Address\s*:/i);
+  if (isDelhivery) {
+    info.courier = 'delhivery';
+    var nums = up.filter(function (it) { return /^\d{12,16}$/.test(it.s.trim()); })
+      .sort(function (a, b) { return b.y - a.y; });            // top of page first
+    if (nums.length) info.awb = nums[0].s.trim();
+    else info.problems.push('Delhivery AWB not found on this page');
+    var small = up.filter(function (it) { return /^\d{3,6}$/.test(it.s.trim()) && (!header || it.y < header.y); })
+      .sort(function (a, b) { return a.y - b.y; });            // bottom of page first
+    if (small.length) info.printedOrderNo = small[0].s.trim();
+  } else if (info.orderNo && info.orderNo.digits.length >= 12) info.orderId = info.orderNo.digits;
   else {
     var cap = up.find(function (it) { return /^\d{12,16}$/.test(it.s.trim()); });
     if (cap) info.orderId = cap.s.trim();
   }
-  if (!info.orderId) info.problems.push('No Shopify order ID found on this page');
+  if (!info.orderId && !isDelhivery) info.problems.push('No Shopify order ID found on this page');
 
   // Product cell — every text item between the header row and the "Total" row,
   // left of the Price column
@@ -2108,10 +2121,17 @@ function parseLabelPage(items) {
       return l.y < header.y - 1 && l.items.some(function (it) { return /^Total\b/i.test(it.s.trim()) && Math.abs(it.x - prodHit.x) < 15; });
     });
     if (totalLine) {
-      var leftX = prodHit.x - 3, rightX = priceHit.x - 3, desc = [];
+      // Price amounts are never part of the product text — on Delhivery labels
+      // the "₹" of the price sits a little left of the centred "Price" heading
+      var isMoney = function (it) { return /^₹|^[\d,]+\.\d\d$/.test(it.s.trim()); };
+      var leftX = prodHit.x - 3, rightX = priceHit.x - 3, desc = [], moneyX = Infinity;
       lines.forEach(function (l) {
         if (l.y >= header.y - 1 || l.y <= totalLine.y + 1) return;
-        l.items.forEach(function (it) { if (it.x >= leftX && it.x < rightX) desc.push(it); });
+        l.items.forEach(function (it) {
+          if (it.x < leftX) return;
+          if (isMoney(it)) { moneyX = Math.min(moneyX, it.x); return; }
+          if (it.x < rightX) desc.push(it);
+        });
       });
       if (desc.length) {
         var hSize = prodHit.size, tSize = totalLine.items[0].size;
@@ -2119,7 +2139,7 @@ function parseLabelPage(items) {
           desc: desc,
           text: desc.map(function (d) { return d.s; }).join(' ').trim(),
           left: Math.min.apply(null, desc.map(function (d) { return d.x; })),
-          right: priceHit.x - 6,                       // stay clear of the column line
+          right: Math.min(priceHit.x - 6, moneyX - 4), // stay clear of the column line and price
           headerBottom: header.y - hSize * 0.25,
           totalTop: totalLine.y + tSize * 0.8,
           size: Math.max.apply(null, desc.map(function (d) { return d.size; }))
@@ -2127,7 +2147,7 @@ function parseLabelPage(items) {
       }
     }
   }
-  if (!info.orderNo) info.problems.push('Order No box not found');
+  if (!info.orderNo && !isDelhivery) info.problems.push('Order No box not found');
   if (!info.products) info.problems.push('Product box not found');
   return info;
 }
@@ -2173,8 +2193,11 @@ function isPlaceholder(sku) { return PLACEHOLDER_SKUS.indexOf(sku) !== -1; }
 // Decides what goes on the label: { orderNo, lines, status: ok|part|skip, notes }
 function decideFix(info, order, lookupError) {
   var fix = { orderNo: null, lines: null, status: 'skip', notes: [] };
-  if (!info.orderId) { fix.notes.push(info.problems[0] || 'No Shopify order ID found'); return fix; }
+  var dl = info.courier === 'delhivery';
+  if (!dl && !info.orderId) { fix.notes.push(info.problems[0] || 'No Shopify order ID found'); return fix; }
+  if (dl && !info.awb) { fix.notes.push(info.problems[0] || 'Delhivery AWB not found'); return fix; }
   if (lookupError) { fix.notes.push('Lookup failed: ' + lookupError); return fix; }
+  if (!info.orderId) { fix.notes.push('AWB not in the mirror yet (syncs every ~15 min) or not a Shopify order'); return fix; }
   if (!order) { fix.notes.push('Not in the mirror yet (syncs every ~15 min) or not a Shopify order'); return fix; }
 
   if (order.name) fix.orderNo = order.name;
@@ -2210,7 +2233,11 @@ function decideFix(info, order, lookupError) {
   }
   if (lines && lines.length) fix.lines = lines;
 
-  if (!info.orderNo && fix.orderNo) { fix.orderNo = null; fix.notes.push('Order No box not found on the label'); }
+  // Delhivery labels already print the order no. — just check it is the same order
+  if (dl && fix.orderNo && info.printedOrderNo && fix.orderNo.replace(/\D/g, '') !== info.printedOrderNo) {
+    fix.notes.push('Label shows order ' + info.printedOrderNo + ' but the AWB belongs to ' + fix.orderNo + ' — check this label');
+  }
+  if (!dl && !info.orderNo && fix.orderNo) { fix.orderNo = null; fix.notes.push('Order No box not found on the label'); }
   if (!info.products && fix.lines) { fix.lines = null; fix.notes.push('Product box not found on the label'); }
   fix.status = fix.orderNo && fix.lines ? 'ok' : (fix.orderNo || fix.lines ? 'part' : 'skip');
   return fix;
@@ -2334,18 +2361,18 @@ function stampPage(page, info, fix, fonts) {
     slEl(id).textContent = text || '';
   }
 
-  async function slLookup(ids) {
+  async function slLookup(ids, awbs) {
     var token = null;
     try { token = (JSON.parse(localStorage.getItem('tm_session_v1') || 'null') || {}).token || null; } catch (e) {}
     var resp = await fetch(SL_LOOKUP_URL, {
       method: 'POST',
       headers: Object.assign({ 'Content-Type': 'application/json' }, token ? { 'X-Tomahawk-Session': token } : {}),
-      body: JSON.stringify({ action: 'shopifyLabelLookup', order_ids: ids })
+      body: JSON.stringify({ action: 'shopifyLabelLookup', order_ids: ids, awbs: awbs })
     });
     var data = null;
     try { data = await resp.json(); } catch (e) {}
     if (!resp.ok || !data || !data.ok) throw new Error((data && data.error) || ('HTTP ' + resp.status));
-    return data.orders || {};
+    return { orders: data.orders || {}, awbOrders: data.awb_orders || {} };
   }
 
   // Read every page of every uploaded PDF
@@ -2376,11 +2403,21 @@ function stampPage(page, info, fix, fonts) {
   }
 
   async function slLookupAndBuild() {
-    var ids = [];
-    slState.pages.forEach(function (pg) { if (pg.info.orderId && ids.indexOf(pg.info.orderId) === -1) ids.push(pg.info.orderId); });
-    slBusy('Looking up ' + ids.length + ' Shopify order' + (ids.length === 1 ? '' : 's') + '…');
+    // Ekart labels give the order ID; Delhivery labels only the AWB
+    var ids = [], awbs = [];
+    slState.pages.forEach(function (pg) {
+      var inf = pg.info;
+      if (inf.courier === 'delhivery') { inf.orderId = null; if (inf.awb && awbs.indexOf(inf.awb) === -1) awbs.push(inf.awb); }
+      else if (inf.orderId && ids.indexOf(inf.orderId) === -1) ids.push(inf.orderId);
+    });
+    var n = ids.length + awbs.length;
+    slBusy('Looking up ' + n + ' Shopify order' + (n === 1 ? '' : 's') + '…');
     slState.lookupError = null;
-    try { slState.orders = ids.length ? await slLookup(ids) : {}; }
+    try {
+      var res = n ? await slLookup(ids, awbs) : { orders: {}, awbOrders: {} };
+      slState.orders = res.orders;
+      slState.pages.forEach(function (pg) { if (pg.info.courier === 'delhivery' && pg.info.awb) pg.info.orderId = res.awbOrders[pg.info.awb] || null; });
+    }
     catch (e) { slState.orders = {}; slState.lookupError = e.message; }
     slState.pages.forEach(function (pg) { pg.fix = decideFix(pg.info, slState.orders[pg.info.orderId], slState.lookupError); });
 
@@ -2443,7 +2480,7 @@ function stampPage(page, info, fix, fonts) {
     }).join('');
 
     // Retry only helps when something wasn't found or the lookup failed
-    slEl('sl-retry').hidden = !(slState.lookupError || slState.pages.some(function (pg) { return pg.info.orderId && pg.fix.status !== 'ok'; }));
+    slEl('sl-retry').hidden = !(slState.lookupError || slState.pages.some(function (pg) { return (pg.info.orderId || pg.info.awb) && pg.fix.status !== 'ok'; }));
   }
 
   // Render one page of the output PDF in the preview pane
