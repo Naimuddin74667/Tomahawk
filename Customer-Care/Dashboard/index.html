@@ -4638,6 +4638,20 @@ function drawCaseMark(PDFLib, page, font, mark, spot, rotation) {
   // → { steps: [{ state: done|cur|todo|warn|skip, note }], cur: index, outcome: {label, tone} | null }
   // Step notes: keep courier stages short so they fit one line (04-Dec-2026)
   function stepShort(t) { return t === 'Out For Delivery' ? 'OFD' : t; }
+  // Step 7 name while the send-back is on its way (08-Dec-2026):
+  //   Booked / Manifested / RTD (not yet picked up from us) → Pending Pickup
+  //   In Transit / At Last Mile → In Transit · Out For Delivery → Out For Delivery
+  function sendBackLabel(fs) {
+    if (fs === 'Out For Delivery') return 'Out For Delivery';
+    if (fs === 'In Transit' || fs === 'At Last Mile' || fs === 'Picked') return 'In Transit';
+    return 'Pending Pickup';
+  }
+  function sendBackNote(fw, fs) {
+    var lbl = sendBackLabel(fs);
+    if (lbl === 'Pending Pickup') return 'Booked · ' + shortWhen(fw.created_at);
+    if (lbl === 'Out For Delivery') return 'Arriving today';
+    return courierName(fw) + ' · ' + (fs === 'At Last Mile' ? 'Last Mile Hub' : 'In Transit');
+  }
   function computeSteps(c, r, pay) {
     var rv = (c && c.reverse) || (r ? reqPickupLeg(r) : null), fw = c && c.forward;
     // Courier cancelled the pickup before collecting it → Step 2 is open again (re-book), 25-Nov-2026
@@ -4704,6 +4718,7 @@ function drawCaseMark(PDFLib, page, font, mark, spot, rotation) {
       else if (isRtoStage(fs) && fw.received_at) { notes[6] = 'RTO back with us · send again or close'; warn = true; }
       else if (fs === 'RTO Delivered') { notes[6] = 'Returned to us (RTO) · mark Received'; warn = true; }
       else if (fs === 'RTO' || fs === 'Lost') { notes[6] = (fs === 'RTO' ? 'RTO · returning to us' : 'Lost by courier'); warn = true; }
+      else if (fwOk) notes[6] = sendBackNote(fw, fs);
       else notes[6] = stepShort(DISPATCH_LABEL[fs] || fs || 'Booked');
     }
     // Other endings
@@ -4721,7 +4736,9 @@ function drawCaseMark(PDFLib, page, font, mark, spot, rotation) {
       if (focOnly && i >= 1 && i <= 4) return { state: 'skip', note: 'Not needed · FOC', redo: '', label: STEP_DEFS[i][2] };
       // Re-sent after an RTO → Dispatched card turns red/black (06-Nov-2026)
       var redo = i === 5 && d && c && c.attempt > 1 ? ordinal(c.attempt) + ' attempt — sent again after an RTO' : '';
-      return { state: st, note: notes[i] || '', redo: redo, label: d ? (i === 4 ? step5Done : STEP_DEFS[i][0]) : STEP_DEFS[i][2] };
+      // Step 7 while pending follows the send-back's live courier stage (08-Dec-2026)
+      var pendLbl = i === 6 && fwOk && !warn ? sendBackLabel(fs) : STEP_DEFS[i][2];
+      return { state: st, note: notes[i] || '', redo: redo, label: d ? (i === 4 ? step5Done : STEP_DEFS[i][0]) : pendLbl };
     });
     return { steps: steps, cur: cur === -1 ? 7 : cur, outcome: outcome };
   }
