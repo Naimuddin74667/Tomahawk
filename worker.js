@@ -2828,6 +2828,34 @@ export default {
         const PENDING_SQL = "SELECT *, " + OUT_AT + " AS out_at FROM delhivery_orders WHERE " + OUT_ROWS + " AND approval_no IS NULL " +
           "AND " + OUT_AT + " >= '2026-11-30 18:30:00'";
         const clean = r => { const o = Object.assign({}, r); delete o.refund_token_hash; return o; };
+        // FOC spare parts from the UC gatepass (08-Dec-2026): the UC SKU shows what actually went out
+        // on the GP, not the machine typed in Product. One GP can cover several FOC rows → each GP item
+        // goes to the row whose text names its model (CHA-1500, TLP-8005…). → { rowId: [{sku, qty}] }
+        const ccFocGpItems = async (env, rows, extraText) => {
+          const out = {};
+          try {
+            // Same rule as the Approvals page typeOf(): job type FOC, or a FOC-… shipment ID
+            const isFoc = r => /^foc$/i.test(String(r.job_type || '').trim()) || String(r.order_id || '').toUpperCase().split('-')[0] === 'FOC';
+            const gpOf = r => String(r.gatepass_no || '').trim().toUpperCase();
+            const codes = [...new Set(rows.filter(r => isFoc(r) && /^GP-/.test(gpOf(r))).map(gpOf))];
+            for (const code of codes) {
+              const items = await supabaseGetAll(env, 'uc_gatepass?select=sku,quantity&gatepass_code=eq.' + encodeURIComponent(code));
+              const mine = rows.filter(r => isFoc(r) && gpOf(r) === code);
+              const text = r => (String(r.payload_json || '') + ' ' + (r.remark || '') + ' ' + (extraText(r) || '')).toUpperCase();
+              const take = (r, it) => { (out[r.id] = out[r.id] || []).push({ sku: it.sku, qty: Number(it.quantity) || 1 }); };
+              const left = [];
+              items.forEach(it => {
+                if (mine.length === 1) return take(mine[0], it);
+                const m = String(it.sku || '').toUpperCase().replace(/^SPR_/, '').match(/^[A-Z]+-\d+/);
+                const hit = m && mine.find(r => text(r).includes(m[0]));
+                if (hit) take(hit, it); else left.push(it);
+              });
+              // No model match → first row on this GP that has nothing yet, else the first row
+              left.forEach(it => take(mine.find(r => !out[r.id]) || mine[0], it));
+            }
+          } catch (e) { console.error('cc approval gp items:', e.message); }
+          return out;
+        };
         // Resolution remark per row: Request ID, else the case (reverse) ID, else its own ID
         const withRes = async rows => {
           await ensureResolutionTable(env.DB);
@@ -2848,30 +2876,7 @@ export default {
               rs.forEach(x => { if (x.claim_id) po[x.claim_id] = x.batch_no; po[x.order_id] = x.batch_no; });
             }
           } catch (e) { console.error('cc inward po:', e.message); }
-          // FOC spare parts from the UC gatepass (08-Dec-2026): the sheet's UC SKU column shows what
-          // actually went out on the GP, not the machine typed in Product. One GP can cover several
-          // FOC rows → each GP item goes to the row whose text names its model (CHA-1500, TLP-8005…).
-          const gpItems = {};
-          try {
-            // Same rule as the Approvals page typeOf(): job type FOC, or a FOC-… shipment ID
-            const isFoc = r => /^foc$/i.test(String(r.job_type || '').trim()) || String(r.order_id || '').toUpperCase().split('-')[0] === 'FOC';
-            const codes = [...new Set(rows.filter(r => isFoc(r) && /^GP-/i.test(String(r.gatepass_no || ''))).map(r => String(r.gatepass_no).trim().toUpperCase()))];
-            for (const code of codes) {
-              const items = await supabaseGetAll(env, 'uc_gatepass?select=sku,quantity&gatepass_code=eq.' + encodeURIComponent(code));
-              const mine = rows.filter(r => isFoc(r) && String(r.gatepass_no || '').trim().toUpperCase() === code);
-              const text = r => (String(r.payload_json || '') + ' ' + (r.remark || '') + ' ' + (map[r.claim_id] || map[r.order_id] || '')).toUpperCase();
-              const take = (r, it) => { (gpItems[r.id] = gpItems[r.id] || []).push({ sku: it.sku, qty: Number(it.quantity) || 1 }); };
-              const left = [];
-              items.forEach(it => {
-                if (mine.length === 1) return take(mine[0], it);
-                const m = String(it.sku || '').toUpperCase().replace(/^SPR_/, '').match(/^[A-Z]+-\d+/);
-                const hit = m && mine.find(r => text(r).includes(m[0]));
-                if (hit) take(hit, it); else left.push(it);
-              });
-              // No model match → first row on this GP that has nothing yet, else the first row
-              left.forEach(it => take(mine.find(r => !gpItems[r.id]) || mine[0], it));
-            }
-          } catch (e) { console.error('cc approval gp items:', e.message); }
+          const gpItems = await ccFocGpItems(env, rows, r => map[r.claim_id] || map[r.order_id] || '');
           return rows.map(r => { const o = clean(r); o.resolution = map[r.claim_id] || map[r.linked_order_id] || map[r.order_id] || map[r.prev_order_id] || null;
             o.gp_items = gpItems[r.id] || null;
             o.cc_inward_po = po[r.claim_id] || po[r.linked_order_id] || po[r.order_id] || po[r.prev_order_id] || null; return o; });
@@ -2884,14 +2889,15 @@ export default {
         // (approved or still pending), and every refund with its approval trail.
         if (request.method === 'GET' && action === 'ccApprovalList') {
           const approvals = (await env.DB.prepare('SELECT * FROM cc_approvals ORDER BY created_at').all()).results || [];
-          const out = (await env.DB.prepare("SELECT id, order_id, claim_id, job_type, direction, handed_over_at, refund_approved_at, refunded_at, refund_approved_amount, " + OUT_AT + " AS out_at, approval_no, gatepass_no, putaway_no, payload_json FROM delhivery_orders " +
+          const out = (await env.DB.prepare("SELECT id, order_id, claim_id, job_type, direction, handed_over_at, refund_approved_at, refunded_at, refund_approved_amount, " + OUT_AT + " AS out_at, approval_no, gatepass_no, putaway_no, payload_json, remark FROM delhivery_orders " +
             "WHERE " + OUT_ROWS + " AND (approval_no IS NOT NULL OR " + OUT_AT + " >= '2026-11-30 18:30:00') ORDER BY out_at").all()).results || [];
+          const gpList = await ccFocGpItems(env, out.filter(r => r.approval_no), () => '');
           const outwards = out.map(r => {
             let sh = {}; try { sh = (JSON.parse(r.payload_json || '{}').shipments || [])[0] || {}; } catch (e) {}
             // created_at here = when it went out (booked, or collected by the customer)
             return { id: r.id, order_id: r.order_id, claim_id: r.claim_id, job_type: r.job_type, direction: r.direction || 'forward', created_at: r.out_at,
               handed_over_at: r.handed_over_at, refund_approved_at: r.refund_approved_at, refunded_at: r.refunded_at, refund_approved_amount: r.refund_approved_amount,
-              approval_no: r.approval_no, gatepass_no: r.gatepass_no, putaway_no: r.putaway_no, name: sh.name || '',
+              approval_no: r.approval_no, gatepass_no: r.gatepass_no, putaway_no: r.putaway_no, name: sh.name || '', gp_items: gpList[r.id] || null,
               sku: String(sh.products_desc || '').replace(/^[A-Za-z ]+\s-\s/, '').split(' - ')[0], qty: sh.quantity || '' };
           });
           const refunds = (await env.DB.prepare("SELECT order_id, claim_id, created_at, received_at, refund_approved_amount, refund_approved_by, refund_approved_at, " +

@@ -1632,7 +1632,15 @@ body.cc-fit .an-tbl.case-table td { padding-top: 4px; padding-bottom: 4px; verti
   function refresh() {
     var list = all.filter(inBatch);
     rows.pending = list.filter(function (o) { return !o.approval_no; }).sort(function (a, b) { return (b.due - a.due) || (a.booked - b.booked); });
-    rows.approved = list.filter(function (o) { return o.approval_no; }).sort(function (a, b) { return (b.approvedAt - a.approvedAt) || (a.booked - b.booked); });
+    // Approved (08-Dec-2026): one row per approval sheet — total SKUs + qty; click a row to see its outwards
+    var byApr = {};
+    list.filter(function (o) { return o.approval_no; }).sort(function (a, b) { return a.booked - b.booked; }).forEach(function (o) {
+      var g = byApr[o.approval_no] || (byApr[o.approval_no] = { approval_no: o.approval_no, approvedAt: o.approvedAt, approvedBy: o.approvedBy, items: [], sk: {}, qty: 0, ty: {} });
+      g.items.push(o); g.ty[o.type] = (g.ty[o.type] || 0) + 1;
+      skuLines(o).forEach(function (l) { g.sk[l.sku] = 1; g.qty += l.qty; });
+    });
+    rows.approved = Object.keys(byApr).map(function (k) { var g = byApr[k]; g.skus = Object.keys(g.sk).length; return g; })
+      .sort(function (a, b) { return b.approvedAt - a.approvedAt; });
     document.getElementById('ap-n-pending').textContent = rows.pending.length;
     document.getElementById('ap-n-approved').textContent = rows.approved.length;
     // Pending PO rows come from the PO module below (window.CC_PO); today's first, then oldest
@@ -1642,7 +1650,23 @@ body.cc-fit .an-tbl.case-table td { padding-top: 4px; padding-bottom: 4px; verti
     show();
   }
 
+  // UC SKU lines of one outward: FOC → items on its UC gatepass (gp_items), else the booked SKU
+  function skuLines(o) {
+    if (o.gp_items && o.gp_items.length) return o.gp_items.map(function (x) { return { sku: x.sku, qty: Number(x.qty) || 1 }; });
+    return o.sku ? [{ sku: o.sku, qty: parseInt(o.qty, 10) || 1 }] : [];
+  }
+  var openApr = {};   // approval nos. expanded in the Approved list
   function cols() {
+    if (view === 'approved') {
+      return [['Approval No.', function (g) { return '<span class="ap-caret">' + (openApr[g.approval_no] ? '&#9662;' : '&#9656;') + '</span> <b>' + esc(g.approval_no) + '</b>'; }, 'approval_no'],
+        ['Approved', function (g) { return when(g.approvedAt) + (g.approvedBy ? ' · ' + esc(g.approvedBy) : ''); }, null],
+        ['Outwards', function (g) { return g.items.length; }, null, 1],
+        ['Types', function (g) { return esc(Object.keys(g.ty).map(function (t) { return t + ' ' + g.ty[t]; }).join(' · ')); }, null],
+        ['Total SKUs', function (g) { return '<b>' + g.skus + '</b>'; }, null, 1],
+        ['Total Qty', function (g) { return '<b>' + g.qty + '</b>'; }, null, 1],
+        ['', function (g) { return '<button class="an-csv ap-row-pdf" data-apr="' + esc(g.approval_no) + '">PDF</button>'; }, null, 1]]
+        .map(function (c, i) { c.w = [18, 22, 9, 25, 9, 9, 8][i]; return c; });
+    }
     if (view === 'po') {
       return [['Request', function (o) { return '<b>' + esc(o.claim_id || o.order_id) + '</b>'; }, 'claim_id'],
         ['Customer', function (o) { return esc(o.name || '—'); }, 'name'],
@@ -1688,11 +1712,25 @@ body.cc-fit .an-tbl.case-table td { padding-top: 4px; padding-bottom: 4px; verti
     document.getElementById('ap-list').innerHTML = !list.length
       ? '<div class="an-empty">' + (view === 'po' ? 'Nothing pending — every received unit is on a PO.' : view === 'pending' ? 'Nothing pending — every outward is approved.' : 'Nothing approved yet.') + '</div>'
       : '<table class="an-tbl case-table ap-fixed"><colgroup>' + C.map(function (c) { return '<col style="width:' + c.w + '%">'; }).join('') + '</colgroup><thead><tr>' + C.map(function (c) { return '<th' + (c[3] ? ' class="num"' : '') + '>' + c[0] + '</th>'; }).join('') + '</tr></thead><tbody>' +
-        list.map(function (o) { return '<tr>' + C.map(function (c) { return '<td' + (c[3] ? ' class="num"' : '') + (c[2] && o[c[2]] != null ? ' title="' + esc(c[2] === 'booked' || c[2] === 'approvedAt' ? when(o[c[2]]) : o[c[2]]) + '"' : '') + '>' + c[1](o) + '</td>'; }).join('') + '</tr>'; }).join('') +
+        list.map(function (o) { return '<tr' + (view === 'approved' ? ' class="ap-grp" data-apr="' + esc(o.approval_no) + '" style="cursor:pointer"' : '') + '>' + C.map(function (c) { return '<td' + (c[3] ? ' class="num"' : '') + (c[2] && o[c[2]] != null ? ' title="' + esc(c[2] === 'booked' || c[2] === 'approvedAt' ? when(o[c[2]]) : o[c[2]]) + '"' : '') + '>' + c[1](o) + '</td>'; }).join('') + '</tr>' + (view === 'approved' && openApr[o.approval_no] ? aprDetail(o, C.length) : ''); }).join('') +
         // Pad a short page to 10 equal rows so the table fills the panel (same as the Dashboard)
         new Array(PAGE_SIZE - list.length + 1).join('<tr aria-hidden="true"><td colspan="' + C.length + '">&nbsp;</td></tr>') + '</tbody></table>';
   }
 
+  // Outwards of one approval sheet, shown under its row
+  function aprDetail(g, span) {
+    var head = ['Shipment', 'Request', 'Customer', 'Type', 'UC SKU', 'Qty', 'Gatepass', 'Putaway', ''];
+    return '<tr class="ap-sub"><td colspan="' + span + '" style="padding:6px 10px 12px 28px;background:var(--bg2,rgba(255,255,255,.03))">' +
+      '<table class="an-tbl" style="width:100%"><thead><tr>' + head.map(function (h) { return '<th>' + h + '</th>'; }).join('') + '</tr></thead><tbody>' +
+      g.items.map(function (o) {
+        var L = skuLines(o);
+        return '<tr><td><b>' + esc(o.order_id) + '</b></td><td>' + esc(o.claim_id || '—') + '</td><td>' + esc(o.name || '—') + '</td><td>' + esc(o.type) + '</td>' +
+          '<td>' + (L.length ? L.map(function (l) { return esc(l.sku); }).join('<br>') : '—') + '</td>' +
+          '<td class="num">' + (L.length ? L.map(function (l) { return l.qty; }).join('<br>') : '') + '</td>' +
+          '<td>' + (needsGp(o.type) ? esc(o.gatepass_no || '—') : 'N/A') + '</td><td>' + (typeInfo(o.type).pa ? esc(o.putaway_no || '—') : 'N/A') + '</td>' +
+          '<td class="num">' + (window.TM_ROLE === 'admin' ? '<button class="an-csv ap-row-undo" data-oid="' + esc(o.order_id) + '" title="Move back to Pending Approval (admin)">&#8617;</button>' : '') + '</td></tr>';
+      }).join('') + '</tbody></table></td></tr>';
+  }
   function hdrs() { var t = (window.TM_getSession() || {}).token; return t ? { 'X-Tomahawk-Session': t } : {}; }
   // One approval sheet, re-downloaded with its original date
   async function sheetPdf(no) {
@@ -1737,8 +1775,10 @@ body.cc-fit .an-tbl.case-table td { padding-top: 4px; padding-bottom: 4px; verti
         .catch(function (err) { u.disabled = false; alert('Not moved: ' + err.message); });
       return;
     }
-    var b = e.target.closest('.ap-row-pdf'); if (!b) return;
-    sheetPdf(b.dataset.apr).catch(function (err) { alert('PDF not created: ' + err.message); });
+    var b = e.target.closest('.ap-row-pdf');
+    if (b) { sheetPdf(b.dataset.apr).catch(function (err) { alert('PDF not created: ' + err.message); }); return; }
+    var grow = e.target.closest('tr.ap-grp');   // Approved: click a sheet row → show / hide its outwards
+    if (grow) { openApr[grow.dataset.apr] = !openApr[grow.dataset.apr]; show(); }
   });
   // Wait for the auth script to set TM_getSession, then load
 
