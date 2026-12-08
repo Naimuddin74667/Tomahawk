@@ -2811,13 +2811,10 @@ export default {
         await ensureDelhiveryTable(env.DB);
         await env.DB.prepare("CREATE TABLE IF NOT EXISTS cc_approvals (approval_no TEXT PRIMARY KEY, item_count INTEGER, by_user TEXT, created_at TEXT DEFAULT (datetime('now')))").run();
         // created_at is UTC — outwards from 01-Dec-2026 00:00 IST (= 30-Nov 18:30 UTC).
-        // Daily cut-off 12:00 noon IST (04-Dec-2026): a sheet takes only outwards booked before the
-        // latest noon (yesterday 12:00 pm → today 11:59 am, plus anything older missed). Booked after
-        // noon → tomorrow's sheet. cutoff = latest 12:00 IST as D1 UTC text ("YYYY-MM-DD 06:30:00").
+        // No cut-off (08-Dec-2026, replaces the 12:00 noon rule): every pending outward can go on an
+        // approval any time. cutoff kept as null in responses for older pages.
         const istNow = new Date(Date.now() + 330 * 60000);
-        const noon = new Date(Date.UTC(istNow.getUTCFullYear(), istNow.getUTCMonth(), istNow.getUTCDate(), 6, 30, 0));
-        if (istNow.getUTCHours() < 12) noon.setUTCDate(noon.getUTCDate() - 1);
-        const cutoff = noon.toISOString().replace('T', ' ').slice(0, 19);
+        const cutoff = null;
         // Anything that leaves the warehouse (04-Dec-2026): every forward shipment, and every case the
         // customer collected in person (reverse leg with handed_over_at). OUT_AT = when it went out:
         // forward → booked time, collected → hand-over time (ISO in D1, normalised with datetime()).
@@ -2829,7 +2826,7 @@ export default {
           "AND (COALESCE(direction, 'forward') = 'forward' OR (direction = 'reverse' AND (handed_over_at IS NOT NULL " +
           "OR refund_approved_at IS NOT NULL OR refunded_at IS NOT NULL)))";
         const PENDING_SQL = "SELECT *, " + OUT_AT + " AS out_at FROM delhivery_orders WHERE " + OUT_ROWS + " AND approval_no IS NULL " +
-          "AND " + OUT_AT + " >= '2026-11-30 18:30:00' AND " + OUT_AT + " < '" + cutoff + "'";
+          "AND " + OUT_AT + " >= '2026-11-30 18:30:00'";
         const clean = r => { const o = Object.assign({}, r); delete o.refund_token_hash; return o; };
         // Resolution remark per row: Request ID, else the case (reverse) ID, else its own ID
         const withRes = async rows => {
@@ -2901,7 +2898,7 @@ export default {
           const marks = ids.map(() => '?').join(',');
           // Gatepass no. per row (Replacement / FOC) — { "<id>": "GP…" }; the Dashboard requires them.
           const gps = (body && body.gatepasses) || {};
-          await env.DB.prepare('UPDATE delhivery_orders SET approval_no = ? WHERE id IN (' + marks + ') AND approval_no IS NULL AND ' + OUT_ROWS + ' AND ' + OUT_AT + ' < ?').bind(no, ...ids, cutoff).run();
+          await env.DB.prepare('UPDATE delhivery_orders SET approval_no = ? WHERE id IN (' + marks + ') AND approval_no IS NULL AND ' + OUT_ROWS).bind(no, ...ids).run();
           // Create Approval wizard (04-Dec-2026) sends details { "<id>": { gp, putaway } }; older callers send gatepasses only.
           const det = (body && body.details) || {};
           Object.keys(det).forEach(id => { if (det[id] && det[id].gp && !gps[id]) gps[id] = det[id].gp; });

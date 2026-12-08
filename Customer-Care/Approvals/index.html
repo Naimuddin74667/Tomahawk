@@ -1281,8 +1281,8 @@ body.cc-fit .an-tbl.case-table td { padding-top: 4px; padding-bottom: 4px; verti
       <div class="an-period" id="ap-updated">Loading…</div>
     </div>
     <div class="an-ranges">
-      <!-- Batch filter: one 12-to-12 window (D-1 12:00 pm → D 11:59 am) -->
-      <select id="ap-batch" class="ap-sel"><option value="">All batches</option></select>
+      <!-- Day filter: outwards booked on one calendar day (IST) — no cut-off since 08-Dec-2026 -->
+      <select id="ap-batch" class="ap-sel"><option value="">All days</option></select>
       <a class="an-range" href="../Dashboard/" style="text-decoration:none">&#8592; Dashboard</a>
     </div>
   </div>
@@ -1600,31 +1600,30 @@ body.cc-fit .an-tbl.case-table td { padding-top: 4px; padding-bottom: 4px; verti
       var a = o.approval_no ? sheet[o.approval_no] || {} : null;
       return Object.assign({}, o, { type: typeOf(o), booked: ts(o.created_at), approvedAt: a ? ts(a.created_at) : null, approvedBy: a ? a.by_user || '' : '' });
     });
-    // Daily cut-off 12:00 noon: due = booked before the latest noon (goes on the next sheet); next = after it (tomorrow's sheet)
-    var cut = ts(res.cutoff);
-    all.forEach(function (o) { o.due = !o.approval_no && (!cut || o.booked < cut); });
-    cutLabel = cut ? when(cut) : '';
+    // No cut-off (08-Dec-2026): every pending outward is due, any time
+    all.forEach(function (o) { o.due = !o.approval_no; });
+    cutLabel = '';
     fillBatches();
     refresh.ok = true;   // approvals loaded — Pending PO updates may redraw now
     refresh();
   }
 
-  // 12-to-12 windows: value = D (YYYY-MM-DD) = D-1 12:00 pm → D 11:59 am IST. Newest first, from 01 Dec.
-  var NOON_UTC = 6.5 * 3600000;   // 12:00 IST = 06:30 UTC
-  function batchEnd(d) { return Date.parse(d + 'T00:00:00Z') + NOON_UTC; }
+  // Day filter (08-Dec-2026): value = YYYY-MM-DD = that calendar day in IST. Newest first, from 01 Dec.
+  var IST_MS = 330 * 60000;
+  function dayStart(d) { return Date.parse(d + 'T00:00:00Z') - IST_MS; }   // 00:00 IST of day d, as epoch ms
   function fillBatches() {
-    var sel = document.getElementById('ap-batch'), keep = sel.value, opts = ['<option value="">All batches</option>'];
-    var d = new Date(Date.now() + 330 * 60000); if (d.getUTCHours() >= 12) d.setUTCDate(d.getUTCDate() + 1);   // current open window ends next noon
-    var fmt = function (t) { return new Date(t).toLocaleString('en-IN', { day: '2-digit', month: 'short', timeZone: 'Asia/Kolkata' }); };
+    var sel = document.getElementById('ap-batch'), keep = sel.value, opts = ['<option value="">All days</option>'];
+    var d = new Date(Date.now() + IST_MS);
+    var fmt = function (t) { return new Date(t).toLocaleString('en-IN', { day: '2-digit', month: 'short', year: 'numeric', timeZone: 'Asia/Kolkata' }); };
     for (var k = 0; k < 60; k++) {
-      var key = d.toISOString().slice(0, 10), end = batchEnd(key), start = end - 86400000;
-      if (end <= Date.parse('2026-12-01T06:30:00Z') - 86400000) break;
-      opts.push('<option value="' + key + '">' + (k === 0 ? 'Current · ' : '') + fmt(start) + ' 12 pm → ' + fmt(end) + ' 11:59 am</option>');
+      var key = d.toISOString().slice(0, 10);
+      if (key < '2026-12-01') break;
+      opts.push('<option value="' + key + '">' + (k === 0 ? 'Today · ' : '') + fmt(dayStart(key)) + '</option>');
       d.setUTCDate(d.getUTCDate() - 1);
     }
     sel.innerHTML = opts.join(''); sel.value = keep;
   }
-  function inBatch(o) { if (!batch) return true; var end = batchEnd(batch); return o.booked >= end - 86400000 && o.booked < end; }
+  function inBatch(o) { if (!batch) return true; var s = dayStart(batch); return o.booked >= s && o.booked < s + 86400000; }
 
   function refresh() {
     var list = all.filter(inBatch);
@@ -1635,7 +1634,7 @@ body.cc-fit .an-tbl.case-table td { padding-top: 4px; padding-bottom: 4px; verti
     // Pending PO rows come from the PO module below (window.CC_PO); today's first, then oldest
     var po = window.CC_PO || { items: [] };
     rows.po = po.items.slice().sort(function (a, b) { return ts(a.created_at) - ts(b.created_at); });   // oldest first
-    document.getElementById('ap-updated').textContent = 'Outwards from 01 Dec 2026 · daily cut-off 12:00 pm' + (cutLabel ? ' (due now = booked before ' + cutLabel + ')' : '') + ' · updated ' + new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' });
+    document.getElementById('ap-updated').textContent = 'Outwards from 01 Dec 2026 · no cut-off, approve any time · updated ' + new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' });
     show();
   }
 
@@ -1657,7 +1656,6 @@ body.cc-fit .an-tbl.case-table td { padding-top: 4px; padding-bottom: 4px; verti
       ['UC SKU', function (o) { return esc(o.sku || '—'); }, 'sku'],
       ['Qty', function (o) { return esc(o.qty || ''); }, 'qty', 1],
       ['Booked', function (o) { return when(o.booked); }, 'booked']];
-    if (view === 'pending') base.push(['Batch', function (o) { return o.due ? '<span class="ap-due">Due now</span>' : '<span class="ap-next">Next batch</span>'; }, null]);
     // Fixed widths (%) so the columns stay put on every page; only the data changes
     var W = view === 'pending' ? [12, 12, 17, 9, 26, 4, 10, 10] : [10, 8, 12, 8, 14, 4, 9, 10, 9, 6, 5, 5];
     base.forEach(function (c, i) { c.w = W[i]; });
@@ -1780,8 +1778,8 @@ body.cc-fit .an-tbl.case-table td { padding-top: 4px; padding-bottom: 4px; verti
       var res = await fetch(window.TM_WORKER + '?action=ccApprovalPending', { headers: hdrs() }).then(function (r) { return r.json(); });
       if (!res || !res.ok) throw new Error((res && res.error) || 'failed');
       CW = { rows: res.orders || [], sel: {}, det: {}, step: 0 };
-      document.getElementById('cw-sub').textContent = 'Outwards booked before ' + (res.cutoff ? when(ts(res.cutoff)) : '12:00 pm') + ' · daily cut-off 12:00 pm';
-      if (!CW.rows.length) { cwBody.innerHTML = '<p>No outwards due for approval. Anything booked after the 12:00 pm cut-off goes on the next approval.</p>'; cwButtons(); return; }
+      document.getElementById('cw-sub').textContent = 'All pending outwards · no cut-off';
+      if (!CW.rows.length) { cwBody.innerHTML = '<p>No outwards waiting for approval.</p>'; cwButtons(); return; }
       var dr = draftInfo && draftInfo.data, ids = CW.rows.map(function (o) { return String(o.id); });
       if (dr && dr.sel) {   // continue the saved draft (rows no longer due are dropped)
         dr.sel.forEach(function (id) { if (ids.indexOf(String(id)) !== -1) CW.sel[id] = true; });
