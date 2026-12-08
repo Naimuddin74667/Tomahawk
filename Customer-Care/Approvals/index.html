@@ -1397,6 +1397,8 @@ body.cc-fit .an-tbl.case-table td { padding-top: 4px; padding-bottom: 4px; verti
     if (t === 'foc' || p === 'FOC') return 'FOC';
     return 'Other';
   }
+  // FOC sent without a gatepass ("Not needed") → UC SKU shows "Spare part" (08-Dec-2026)
+  function focNoGp(o) { return typeOf(o) === 'FOC' && /^not needed$/i.test(String(o.gatepass_no || '').trim()); }
   function needsGp(type) { return type !== 'Refund'; }   // every outward needs a gatepass (FOC may say 'Not needed'); refunds are listed only
 
   // ── Approval sheet PDF — copied from the Dashboard (same house template, 02-Dec-2026) ──
@@ -1529,6 +1531,8 @@ body.cc-fit .an-tbl.case-table td { padding-top: 4px; padding-bottom: 4px; verti
         // FOC: UC SKU = spare parts on the UC gatepass (worker sends gp_items), machine goes to Remark (08-Dec-2026)
         var gpi = o.gp_items && o.gp_items.length ? o.gp_items : null;
         if (gpi) { extra = 'For ' + (desc || '-'); prod = gpi.map(function (it) { return it.sku + (it.qty > 1 ? '  x' + it.qty : ''); }).join('\n'); }
+        // FOC with gatepass "Not needed" → just "Spare part" for now; the machine goes to Remark (08-Dec-2026)
+        else if (focNoGp(o)) { extra = 'For ' + (desc || '-'); prod = 'Spare part' + (q > 1 ? '  x' + q : ''); gpi = true; }
         var reason = String(o.remark || '').replace(/^[A-Z]+-\d{6}-\d{2}\s*·\s*/, '').replace(/^FOC\s*·\s*/i, '');
         var remark = gpi ? [extra, o.resolution || reason].filter(Boolean).join('  ·  ')
           : o.resolution || [extra, reason].filter(Boolean).join('  ·  ') || '-';   // saved Remark (resolution) first
@@ -1652,6 +1656,7 @@ body.cc-fit .an-tbl.case-table td { padding-top: 4px; padding-bottom: 4px; verti
 
   // UC SKU lines of one outward: FOC → items on its UC gatepass (gp_items), else the booked SKU
   function skuLines(o) {
+    if (focNoGp(o)) return [{ sku: 'Spare part', qty: parseInt(o.qty, 10) || 1 }];
     if (o.gp_items && o.gp_items.length) return o.gp_items.map(function (x) { return { sku: x.sku, qty: Number(x.qty) || 1 }; });
     return o.sku ? [{ sku: o.sku, qty: parseInt(o.qty, 10) || 1 }] : [];
   }
