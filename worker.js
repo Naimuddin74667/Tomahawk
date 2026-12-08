@@ -2848,7 +2848,31 @@ export default {
               rs.forEach(x => { if (x.claim_id) po[x.claim_id] = x.batch_no; po[x.order_id] = x.batch_no; });
             }
           } catch (e) { console.error('cc inward po:', e.message); }
+          // FOC spare parts from the UC gatepass (08-Dec-2026): the sheet's UC SKU column shows what
+          // actually went out on the GP, not the machine typed in Product. One GP can cover several
+          // FOC rows → each GP item goes to the row whose text names its model (CHA-1500, TLP-8005…).
+          const gpItems = {};
+          try {
+            const isFoc = r => String(r.job_type || '').toUpperCase() === 'FOC';
+            const codes = [...new Set(rows.filter(r => isFoc(r) && /^GP-/i.test(String(r.gatepass_no || ''))).map(r => String(r.gatepass_no).trim().toUpperCase()))];
+            for (const code of codes) {
+              const items = await supabaseGetAll(env, 'uc_gatepass?select=sku,quantity&gatepass_code=eq.' + encodeURIComponent(code));
+              const mine = rows.filter(r => isFoc(r) && String(r.gatepass_no || '').trim().toUpperCase() === code);
+              const text = r => (String(r.payload_json || '') + ' ' + (r.remark || '') + ' ' + (map[r.claim_id] || map[r.order_id] || '')).toUpperCase();
+              const take = (r, it) => { (gpItems[r.id] = gpItems[r.id] || []).push({ sku: it.sku, qty: Number(it.quantity) || 1 }); };
+              const left = [];
+              items.forEach(it => {
+                if (mine.length === 1) return take(mine[0], it);
+                const m = String(it.sku || '').toUpperCase().replace(/^SPR_/, '').match(/^[A-Z]+-\d+/);
+                const hit = m && mine.find(r => text(r).includes(m[0]));
+                if (hit) take(hit, it); else left.push(it);
+              });
+              // No model match → first row on this GP that has nothing yet, else the first row
+              left.forEach(it => take(mine.find(r => !gpItems[r.id]) || mine[0], it));
+            }
+          } catch (e) { console.error('cc approval gp items:', e.message); }
           return rows.map(r => { const o = clean(r); o.resolution = map[r.claim_id] || map[r.linked_order_id] || map[r.order_id] || map[r.prev_order_id] || null;
+            o.gp_items = gpItems[r.id] || null;
             o.cc_inward_po = po[r.claim_id] || po[r.linked_order_id] || po[r.order_id] || po[r.prev_order_id] || null; return o; });
         };
         if (request.method === 'GET' && action === 'ccApprovalPending') {
