@@ -2853,7 +2853,8 @@ export default {
           // FOC rows → each GP item goes to the row whose text names its model (CHA-1500, TLP-8005…).
           const gpItems = {};
           try {
-            const isFoc = r => String(r.job_type || '').toUpperCase() === 'FOC';
+            // Same rule as the Approvals page typeOf(): job type FOC, or a FOC-… shipment ID
+            const isFoc = r => /^foc$/i.test(String(r.job_type || '').trim()) || String(r.order_id || '').toUpperCase().split('-')[0] === 'FOC';
             const codes = [...new Set(rows.filter(r => isFoc(r) && /^GP-/i.test(String(r.gatepass_no || ''))).map(r => String(r.gatepass_no).trim().toUpperCase()))];
             for (const code of codes) {
               const items = await supabaseGetAll(env, 'uc_gatepass?select=sku,quantity&gatepass_code=eq.' + encodeURIComponent(code));
