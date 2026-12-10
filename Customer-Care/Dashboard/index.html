@@ -2586,6 +2586,7 @@ function drawCaseMark(PDFLib, page, font, mark, spot, rotation) {
     if (/^replace/.test(jt)) return 'Replace';
     if (jt === 'refund') return 'Refund';
     if (jt === 'foc') return 'Free Of Cost';
+    if (/spare/.test(jt)) return 'Spare part';   // Send spare part (10-Dec-2026) — paid part, no pickup
     var pre = String(lead.order_id || '').split('-')[0].toUpperCase();
     return { RPR: 'Repair', FRPR: 'Repair', REP: 'Replace', RPL: 'Replace', FRPL: 'Replace', RFD: 'Refund', FOC: 'Free Of Cost' }[pre] || '—';
   }
@@ -2677,7 +2678,7 @@ function drawCaseMark(PDFLib, page, font, mark, spot, rotation) {
       var lead = c.reverse || c.forward, sh = ship(lead);
       c.customer = sh.name || '';
       c.city = [sh.city, sh.state].filter(Boolean).join(', ');
-      c.product = String(sh.products_desc || '').replace(/^(Repair|Replacement|Refund|Repaired|FOC)\s*-\s*/i, '');
+      c.product = String(sh.products_desc || '').replace(/^(Repair|Replacement|Refund|Repaired|FOC|Spare Part)\s*-\s*/i, '');
       c.kind = c.reverse ? (c.reverse.job_type || 'Reverse') : 'forward';
       c.type = caseType(c);
       // Website request cases: the request ID (WRN-/SRN-…) is the case ID shown
@@ -3072,7 +3073,7 @@ function drawCaseMark(PDFLib, page, font, mark, spot, rotation) {
   // are editable in the panel. Booked as <first ID>-R<attempt>, linked to it.
   function resendOrder(c) {
     var f = c.forward, sh = ship(f);
-    var sku = String(sh.products_desc || '').replace(/^(Repair|Replacement|Refund|Repaired|FOC)\s*-\s*/i, '').trim();
+    var sku = String(sh.products_desc || '').replace(/^(Repair|Replacement|Refund|Repaired|FOC|Spare Part)\s*-\s*/i, '').trim();
     var job = f.job_type || (SEND_BACK_TYPE[c.reverse && c.reverse.job_type] || SEND_BACK_TYPE.Repair).job;
     return {
       resend_of: f.order_id,
@@ -3327,37 +3328,58 @@ function drawCaseMark(PDFLib, page, font, mark, spot, rotation) {
   // forward, prepaid, job type FOC (label gets the GP gatepass mark). Same
   // confirm panel in "foc" mode; booking marks the request approved with
   // the FOC shipment as its case (tracker skips steps 2–5).
-  function focOrder(r) {
+  // Send spare part (10-Dec-2026): same forward booking, job type 'Spare Part',
+  // paid by the customer first (spare part + delivery advance). spare = true.
+  function focOrder(r, spare) {
     return {
       name: r.name || '', phone: String(r.phone || '').replace(/\D/g, '').slice(-10),
       add: r.address || '', pin: String(r.pincode || ''), city: r.city || '', state: r.state || '',
-      products_desc: '', job_type: 'FOC', remark: (r.claim_id + ' · FOC · ' + (r.issue_type || '')).slice(0, 300),
+      products_desc: '', job_type: spare ? 'Spare Part' : 'FOC', remark: (r.claim_id + (spare ? ' · Spare part · ' : ' · FOC · ') + (r.issue_type || '')).slice(0, 300),
       direction: 'forward', payment_mode: 'Prepaid', quantity: '1', total_amount: '', hsn_code: '8467',
       weight: 500, length: 20, width: 15, height: 10,           // small parcel; replaced from the listing when the part is a known SKU
       courier: 'Ekart', market_order_id: r.order_id || undefined, _sku: '', _claim: r.claim_id, _pkgSrc: 'default'
     };
   }
-  async function startFoc(r, btn) {
-    var o = focOrder(r);
+  async function startFoc(r, btn, spare) {
+    var o = focOrder(r, spare);
     if (!o.name || !o.phone || !o.add || !/^\d{6}$/.test(o.pin)) { alert('The request is missing the name, number, address or PIN — fix it first.'); return; }
+    var paidRp = null;
+    if (spare) {   // dispatch only once the spare part advance is paid (fresh check with Zoho)
+      btn.disabled = true; btn.textContent = 'Checking payment…';
+      try {
+        var pr = await api('ccPaymentGet&claim_id=' + encodeURIComponent(r.claim_id) + '&refresh=1');
+        paidRp = pr && pr.ok && pr.payments && pr.payments.repair;
+      } catch (e) { paidRp = null; }
+      if (!paidRp || paidRp.status !== 'paid') {
+        alert(paidRp && paidRp.status === 'pending' ? 'The spare part payment is not paid yet.' : 'Send the spare part payment link first (Payments).');
+        btn.disabled = false; btn.textContent = 'Dispatch spare part'; return;
+      }
+      // Prefill: part names + their value (before GST) from the paid advance
+      var pl = []; try { pl = JSON.parse(paidRp.lines_json || '[]'); } catch (e) {}
+      var parts = pl.filter(function (l) { return /^spare part/i.test(l.label || ''); });
+      o._sku = parts.map(function (l) { return String(l.label).replace(/^spare part:\s*/i, ''); }).join(', ');
+      var pv = parts.reduce(function (t, l) { return t + Number(l.amount || 0); }, 0);
+      if (pv > 0) o.total_amount = String(Math.round(pv));
+    }
     btn.disabled = true; btn.textContent = 'Checking…';
-    sb = { mode: 'foc', r: r, o: o, btn: btn, sv: {}, refused: {}, note: '' };
+    sb = { mode: spare ? 'spare' : 'foc', r: r, o: o, btn: btn, sv: {}, refused: {}, note: spare ? 'Product = UC SKU of the spare part going out (for the gatepass).' : '' };
     await loadSkuSources();
     await checkCouriers();
     if (!sb.sv[o.courier] || !sb.sv[o.courier].ok) {
       var alt = COURIERS.filter(function (x) { return x !== o.courier && sb.sv[x] && sb.sv[x].ok; })[0];
       if (alt) { sb.note = o.courier + " can't deliver to " + o.pin + ' — using ' + alt + '.'; o.courier = alt; }
     }
-    document.querySelectorAll('#req-acts .case-act').forEach(function (b) { if (['req-approve', 'req-foc', 'req-drn-replace', 'req-drn-refund'].indexOf(b.id) !== -1) b.style.display = 'none'; });
+    document.querySelectorAll('#req-acts .case-act').forEach(function (b) { if (['req-approve', 'req-foc', 'req-spare', 'req-drn-replace', 'req-drn-refund'].indexOf(b.id) !== -1) b.style.display = 'none'; });
     renderSendBack();
     var panel = document.getElementById('cm-confirm'); if (panel) panel.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
   }
 
   async function bookFoc(yesBtn) {
-    var o = sb.o, r = sb.r;
+    var o = sb.o, r = sb.r, spare = sb.mode === 'spare', what = spare ? 'spare part dispatch' : 'FOC dispatch';
     if (!o._sku) { alert('Enter the part being sent.'); return; }
     if (!(parseFloat(o.total_amount) > 0)) { alert('Enter the value of the part (₹).'); return; }
-    if (!confirm('Book FOC dispatch?\n\nPart: ' + o._sku + '\nTo: ' + o.name + ', ' + o.pin + '\nCourier: ' + o.courier + '\n\nThe part goes free of cost — nothing is picked up from the customer.')) return;
+    if (!confirm('Book ' + what + '?\n\nPart: ' + o._sku + '\nTo: ' + o.name + ', ' + o.pin + '\nCourier: ' + o.courier + '\n\n' +
+      (spare ? 'Paid by the customer — nothing is picked up; they repair it themselves. The final invoice is made right after.' : 'The part goes free of cost — nothing is picked up from the customer.'))) return;
     yesBtn.disabled = true; yesBtn.textContent = 'Booking…';
     try {
       // FSRN-… / FWRN-… from the request ID; older formats fall back to the FOC serial
@@ -3393,15 +3415,25 @@ function drawCaseMark(PDFLib, page, font, mark, spot, rotation) {
         }
         throw new Error(msg);
       }
-      var a = await post('ccClaimAction', { claim_id: r.claim_id, kind: 'approve', case_id: order.order, foc: true, message: 'FOC part sent: ' + o._sku });
-      if (!a || !a.ok) alert('FOC ' + order.order + ' booked, but the request was not marked approved: ' + ((a && a.error) || 'error'));
+      var a = await post('ccClaimAction', spare
+        ? { claim_id: r.claim_id, kind: 'approve', case_id: order.order, spare: true, message: 'Spare part sent: ' + o._sku }
+        : { claim_id: r.claim_id, kind: 'approve', case_id: order.order, foc: true, message: 'FOC part sent: ' + o._sku });
+      if (!a || !a.ok) alert((spare ? 'Spare part ' : 'FOC ') + order.order + ' booked, but the request was not marked approved: ' + ((a && a.error) || 'error'));
+      // Spare part: one tax invoice right away (the advance is applied to it)
+      if (spare && a && a.ok) {
+        try {
+          var fr = await post('ccPaymentFinal', { claim_id: r.claim_id });
+          if (!fr || !fr.ok) alert('Dispatch booked, but the final invoice was not made: ' + ((fr && fr.error) || 'error') + '\nUse "Create final invoice" under Payments.');
+          else if (fr.applyError) alert(fr.applyError);
+        } catch (e) { alert('Dispatch booked, but the final invoice was not made: ' + e.message); }
+      }
       sb = null;
       await load(false);
       var c = cases.filter(function (x) { return x.forward && x.forward.order_id === order.order; })[0];
       if (c) openCase(c); else openRequest(r.claim_id);
     } catch (e) {
-      alert("Couldn't book the FOC dispatch: " + e.message);
-      yesBtn.disabled = false; yesBtn.textContent = 'Book FOC dispatch';
+      alert("Couldn't book the " + what + ': ' + e.message);
+      yesBtn.disabled = false; yesBtn.textContent = spare ? 'Book spare part dispatch' : 'Book FOC dispatch';
     }
   }
 
@@ -3433,7 +3465,7 @@ function drawCaseMark(PDFLib, page, font, mark, spot, rotation) {
     }));
     // Book Pickup: pre-select the cheapest serviceable courier, unless the
     // user has already clicked a chip themselves (03-Nov-2026).
-    if ((sb.mode === 'pickup' || sb.mode === 'foc') && !sb.manual) {
+    if ((sb.mode === 'pickup' || sb.mode === 'foc' || sb.mode === 'spare') && !sb.manual) {
       var best = COURIERS.filter(function (x) { return sb.sv[x] && sb.sv[x].ok && isFinite(sb.sv[x].amt); })
         .sort(function (x, y) { return sb.sv[x].amt - sb.sv[y].amt; })[0];
       if (best) sb.o.courier = best;
@@ -3455,18 +3487,18 @@ function drawCaseMark(PDFLib, page, font, mark, spot, rotation) {
       return '<button type="button" class="sb-chip' + (o.courier === name ? ' on' : '') + (st.ok ? '' : ' off') + '" data-courier="' + name + '"' + (st.ok ? '' : ' disabled') + '>' +
         '<b>' + name + '</b><span>' + (st.ok ? '&#10003; ' : '&#10007; ') + esc(st.text) + (st.cost ? ' · ' + esc(st.cost) : '') + '</span></button>';
     }).join('');
-    var pk = sb.mode === 'pickup', foc = sb.mode === 'foc';
+    var pk = sb.mode === 'pickup', spare = sb.mode === 'spare', foc = sb.mode === 'foc' || spare;
     panel.innerHTML =
-      '<div class="cm-sec-title" style="margin-bottom:8px">' + (pk ? 'Confirm pickup' : foc ? 'Confirm FOC dispatch · free part, no pickup' : sb.mode === 'resend' ? 'Confirm send back again · ' + ordinal(o._attempt) + ' attempt' : 'Confirm send back') + '</div>' +
+      '<div class="cm-sec-title" style="margin-bottom:8px">' + (pk ? 'Confirm pickup' : spare ? 'Confirm spare part dispatch · paid by customer, no pickup' : foc ? 'Confirm FOC dispatch · free part, no pickup' : sb.mode === 'resend' ? 'Confirm send back again · ' + ordinal(o._attempt) + ' attempt' : 'Confirm send back') + '</div>' +
       '<div class="cm-summary">' +
         '<div><div class="cm-k">' + (pk ? 'Pick up from' : 'Deliver to') + '</div><div>' + esc(o.name) + '</div></div>' +
         '<div><div class="cm-k">Contact Number</div><div>' + esc(o.phone) + '</div></div>' +
-        '<div><div class="cm-k">' + (pk ? 'Deliver to' : 'Payment') + '</div><div>' + (pk ? 'Our Bhiwandi warehouse' : foc ? 'Free Of Cost (under warranty)' : 'Prepaid') + '</div></div>' +
+        '<div><div class="cm-k">' + (pk ? 'Deliver to' : 'Payment') + '</div><div>' + (pk ? 'Our Bhiwandi warehouse' : spare ? 'Prepaid (paid by customer)' : foc ? 'Free Of Cost (under warranty)' : 'Prepaid') + '</div></div>' +
         '<div class="span2"><div class="cm-k">Address (edit if the customer gave a corrected one)</div>' +
           '<input class="sb-input" id="sb-address" value="' + esc(o.add) + '" autocomplete="off">' +
           '<div class="cm-muted">' + esc(cityState()) + '</div></div>' +
         '<div><div class="cm-k">PIN</div><input class="sb-input" id="sb-pin" inputmode="numeric" maxlength="6" value="' + esc(o.pin) + '"></div>' +
-        '<div class="span2"><div class="cm-k">' + (pk ? 'Product being picked up' : foc ? 'Part being sent (SKU or part name)' : 'Product (change if sending a different item)') + '</div>' +
+        '<div class="span2"><div class="cm-k">' + (pk ? 'Product being picked up' : spare ? 'Spare part being sent (UC SKU)' : foc ? 'Part being sent (SKU or part name)' : 'Product (change if sending a different item)') + '</div>' +
           '<input class="sb-input" id="sb-product" list="sb-skus" value="' + esc(o._sku) + '" autocomplete="off"' + (foc ? ' placeholder="e.g. Charger, Carbon brush, battery SKU"' : '') + '>' +
           '<datalist id="sb-skus">' + (skuList || []).map(function (x) { return '<option value="' + esc(x) + '">'; }).join('') + '</datalist></div>' +
         '<div><div class="cm-k">Value (₹)</div><input class="sb-input" id="sb-value" type="number" min="1" value="' + esc(o.total_amount) + '"' + (foc ? ' placeholder="Part value"' : '') + '></div>' +
@@ -3486,7 +3518,7 @@ function drawCaseMark(PDFLib, page, font, mark, spot, rotation) {
       '<div class="cm-k" style="margin:12px 0 6px">Courier partner &amp; serviceability for ' + esc(o.pin) + '</div>' +
       '<div class="sb-chips">' + chips + '</div>' +
       '<div class="cm-acts" style="border-top:none;padding-top:0;margin-top:12px">' +
-        '<button class="case-act primary" id="sb-yes"' + (anyOk ? '' : ' disabled') + '>' + (pk ? 'Book pickup' : foc ? 'Book FOC dispatch' : 'Book send back') + '</button>' +
+        '<button class="case-act primary" id="sb-yes"' + (anyOk ? '' : ' disabled') + '>' + (pk ? 'Book pickup' : spare ? 'Book spare part dispatch' : foc ? 'Book FOC dispatch' : 'Book send back') + '</button>' +
         '<button class="case-act" id="sb-no">Cancel</button>' +
         '<span class="cm-muted" style="margin-left:auto">' + (sb.note ? '<b style="color:var(--accent)">' + esc(sb.note) + '</b> ' : '') +
           (anyOk ? 'Nothing is booked until you confirm.' : pk ? 'Neither courier picks up here — use Self-ship in Create Parcel Pickup.' : 'Neither courier delivers here — send it another way.') + '</span>' +
@@ -3540,10 +3572,11 @@ function drawCaseMark(PDFLib, page, font, mark, spot, rotation) {
     document.getElementById('sb-no').addEventListener('click', function () {
       panel.hidden = true; panel.innerHTML = '';
       if (sb.mode === 'foc' || sb.mode === 'pickup') document.querySelectorAll('#req-approve, #req-foc').forEach(function (b) { b.style.display = ''; });
-      sb.btn.style.display = ''; sb.btn.disabled = false; sb.btn.innerHTML = sb.mode === 'pickup' ? 'Book Pickup' : sb.mode === 'foc' ? 'Send FOC part' : sb.mode === 'resend' ? 'Send back again &#8594;' : 'Send back &#8594;';
+      if (sb.mode === 'spare') document.querySelectorAll('#req-spare').forEach(function (b) { b.style.display = ''; });
+      sb.btn.style.display = ''; sb.btn.disabled = false; sb.btn.innerHTML = sb.mode === 'pickup' ? 'Book Pickup' : sb.mode === 'spare' ? 'Dispatch spare part' : sb.mode === 'foc' ? 'Send FOC part' : sb.mode === 'resend' ? 'Send back again &#8594;' : 'Send back &#8594;';
       sb = null;
     });
-    document.getElementById('sb-yes').addEventListener('click', function () { readInputs(); sb.mode === 'pickup' ? bookPickup(this) : sb.mode === 'foc' ? bookFoc(this) : bookSendBack(this); });
+    document.getElementById('sb-yes').addEventListener('click', function () { readInputs(); sb.mode === 'pickup' ? bookPickup(this) : (sb.mode === 'foc' || sb.mode === 'spare') ? bookFoc(this) : bookSendBack(this); });
   }
 
   // Where the package numbers came from — shown next to the Package label.
@@ -3927,7 +3960,7 @@ function drawCaseMark(PDFLib, page, font, mark, spot, rotation) {
       date: pad2(now.getDate()) + '-' + pad2(now.getMonth() + 1) + '-' + now.getFullYear(),
       type: r.job_type === 'Refund' ? 'Refund' : c.type + ' → Refund',
       reason: r.refund_reason || '',
-      product: c.product || String(sh.products_desc || '').replace(/^(Repair|Replacement|Refund|Repaired|FOC)\s*-\s*/i, ''),
+      product: c.product || String(sh.products_desc || '').replace(/^(Repair|Replacement|Refund|Repaired|FOC|Spare Part)\s*-\s*/i, ''),
       caseDate: dayOf(lead.created_at),
       customer: sh.name || '', phone: sh.phone || '',
       address: [sh.add, sh.city, sh.state, sh.pin].filter(Boolean).join(', '),
@@ -4671,6 +4704,10 @@ function drawCaseMark(PDFLib, page, font, mark, spot, rotation) {
       fwOk || handed,
       (fwOk && fs === 'Delivered') || handed
     ];
+    // Send spare part (10-Dec-2026): nothing comes to us — steps 2–5 not needed;
+    // the request waits at Pending Dispatch until the part is paid and booked.
+    var spareMode = !rvOk && ((fw && /spare/i.test(fw.job_type || '')) || (!fw && !!r && !!r.spare_only));
+    if (spareMode) for (var sj = 1; sj <= 4; sj++) done[sj] = true;
     for (var i = 6; i > 0; i--) if (done[i]) done[i - 1] = true;   // older cases: a later step proves the earlier ones
     var notes = [];
     // Done notes
@@ -4711,6 +4748,11 @@ function drawCaseMark(PDFLib, page, font, mark, spot, rotation) {
         : 'Inspect · send repair quote or Not repaired';
       else notes[4] = oow ? 'Inspection · repair payment' : 'Inspect & repair · mark Repair done';
     }
+    if (cur === 5 && spareMode) {
+      var sp = pay && pay.repair;
+      notes[5] = sp && sp.status === 'paid' ? 'Spare part paid · dispatch it'
+        : sp && sp.status === 'pending' ? 'Waiting for spare part payment · ' + rupees(sp.total) : 'Send spare part quote';
+    } else
     if (cur === 5) notes[5] = self ? (oow && pay && !paid('logistics') && !payWaived(pay) ? 'Customer collects · or delivery payment, then send back' : 'Customer collects · or send back')
       : oow && pay && pay.logistics && !payHasDelivery(pay.logistics) && !payWaived(pay) && !(pay.delivery && pay.delivery.status === 'skipped') && !paid('delivery') ? 'Delivery payment, then send back' : 'Book send back';
     if (cur === 6) {
@@ -4734,6 +4776,7 @@ function drawCaseMark(PDFLib, page, font, mark, spot, rotation) {
       var st = d ? 'done' : i === cur ? (warn ? 'warn' : 'cur') : 'todo';
       if (outcome && !d) st = 'skip';
       if (focOnly && i >= 1 && i <= 4) return { state: 'skip', note: 'Not needed · FOC', redo: '', label: STEP_DEFS[i][2] };
+      if (spareMode && i >= 1 && i <= 4) return { state: 'skip', note: 'Not needed · Spare part', redo: '', label: STEP_DEFS[i][2] };
       // Re-sent after an RTO → Dispatched card turns red/black (06-Nov-2026)
       var redo = i === 5 && d && c && c.attempt > 1 ? ordinal(c.attempt) + ' attempt — sent again after an RTO' : '';
       // Step 7 while pending follows the send-back's live courier stage (08-Dec-2026)
@@ -5364,7 +5407,9 @@ function drawCaseMark(PDFLib, page, font, mark, spot, rotation) {
       acts = (drn && !r.case_id && !fin
         ? '<button type="button" class="case-act primary" id="req-drn-replace" title="Pick it up, then send a new unit (Replacement ready → Send back)">Replace &amp; send back</button>' +
           '<button type="button" class="case-act" id="req-drn-refund" title="Pick it up, then refund (Start refund after Received)">Return &amp; Refund</button>' : '') +
-        (!drn && !r.case_id && !fin && !isNV(r) ? '<button type="button" class="case-act primary' + (oow ? ' locked' : '') + '" id="req-approve">' +
+        // Send spare part (10-Dec-2026): paid part only → "Dispatch spare part" instead of Book Pickup
+        (r.spare_only && !r.case_id && !fin ? '<button type="button" class="case-act primary" id="req-spare" title="Unlocks once the spare part payment is paid">Dispatch spare part</button>' : '') +
+        (!drn && !r.case_id && !fin && !isNV(r) && !r.spare_only ? '<button type="button" class="case-act primary' + (oow ? ' locked' : '') + '" id="req-approve">' +
                 (oow ? '&#128274; Book pickup after payment' : 'Book Pickup') + '</button>' : '') +
         // Re-book pickup (25-Nov-2026): the courier cancelled / lost / returned the pickup
         // before it reached us → book a new one (same details). Pickup payment isn't asked again.
@@ -5441,6 +5486,8 @@ function drawCaseMark(PDFLib, page, font, mark, spot, rotation) {
     if (rap) rap.addEventListener('click', function () { if (!rap.classList.contains('locked') && noteGate()) startPickup(r, rap); });
     var rfoc = document.getElementById('req-foc');
     if (rfoc) rfoc.addEventListener('click', function () { if (noteGate() && resGate()) startFoc(r, rfoc); });
+    var rspare = document.getElementById('req-spare');
+    if (rspare) rspare.addEventListener('click', function () { if (noteGate() && resGate()) startFoc(r, rspare, true); });
     var rdRep = document.getElementById('req-drn-replace');
     if (rdRep) rdRep.addEventListener('click', function () { startPickup(r, rdRep, 'replace'); });
     // Re-book keeps the first booking's job (Refund / Replacement / Repair)
@@ -5955,6 +6002,16 @@ function drawCaseMark(PDFLib, page, font, mark, spot, rotation) {
     logistics: { n: 2, title: 'Return delivery', when: 'only when delivery was not in Step 1 (e.g. Not repaired) · skip if the customer collects', btn: '&#8377; Get quote &amp; send delivery link' },
     final:     { n: 3, title: 'Final invoice', when: PAY_STEP.final.when }
   };
+  // Send spare part (10-Dec-2026): out of warranty, the customer repairs it themselves.
+  // No pickup — Step 1 = spare part(s) + delivery (the 'repair' advance), then the final invoice.
+  var PAY_STEP_SPARE = {
+    repair: { n: 1, title: 'Spare Part & Delivery', when: 'advance · part(s) + delivery · paid before the part is dispatched', btn: '&#8377; Send spare part quote' },
+    final:  { n: 2, title: 'Final invoice', when: 'one tax invoice · made right after the dispatch is booked' }
+  };
+  function paySpare() {
+    var r = stepsCtx && (stepsCtx.r || (stepsCtx.c && caseRequest(stepsCtx.c)));
+    return !!(r && r.spare_only);
+  }
   // Repair advance that already carries the return delivery charge (self-ship, one link)
   function payHasDelivery(p) {
     if (!p || p.status === 'void' || p.status === 'skipped') return false;
@@ -5968,6 +6025,7 @@ function drawCaseMark(PDFLib, page, font, mark, spot, rotation) {
     return !paySelf() && !!l && (l.status === 'paid' || l.status === 'pending') && !payHasDelivery(l) && !payWaived(ps);
   }
   function payDef(kind) {
+    if (paySpare() && PAY_STEP_SPARE[kind]) return PAY_STEP_SPARE[kind];
     var d = (paySelf() ? PAY_STEP_SELF : PAY_STEP)[kind];
     if (payNeedsDelivery()) {   // older pickup-only request: 1 Pickup · 2 Service · 3 Return delivery · final
       if (kind === 'logistics') return Object.assign({}, d, { title: 'Pickup', when: 'advance · paid before pickup is booked' });
@@ -6043,6 +6101,31 @@ function drawCaseMark(PDFLib, page, font, mark, spot, rotation) {
     }
     var has = function (x) { return !!x && x.status !== 'void'; };
     var settled = function (x) { return !!x && (x.status === 'paid' || x.status === 'skipped'); };
+    if (paySpare()) {   // Send spare part: 1 spare part & delivery · ✓ final invoice
+      var allS = payDetailsOpen === true;
+      cards.logistics.hidden = true;
+      if (cards.delivery) cards.delivery.hidden = true;
+      cards.repair.hidden = !(allS || !settled(rp));
+      cards.final.hidden = !(has(f) && (allS || f.status !== 'paid'));
+      ['repair', 'final'].forEach(function (k) { cards[k].classList.remove('pay-locked'); var n0 = cards[k].querySelector('.pay-lock-note'); if (n0) n0.remove(); });
+      var barS = document.getElementById('pay-bar');
+      if (barS) {
+        var a1 = settled(rp) ? 'done' : 'cur', a2 = f && f.status === 'paid' ? 'done' : has(f) ? 'cur' : 'todo';
+        barS.innerHTML = '<span class="pb-dot pb-' + a1 + '" title="Spare part &amp; delivery · ' + (settled(rp) ? 'Paid' : has(rp) ? 'Payment pending' : 'Send quote') + '">1</span>' +
+          '<span class="pb-line pb-' + (a2 === 'done' ? 'done' : a1 === 'done' ? 'half' : 'todo') + '"></span>' +
+          '<span class="pb-dot pb-' + a2 + '" title="Final invoice · ' + (a2 === 'done' ? 'Settled' : 'At dispatch') + '">&#10003;</span>';
+        barS.hidden = false;
+      }
+      var rowsS = has(rp) ? paySumLine('Spare part &amp; delivery', rp) : '';
+      if (has(f)) rowsS += '<div class="pay-sum-row"><span class="pay-sum-n">Final invoice</span><span class="pay-total">' + money(f.total) + '</span>' +
+        (f.status === 'paid' ? '<span class="bt-green">' + esc(f.invoice_number || '') + ' ✓</span>' : '<span class="bt-amber">' + esc(f.invoice_number || '') + ' · advances not applied</span>') + '</div>';
+      sum.innerHTML = rowsS;
+      sum.hidden = !rowsS || (!allS && !cards.repair.hidden && !settled(rp));
+      tg.hidden = !settled(rp) && !allS;
+      tg.textContent = allS ? 'Hide details' : 'Show details';
+      tg.onclick = function () { payDetailsOpen = !allS; renderPaySummary(); };
+      return;
+    }
     var stage = stepsCtx ? computeSteps(stepsCtx.c, stepsCtx.r, payState).cur : 0;   // 0-based tracker step
     var old = [l, rp].some(function (x) { return has(x) && x.status !== 'skipped' && x.doc_type !== 'retainer'; });
     // Cards that need the team right now
@@ -6229,6 +6312,9 @@ function drawCaseMark(PDFLib, page, font, mark, spot, rotation) {
         // Customer self-shipped — beside the pickup link: no pickup, so no Step 1 link needed
         (kind === 'logistics' && payView === 'req' && !paySelf() && !r.case_id && canActReq() && !fin
           ? '<button class="case-act" data-self>Customer self-shipped</button>' : '') +
+        // Send spare part (10-Dec-2026) — customer repairs it; we sell + ship the part (always charged)
+        (kind === 'logistics' && payView === 'req' && !paySelf() && !r.case_id && canActReq() && !fin && !payState.final
+          ? '<button class="case-act" data-spare title="Customer repairs it themselves — send the spare part (paid: part + delivery)">Send spare part</button>' : '') +
         // "Not repaired" once Step 1 is paid: no service charge / customer declined → skip Step 2
         // (self-ship: no pickup payment, so straight away)
         (kind === 'repair' && canActReq() && !fin && !payState.final && (paySelf() || (payState.logistics && payState.logistics.status === 'paid'))
@@ -6241,6 +6327,8 @@ function drawCaseMark(PDFLib, page, font, mark, spot, rotation) {
       if (b) b.addEventListener('click', function () { kind === 'repair' ? repairForm(r) : logisticsForm(r, null, kind); });
       var ss = el.querySelector('[data-self]');
       if (ss) ss.addEventListener('click', function () { if (noteGate()) selfShipPanel(r); });
+      var spb = el.querySelector('[data-spare]');
+      if (spb) spb.addEventListener('click', function () { if (noteGate()) repairForm(r, true); });
       var wv = el.querySelector('[data-waive]');
       if (wv) wv.addEventListener('click', async function () {
         var why = prompt('Free service — no charges for ' + r.claim_id + ': no payment links, no invoice; pickup, repair and send back unlock.\nReason (required), e.g. "Dealer goodwill":', '');
@@ -6285,7 +6373,10 @@ function drawCaseMark(PDFLib, page, font, mark, spot, rotation) {
     var c = el.querySelector('[data-copy]');
     if (c) c.addEventListener('click', function () {
       var first = String(r.name || '').split(' ')[0] || '';
-      var msg = (kind === 'logistics' && paySelf()) || kind === 'delivery'
+      var msg = kind === 'repair' && paySpare()
+        ? 'Hi ' + first + ', as discussed, the spare part and delivery charges for your request ' + r.claim_id + ' are ' + money(p.total) +
+          ' (incl. GST). Please pay here: ' + p.invoice_url + ' — we dispatch the part as soon as it is paid. — Team TOMAHAWK Tools'
+        : (kind === 'logistics' && paySelf()) || kind === 'delivery'
         ? 'Hi ' + first + ', the delivery charges to send your product back for request ' + r.claim_id + ' are ' + money(p.total) +
           ' (incl. GST). Please pay here: ' + p.invoice_url + ' — we dispatch it as soon as it is paid. — Team TOMAHAWK Tools'
         : kind === 'logistics'
@@ -6519,13 +6610,24 @@ function drawCaseMark(PDFLib, page, font, mark, spot, rotation) {
   }
 
   // ── Step 2 form: service charge + spare parts ──
-  function repairForm(r) {
+  // spare = Send spare part (10-Dec-2026): parts + delivery only, no service fee; the
+  // Step 1 (pickup) card is swapped for this form until the link is made or cancelled.
+  function repairForm(r, spare) {
     var el = document.getElementById('pay-repair'); if (!el) return;
-    el.innerHTML = stepHead('repair') +
+    if (spare) {
+      el.hidden = false; el.classList.remove('pay-locked');
+      var ln = el.querySelector('.pay-lock-note'); if (ln) ln.remove();
+      var lg = document.getElementById('pay-logistics'); if (lg) lg.hidden = true;
+    }
+    var st = PAY_STEP_SPARE.repair;
+    el.innerHTML = (spare ? '<div class="pay-step-h"><span class="pay-step-n">1</span><b>' + st.title + '</b><span class="pay-hint">' + st.when + '</span></div>' : stepHead('repair')) +
       '<div class="pay-form">' +
-        '<label for="rp-svc">Repair &amp; processing fee (before GST)</label><input class="sb-input" id="rp-svc" type="number" min="0" step="1" placeholder="e.g. 500">' +
+        (spare ? '' : '<label for="rp-svc">Repair &amp; processing fee (before GST)</label><input class="sb-input" id="rp-svc" type="number" min="0" step="1" placeholder="e.g. 500">') +
         '<label>Spare parts</label><div><div id="rp-parts"></div><button type="button" class="linkish" id="rp-add">+ Add spare part</button></div>' +
-        '<label for="rp-desc">Work done</label><input class="sb-input" id="rp-desc" maxlength="300" placeholder="e.g. Switch and carbon brushes replaced">' +
+        (spare ? '<label for="rp-desc">Note</label><input class="sb-input" id="rp-desc" maxlength="300" value="Spare part only · customer repairs it">' +
+          '<label for="rp-dlv-amt">Delivery charge</label><div><input class="sb-input" id="rp-dlv-amt" type="number" min="0" step="1" placeholder="₹ before GST" style="width:120px;display:inline-block"> ' +
+          '<span class="pay-hint" id="rp-dlv-hint">Getting courier rate for ' + esc(r.pincode || '') + '…</span></div>'
+        : '<label for="rp-desc">Work done</label><input class="sb-input" id="rp-desc" maxlength="300" placeholder="e.g. Switch and carbon brushes replaced">') +
         // Self-ship (14-Nov-2026): one link — add the return delivery when the customer wants it sent back
         (paySelf() ? '<label>Return delivery</label><div><label class="rp-dlv"><input type="checkbox" id="rp-dlv"> Deliver back to customer</label> ' +
           '<input class="sb-input" id="rp-dlv-amt" type="number" min="0" step="1" placeholder="₹ before GST" hidden style="width:120px;display:inline-block"> ' +
@@ -6537,7 +6639,8 @@ function drawCaseMark(PDFLib, page, font, mark, spot, rotation) {
         '<button class="case-act" id="rp-cancel">Cancel</button></div>';
     var parts = document.getElementById('rp-parts'), send = document.getElementById('rp-send'), ready = false;
     function lines() {
-      var out = [], svc = parseFloat(document.getElementById('rp-svc').value) || 0;
+      var svcEl = document.getElementById('rp-svc');
+      var out = [], svc = svcEl ? parseFloat(svcEl.value) || 0 : 0;
       if (svc > 0) out.push({ label: 'Repair & processing fee', amount: svc });
       parts.querySelectorAll('.rp-part').forEach(function (row) {
         var n = row.querySelector('.rp-pn').value.trim(), a = parseFloat(row.querySelector('.rp-pa').value) || 0;
@@ -6545,6 +6648,7 @@ function drawCaseMark(PDFLib, page, font, mark, spot, rotation) {
       });
       var dl = document.getElementById('rp-dlv');
       if (dl && dl.checked) out.push({ label: 'Return delivery charge', amount: parseFloat(document.getElementById('rp-dlv-amt').value) || 0, _dlv: true });
+      if (spare) out.push({ label: 'Delivery charge', amount: parseFloat(document.getElementById('rp-dlv-amt').value) || 0, _dlv: true });
       return out;
     }
     function upd() {
@@ -6576,18 +6680,32 @@ function drawCaseMark(PDFLib, page, font, mark, spot, rotation) {
       row.querySelector('.rp-x').addEventListener('click', function () { row.remove(); upd(); });
     }
     document.getElementById('rp-add').addEventListener('click', addPart);
-    document.getElementById('rp-svc').addEventListener('input', upd);
+    if (spare) {
+      addPart();
+      var sAmt = document.getElementById('rp-dlv-amt'), sHint = document.getElementById('rp-dlv-hint');
+      sAmt.addEventListener('input', upd);
+      api('ccLogisticsQuote&claim_id=' + encodeURIComponent(r.claim_id) + '&weight=500&length=20&width=15&height=10').then(function (q) {
+        if (q && q.ok && q.suggested && q.suggested.delivery && !sAmt.value) sAmt.value = q.suggested.delivery;
+        sHint.textContent = 'before GST' + (q && q.ok && q.suggested ? ' · prefilled = cheapest courier + ₹' + q.bufferRs + ' buffer (small parcel)' : ' · enter by hand');
+        upd();
+      }).catch(function () { sHint.textContent = 'before GST · enter by hand'; });
+      parts.querySelector('.rp-pn').focus();
+    } else {
+      document.getElementById('rp-svc').addEventListener('input', upd);
+      document.getElementById('rp-svc').focus();
+    }
     document.getElementById('rp-cancel').addEventListener('click', function () { loadPayment(r, false); });
-    document.getElementById('rp-svc').focus();
     zohoFromLine(r, 'rp-from', function () { ready = true; upd(); });
     send.addEventListener('click', function () {
       var ls = lines(), d = document.getElementById('rp-desc').value.trim();
+      if (spare && !ls.some(function (l) { return !l._dlv; })) { alert('Add the spare part(s) with their price.'); return; }
+      if (spare && ls.some(function (l) { return l._dlv && !(l.amount > 0); })) { alert('Enter the delivery charge.'); return; }
       if (!ls.length) { alert('Enter the service charge and/or spare parts.'); return; }
       if (ls.some(function (l) { return l._noName; })) { alert('Give every spare part a name.'); return; }
       if (ls.some(function (l) { return l._dlv && !(l.amount > 0); })) { alert('Enter the delivery charge, or untick Deliver back.'); return; }
       if (!d) { alert('Describe the work done in a few words.'); return; }
-      createPayment(r, send, { kind: 'repair', description: d,
-        lines: ls.map(function (l) { return { label: l.label, amount: l.amount }; }) }, ls.some(function (l) { return l._dlv; }) ? 'the repair + return delivery' : 'the repair');
+      createPayment(r, send, { kind: 'repair', description: d, spare: !!spare || undefined,
+        lines: ls.map(function (l) { return { label: l.label, amount: l.amount }; }) }, spare ? 'the spare part + delivery' : ls.some(function (l) { return l._dlv; }) ? 'the repair + return delivery' : 'the repair');
     });
   }
 

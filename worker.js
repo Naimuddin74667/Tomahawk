@@ -2696,7 +2696,7 @@ export default {
         await ensureServiceRequestCols(env.DB);
         const days = Math.min(365, Math.max(1, parseInt(url.searchParams.get('days') || '90', 10) || 90));
         const rows = (await env.DB.prepare(
-          "SELECT claim_id, created_at, updated_at, order_id, platform, product, name, phone, email, issue_type, description, address, pincode, city, state, warranty_status, order_date, warranty_until, order_skus, file_count, status, case_id, events_json, prev_claim_id, confirmed_sku, confirmed_product, repeat_of, repeat_kind, repeat_delivered_at, request_type, issue_detail, delivered_at, line_id FROM warranty_claims WHERE created_at > datetime('now', ?) OR COALESCE(status, 'new') NOT IN ('closed','not_covered') ORDER BY created_at DESC LIMIT 500"
+          "SELECT claim_id, created_at, updated_at, order_id, platform, product, name, phone, email, issue_type, description, address, pincode, city, state, warranty_status, order_date, warranty_until, order_skus, file_count, status, case_id, events_json, prev_claim_id, confirmed_sku, confirmed_product, repeat_of, repeat_kind, repeat_delivered_at, request_type, issue_detail, delivered_at, line_id, spare_only FROM warranty_claims WHERE created_at > datetime('now', ?) OR COALESCE(status, 'new') NOT IN ('closed','not_covered') ORDER BY created_at DESC LIMIT 500"
         ).bind('-' + days + ' days').all()).results || [];
         // Payment chip for the list (16-Nov-2026): latest advance per step →
         // 'free' (Free service) | 'pending' (a link is out) | 'paid' (all sent links paid)
@@ -8874,7 +8874,10 @@ async function ensureServiceRequestColsOnce(DB) {
                      // line_id = Shopify line item, issue_detail = what's missing / received / damaged, delivered_at = parcel delivered
                      'request_type TEXT', 'line_id TEXT', 'issue_detail TEXT', 'delivered_at TEXT',
                      // 1 = closed without pickup → free warranty claim not used (23-Nov-2026)
-                     'claim_not_used INTEGER']) {
+                     'claim_not_used INTEGER',
+                     // 1 = "Send spare part" (10-Dec-2026): out of warranty, the customer repairs it
+                     // themselves — we only sell + ship the part (one advance: part(s) + delivery), no pickup
+                     'spare_only INTEGER']) {
     if (have.has(col.split(' ')[0].toLowerCase())) continue;
     try { await DB.prepare('ALTER TABLE warranty_claims ADD COLUMN ' + col).run(); } catch (e) { /* exists */ }
   }
@@ -8989,6 +8992,9 @@ const SR_DEFAULT_TEXT = {
 const SR_FOC_TEXT = 'Good news: we are sending you the part free of cost under warranty, so you do not need to send the product back. ' +
   'It should reach you in a few days. We will email you the tracking details.';
 
+const SR_SPARE_TEXT = 'Thank you for your payment. Your spare part is packed and on its way, so you can repair the product yourself — ' +
+  'no need to send the product to us. It should reach you in a few days. We will email you the tracking details.';
+
 const SR_REBOOK_TEXT = 'We have booked a new pickup from your address, as the courier could not collect the product last time. ' +
   'Please keep the product packed with its accessories and keep your phone reachable so the courier can contact you.';
 
@@ -9064,16 +9070,25 @@ async function srAction(env, user, b) {
       if (old) await srLogPickupCancel(env.DB, row.claim_id, old);
       rebookOf = row.case_id;
     }
+    // Send spare part (10-Dec-2026): dispatch only once the spare part advance is paid
+    if (b.spare === true) {
+      if (!row.spare_only) return { ok: false, error: 'Send the spare part payment link first.' };
+      await ensureRepairPaymentsTable(env.DB);
+      let sp = await rpLatest(env.DB, row.claim_id, 'repair');
+      if (sp && sp.status === 'pending' && zbConfigured(env)) { try { await rpCheckOne(env, sp); } catch (e) { /* keep pending */ } sp = await rpLatest(env.DB, row.claim_id, 'repair'); }
+      if (!sp || sp.status !== 'paid') return { ok: false, error: 'The spare part payment is not paid yet.' };
+    }
     sets.case_id = caseId;
   }
   let emailed = false;
   if (k.subject && !(kind === 'approve' && b.self_ship === true)) {
     // Send FOC part (07-Nov-2026): approve with a free part instead of a pickup
     const focApprove = kind === 'approve' && b.foc === true;
-    const lines = [focApprove ? SR_FOC_TEXT : rebookOf ? SR_REBOOK_TEXT : SR_DEFAULT_TEXT[kind]];
+    const spareApprove = kind === 'approve' && b.spare === true;
+    const lines = [spareApprove ? SR_SPARE_TEXT : focApprove ? SR_FOC_TEXT : rebookOf ? SR_REBOOK_TEXT : SR_DEFAULT_TEXT[kind]];
     if (msg && kind !== 'approve' && kind !== 'resolve') lines.push('', msg);
     if (msg && (kind === 'approve' || kind === 'resolve')) lines.push('', msg);
-    emailed = await srEmailCustomer(env, row, focApprove ? 'Free part on its way' : rebookOf ? 'Pickup booked again' : k.subject, lines);
+    emailed = await srEmailCustomer(env, row, spareApprove ? 'Spare part on its way' : focApprove ? 'Free part on its way' : rebookOf ? 'Pickup booked again' : k.subject, lines);
   }
   await srAddEvent(env.DB, row.claim_id, { by: (user && user.username) || 'unknown', kind: rebookOf ? 'rebooked' : kind,
     note: rebookOf ? 'New pickup ' + sets.case_id + ' replaces cancelled ' + rebookOf + (msg ? ' — ' + msg : '') : (msg || null),
@@ -9805,6 +9820,17 @@ async function rpCreate(env, user, b) {
   const row = await env.DB.prepare('SELECT * FROM warranty_claims WHERE claim_id = ?').bind(claimId).first();
   if (!row) return { ok: false, error: 'No such request' };
   if (srIsFree(row)) return { ok: false, error: 'This request is ' + (row.warranty_status === 'Delivery issue' ? 'a delivery issue' : 'under warranty') + ' — no payment needed.' };
+  // Send spare part (10-Dec-2026): one 'repair' advance = spare part(s) + delivery, before any pickup.
+  const spare = b.spare === true || (!!row.spare_only && kind === 'repair');
+  if (spare) {
+    if (kind !== 'repair') return { ok: false, error: 'A spare part link is a repair-type advance.' };
+    if (row.case_id) return { ok: false, error: 'This request already has a pickup / case (' + row.case_id + ') — Send spare part is only before any pickup.' };
+    const l1 = await rpLatest(env.DB, claimId, 'logistics');
+    if (l1 && ['pending', 'paid'].includes(l1.status)) return { ok: false, error: 'A pickup & delivery link (' + (l1.invoice_number || '') + ') exists — cancel it first to send a spare part instead.' };
+    if (!lines.some(l => /^spare part/i.test(l.label))) return { ok: false, error: 'Add at least one spare part.' };
+  } else if (row.spare_only && kind === 'logistics') {
+    return { ok: false, error: 'This request is set to Send spare part — cancel the spare part link first to book a pickup instead.' };
+  }
   const open = await env.DB.prepare("SELECT status FROM repair_payments WHERE claim_id = ? AND COALESCE(kind, 'repair') = ? AND status IN ('pending','paid','skipped')").bind(claimId, kind).first();
   if (await rpIsWaived(env.DB, claimId)) return { ok: false, error: 'This request is marked Free service — no payment needed. Undo that first.' };
   if (open && open.status === 'skipped') return { ok: false, error: 'Step 2 is marked "Not repaired". Undo that first.' };
@@ -9838,7 +9864,7 @@ async function rpCreate(env, user, b) {
     // where the advance is adjusted.
     line_items: lines.map((l, i) => ({ description: l.label + ' (incl. ' + ZB_GST_RATE + '% GST) · ' + (kind === 'repair' ? (row.product || '') + ' · ' : '') + claimId,
       item_order: i + 1, rate: rpWithGst(l.amount) })),
-    notes: 'Advance for ' + (isDeliveryLink ? 'return delivery' : kind === 'logistics' ? (rpHasDeliveryLine({ lines_json: JSON.stringify(lines) }) ? 'pickup and return delivery' : 'pickup') : lines.some(l => /deliver/i.test(l.label)) ? 'service, spare parts and return delivery' : 'service and spare parts') + ', service request ' + claimId +
+    notes: 'Advance for ' + (spare ? 'spare part(s) and delivery' : isDeliveryLink ? 'return delivery' : kind === 'logistics' ? (rpHasDeliveryLine({ lines_json: JSON.stringify(lines) }) ? 'pickup and return delivery' : 'pickup') : lines.some(l => /deliver/i.test(l.label)) ? 'service, spare parts and return delivery' : 'service and spare parts') + ', service request ' + claimId +
       '. The full tax invoice is issued when your request is closed. Thank you for choosing TOMAHAWK® Tools.',
     payment_options: { payment_gateways: [{ gateway_name: 'razorpay', configured: true }] }
   };
@@ -9860,11 +9886,17 @@ async function rpCreate(env, user, b) {
   await env.DB.prepare(`INSERT INTO repair_payments (claim_id, kind, doc_type, lines_json, zoho_invoice_id, invoice_number, amount, total, description, invoice_url, status, created_by)
     VALUES (?, ?, 'retainer', ?, ?, ?, ?, ?, ?, ?, 'pending', ?)`)
     .bind(claimId, kind, JSON.stringify(lines), doc.retainerinvoice_id, number, amount, total, desc, url, by).run();
+  if (spare && !row.spare_only) await env.DB.prepare('UPDATE warranty_claims SET spare_only = 1 WHERE claim_id = ?').bind(claimId).run();
 
   let emailed = false;
   if (url) {
     const tot = '₹' + total.toFixed(2);
-    emailed = await srEmailCustomer(env, row, isDeliveryLink ? 'Delivery payment' : kind === 'logistics' ? 'Pickup & delivery payment' : 'Repair payment', isDeliveryLink ? [
+    emailed = await srEmailCustomer(env, row, spare ? 'Spare part payment' : isDeliveryLink ? 'Delivery payment' : kind === 'logistics' ? 'Pickup & delivery payment' : 'Repair payment', spare ? [
+      'As discussed, here is the payment for the spare part(s) and delivery: ' + desc + '. Total payable (incl. 18% GST): ' + tot + '.',
+      'Advance no.: ' + number,
+      'Pay securely online here: ' + url,
+      'We dispatch the part as soon as the payment is received. You get one full tax invoice once it is dispatched.'
+    ] : isDeliveryLink ? [
       'Please pay the delivery charges to send your product back to you. Total payable (incl. 18% GST): ' + tot + '.',
       'Advance no.: ' + number,
       'Pay securely online here: ' + url,
@@ -9882,13 +9914,13 @@ async function rpCreate(env, user, b) {
     ]);
   }
   await srAddEvent(env.DB, claimId, { by, kind: 'payment_link',
-    note: (isDeliveryLink ? 'Return delivery' : RP_STEP_NAME[kind]) + ' advance · ' + number + ' · ₹' + total.toFixed(2) + ' (₹' + amount.toFixed(2) + ' + GST) · ' + desc, emailed }, {});
+    note: (spare ? 'Spare part + delivery' : isDeliveryLink ? 'Return delivery' : RP_STEP_NAME[kind]) + ' advance · ' + number + ' · ₹' + total.toFixed(2) + ' (₹' + amount.toFixed(2) + ' + GST) · ' + desc, emailed }, {});
   // WhatsApp payment_pickup / payment_repair with the Pay Now link (best effort)
   let wa = { sent: false };
   const tok = rpPayToken(url);
   if (tok) {
     const f = { 'Payment Amount': total.toFixed(2), 'Payment Token': tok };
-    if (kind !== 'logistics' || selfShip) f['Repair Details'] = isDeliveryLink ? 'Return delivery charges' : (desc || 'Service & spare parts');
+    if (kind !== 'logistics' || selfShip) f['Repair Details'] = spare ? 'Spare part(s) + delivery: ' + desc : isDeliveryLink ? 'Return delivery charges' : (desc || 'Service & spare parts');
     try { wa = await srSendWhatsAppFollowup(env, row, kind === 'logistics' && !selfShip ? 'payment_pickup' : 'payment_repair', f, number, by); }
     catch (e) { wa = { sent: false, error: e.message }; }
   }
@@ -9917,7 +9949,8 @@ async function rpFinal(env, user, claimId) {
   if (adv.some(p => p.status === 'pending')) return { ok: false, error: 'An advance link is still unpaid. Wait for the payment, or cancel that link first.' };
   const paid = adv.filter(p => p.status === 'paid');
   // Self-ship (14-Nov-2026): no pickup advance — any paid advance is enough.
-  const selfShip = await srIsSelfShip(env.DB, row.case_id);
+  // Send spare part (10-Dec-2026): no pickup either — the spare part advance is enough.
+  const selfShip = (await srIsSelfShip(env.DB, row.case_id)) || !!row.spare_only;
   if (selfShip ? !paid.length : !paid.some(p => p.kind === 'logistics'))
     return { ok: false, error: selfShip ? 'Nothing has been paid on this request — no final invoice needed.' : 'Step 1 (pickup & delivery) must be paid before the final invoice.' };
 
@@ -10020,6 +10053,8 @@ async function rpWaive(env, user, claimId, reason, undo) {
   const row = await env.DB.prepare('SELECT claim_id, warranty_status FROM warranty_claims WHERE claim_id = ?').bind(claimId).first();
   if (!row) return { ok: false, error: 'No such request' };
   if (srIsFree(row)) return { ok: false, error: 'This request is ' + (row.warranty_status === 'Delivery issue' ? 'a delivery issue' : 'under warranty') + ' — it is already free.' };
+  if (!undo && (await env.DB.prepare('SELECT spare_only FROM warranty_claims WHERE claim_id = ?').bind(claimId).first() || {}).spare_only)
+    return { ok: false, error: 'Spare parts are always charged — Free service is not available for Send spare part.' };
   if (await rpLatest(env.DB, claimId, 'final')) return { ok: false, error: 'The final invoice is already made — change it in Zoho Books instead.' };
   const by = (user && user.username) || 'unknown';
   const latest = {};
@@ -10068,7 +10103,7 @@ function rpFinalLines(lines, row, claimId, env) {
   const inr = v => '₹' + Number(v).toFixed(2);
   const out = [];
   if (groups.pickup.length) out.push({ name: 'Pickup Charges', description: 'Pickup from customer · ' + claimId, amount: sum(groups.pickup), sac: rpLogisticsSac(env) });
-  if (groups.delivery.length) out.push({ name: 'Delivery Charges', description: 'Return delivery to customer · ' + claimId, amount: sum(groups.delivery), sac: rpLogisticsSac(env) });
+  if (groups.delivery.length) out.push({ name: 'Delivery Charges', description: (row.spare_only ? 'Delivery of spare part to customer · ' : 'Return delivery to customer · ') + claimId, amount: sum(groups.delivery), sac: rpLogisticsSac(env) });
   if (groups.repair.length) out.push({ name: 'Repair & Processing Fee', description: ref, amount: sum(groups.repair), sac: ZB_SAC });
   if (groups.parts.length) out.push({ name: 'Spare Parts Charges',
     description: groups.parts.map(l => String(l.label).replace(/^spare part:\s*/i, '') + ' ' + inr(l.amount)).join(', ') + ' · ' + ref,
@@ -10175,6 +10210,8 @@ async function rpVoid(env, user, claimId, kind) {
   await env.DB.prepare("UPDATE repair_payments SET status = 'void', checked_at = datetime('now') WHERE id = ?").bind(p.id).run();
   await srAddEvent(env.DB, claimId, { by: (user && user.username) || 'unknown', kind: 'payment_void',
     note: (p.invoice_number || '') + ' cancelled (voided in Zoho)' }, {});
+  // Spare part link cancelled before dispatch → request goes back to the normal options (10-Dec-2026)
+  if ((p.kind || 'repair') === 'repair') await env.DB.prepare('UPDATE warranty_claims SET spare_only = NULL WHERE claim_id = ? AND spare_only = 1 AND case_id IS NULL').bind(claimId).run();
   return { ok: true };
 }
 
