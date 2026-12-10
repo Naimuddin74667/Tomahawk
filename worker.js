@@ -12463,6 +12463,15 @@ async function amzPicklistImages(env, sellerSkus) {
     return r.json();
   }
 
+  // 1st choice: SK's per-SKU photo copy in Supabase Storage (amz_shipment_sku_images,
+  // filled by the 15-min shipment sync). Same-origin-friendly (CORS open), so the
+  // FBA Pack Sheet's jsPDF can draw it. Fails soft if the table isn't there yet.
+  const out = {};
+  try {
+    const own = await get(`amz_shipment_sku_images?select=seller_sku,asin,image_public_url&seller_sku=${encodeURIComponent(inList(skus))}&image_public_url=not.is.null`);
+    own.forEach(r => { if (r.image_public_url) out[r.seller_sku] = { url: r.image_public_url, asin: r.asin || '' }; });
+  } catch (e) { console.warn('amz_shipment_sku_images read failed:', e.message); }
+
   // sellerSku → [asin, ...] in source-priority order
   const asinsBySku = {};
   const add = (sku, asin) => {
@@ -12474,7 +12483,7 @@ async function amzPicklistImages(env, sellerSkus) {
     ['amz_listings', 'seller_sku'], ['amz_fba_inventory', 'seller_sku'],
     ['amz_order_items', 'seller_sku'], ['amz_orders_report', 'sku']
   ];
-  let pending = skus.slice();
+  let pending = skus.filter(s => !out[s]);
   for (const [table, col] of sources) {
     if (!pending.length) break;
     const rows = await get(`${table}?select=${col},asin&${col}=${encodeURIComponent(inList(pending))}&asin=not.is.null&limit=1000`);
@@ -12483,13 +12492,13 @@ async function amzPicklistImages(env, sellerSkus) {
   }
 
   const allAsins = [...new Set(Object.values(asinsBySku).flat())];
-  if (!allAsins.length) return {};
+  if (!allAsins.length) return out;
   const cat = await get(`amz_catalog?select=asin,main_image_url&asin=${encodeURIComponent(inList(allAsins))}&main_image_url=neq.`);
   const imgByAsin = {};
   cat.forEach(c => { if (c.main_image_url) imgByAsin[c.asin] = c.main_image_url; });
 
-  const out = {};
   skus.forEach(sku => {
+    if (out[sku]) return;   // already have SK's stored copy
     const asin = (asinsBySku[sku] || []).find(a => imgByAsin[a]);
     if (!asin) return;
     // Ask Amazon's CDN for a 300px copy — plenty for a picklist thumbnail
