@@ -3369,7 +3369,7 @@ function drawCaseMark(PDFLib, page, font, mark, spot, rotation) {
       var alt = COURIERS.filter(function (x) { return x !== o.courier && sb.sv[x] && sb.sv[x].ok; })[0];
       if (alt) { sb.note = o.courier + " can't deliver to " + o.pin + ' — using ' + alt + '.'; o.courier = alt; }
     }
-    document.querySelectorAll('#req-acts .case-act').forEach(function (b) { if (['req-approve', 'req-foc', 'req-spare', 'req-drn-replace', 'req-drn-refund'].indexOf(b.id) !== -1) b.style.display = 'none'; });
+    document.querySelectorAll('#req-acts .case-act').forEach(function (b) { if (['req-approve', 'req-foc', 'req-spare', 'req-rebook', 'req-drn-replace', 'req-drn-refund'].indexOf(b.id) !== -1) b.style.display = 'none'; });
     renderSendBack();
     var panel = document.getElementById('cm-confirm'); if (panel) panel.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
   }
@@ -3417,7 +3417,7 @@ function drawCaseMark(PDFLib, page, font, mark, spot, rotation) {
       }
       var a = await post('ccClaimAction', spare
         ? { claim_id: r.claim_id, kind: 'approve', case_id: order.order, spare: true, message: 'Spare part sent: ' + o._sku }
-        : { claim_id: r.claim_id, kind: 'approve', case_id: order.order, foc: true, message: 'FOC part sent: ' + o._sku });
+        : { claim_id: r.claim_id, kind: 'approve', case_id: order.order, foc: true, message: 'FOC part sent: ' + o._sku });   // also OK after a cancelled pickup
       if (!a || !a.ok) alert((spare ? 'Spare part ' : 'FOC ') + order.order + ' booked, but the request was not marked approved: ' + ((a && a.error) || 'error'));
       // Spare part: one tax invoice right away (the advance is applied to it)
       if (spare && a && a.ok) {
@@ -3571,7 +3571,7 @@ function drawCaseMark(PDFLib, page, font, mark, spot, rotation) {
     });
     document.getElementById('sb-no').addEventListener('click', function () {
       panel.hidden = true; panel.innerHTML = '';
-      if (sb.mode === 'foc' || sb.mode === 'pickup') document.querySelectorAll('#req-approve, #req-foc').forEach(function (b) { b.style.display = ''; });
+      if (sb.mode === 'foc' || sb.mode === 'pickup') document.querySelectorAll('#req-approve, #req-foc, #req-rebook').forEach(function (b) { b.style.display = ''; });
       if (sb.mode === 'spare') document.querySelectorAll('#req-spare').forEach(function (b) { b.style.display = ''; });
       sb.btn.style.display = ''; sb.btn.disabled = false; sb.btn.innerHTML = sb.mode === 'pickup' ? 'Book Pickup' : sb.mode === 'spare' ? 'Dispatch spare part' : sb.mode === 'foc' ? 'Send FOC part' : sb.mode === 'resend' ? 'Send back again &#8594;' : 'Send back &#8594;';
       sb = null;
@@ -5418,7 +5418,9 @@ function drawCaseMark(PDFLib, page, font, mark, spot, rotation) {
         // Send FOC part (07-Nov-2026): under warranty only — a free part goes to the
         // customer instead of taking the machine back. Out of warranty stays chargeable.
         // Send FOC part: under warranty, and delivery issues too (DRN, 17-Nov-2026 — e.g. a missing / dead battery)
-        (!r.case_id && !fin && !isNV(r) && !oow ? '<button type="button" class="case-act" id="req-foc">Send FOC part</button>' : '') +
+        // ...also when the courier cancelled the pickup — send the part instead of re-booking (10-Dec-2026)
+        ((!r.case_id || pickupDead(reqPickupLeg(r))) && !fin && !isNV(r) && !oow ? '<button type="button" class="case-act" id="req-foc"' +
+          (r.case_id ? ' title="Send the part instead of re-booking the cancelled pickup ' + esc(r.case_id) + '"' : '') + '>Send FOC part</button>' : '') +
         // Customer self-shipped (14-Nov-2026): the customer already sent it themselves →
         // save their courier + tracking no., no pickup and no pickup payment.
         // Out of warranty: it sits beside "Get quote & send link" in Payments instead (14-Nov-2026)

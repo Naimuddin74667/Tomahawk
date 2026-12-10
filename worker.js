@@ -9049,6 +9049,7 @@ async function srAction(env, user, b) {
   if (!row) return { ok: false, error: 'No such request' };
   if (kind === 'approve' && /^NV-/.test(row.claim_id)) return { ok: false, error: 'Verify the order first (Verify order tab)' };
   let rebookOf = null;   // set when this approve re-books a courier-cancelled pickup
+  let focInsteadOf = null;   // set when an FOC part goes out instead of re-booking a cancelled pickup (10-Dec-2026)
   const msg = String(b.message || '').trim().slice(0, 1500);
   if (kind === 'note' && !msg) return { ok: false, error: 'Write the note first' };
   if (['ask_info', 'tip', 'quote', 'not_covered'].includes(kind) && !msg)
@@ -9062,13 +9063,14 @@ async function srAction(env, user, b) {
     if (row.case_id && row.case_id !== caseId) {
       // Re-book (25-Nov-2026): allowed only once the courier has cancelled / lost /
       // returned the current pickup and nothing reached us.
-      if (b.rebook !== true)
+      // ...or an FOC part is sent instead of a new pickup (10-Dec-2026)
+      if (b.rebook !== true && b.foc !== true)
         return { ok: false, error: 'This request already has a pickup booked (' + row.case_id + '). Cancel the extra booking.' };
       const old = await env.DB.prepare('SELECT order_id, claim_id, courier, track_stage, track_status, scan_info, received_at, delhivery_ok, cancelled_at FROM delhivery_orders WHERE order_id = ? ORDER BY id DESC LIMIT 1').bind(row.case_id).first();
       if (old && !srPickupDead(old))
         return { ok: false, error: 'Pickup ' + row.case_id + ' is still live — it can be re-booked only after the courier cancels it.' };
       if (old) await srLogPickupCancel(env.DB, row.claim_id, old);
-      rebookOf = row.case_id;
+      if (b.foc === true) focInsteadOf = row.case_id; else rebookOf = row.case_id;
     }
     // Send spare part (10-Dec-2026): dispatch only once the spare part advance is paid
     if (b.spare === true) {
@@ -9091,7 +9093,8 @@ async function srAction(env, user, b) {
     emailed = await srEmailCustomer(env, row, spareApprove ? 'Spare part on its way' : focApprove ? 'Free part on its way' : rebookOf ? 'Pickup booked again' : k.subject, lines);
   }
   await srAddEvent(env.DB, row.claim_id, { by: (user && user.username) || 'unknown', kind: rebookOf ? 'rebooked' : kind,
-    note: rebookOf ? 'New pickup ' + sets.case_id + ' replaces cancelled ' + rebookOf + (msg ? ' — ' + msg : '') : (msg || null),
+    note: rebookOf ? 'New pickup ' + sets.case_id + ' replaces cancelled ' + rebookOf + (msg ? ' — ' + msg : '')
+      : focInsteadOf ? 'FOC ' + sets.case_id + ' sent instead of re-booking cancelled pickup ' + focInsteadOf + (msg ? ' — ' + msg : '') : (msg || null),
     case_id: sets.case_id || null, emailed }, sets);
   // Re-booked pickup points back at the cancelled one.
   if (rebookOf) await env.DB.prepare('UPDATE delhivery_orders SET prev_order_id = ? WHERE order_id = ?').bind(rebookOf, sets.case_id).run();
