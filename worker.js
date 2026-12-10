@@ -1376,6 +1376,7 @@ const ACTION_TIERS = {
   invoiceUploadInfo: 'public', invoiceUploadSubmit: 'public', // customer re-uploads the invoice — single-use link token, rate-limited
   ccAnalyticsData: 'viewer_read',  // Customer Care Analysis page (04-Nov-2026)
   shopShipList: 'viewer_read', shopShipRefresh: 'manager_up', shopShipReceived: 'manager_up', // Customer Care → Shopify Orders (16-Nov-2026)
+  amzClaimList: 'viewer_read', amzClaimSet: 'manager_up', // Customer Care → Amazon Claims: SAFE-T + FBA (10-Dec-2026)
   ccCloseRequest: 'manager_up',   // Customer Care: close a request with a reason (+ WhatsApp request_closed)
   ccMediaRequest: 'manager_up',   // Customer Care: ask for photos / video again (WhatsApp + upload link)
   ccInvoiceRequest: 'manager_up', // Customer Care: ask the customer to upload the invoice again (makes the link)
@@ -1682,7 +1683,7 @@ const ACTION_TIERS = {
 // Only add actions whose frontend already sends X-Tomahawk-Session.
 const ALWAYS_GATED = new Set(['ccDeliveredDate', 'mailBotList', 'mailBotZohoOpen', 'mailBotThread', 'mailBotRefine', 'mailBotRedraft', 'mailBotLearn', 'mailBotLessons', 'mailBotLessonDelete', 'mailBotRate', 'mailBotTest', 'mailBotSend', 'mailBotTemplates', 'ccNotesList', 'ccNoteAdd', 'ccApprovalPending', 'ccApprovalCreate', 'ccApprovalList', 'ccApprovalGet', 'ccApprovalDraftGet', 'ccApprovalDraftSave', 'ccApprovalDraftDelete', 'ccResolutionGet', 'ccResolutionSave', 'ccDrnToWrn', 'ccClaimsList', 'ccClaimGet', 'ccClaimFiles', 'ccClaimAction', 'ccInvoiceRequest', 'ccMediaRequest', 'ccCloseRequest', 'ccAnalyticsData',
   'ccPaymentInfo', 'ccPaymentCreate', 'ccPaymentGet', 'ccPaymentVoid', 'ccPaymentFinal', 'ccPaymentSkipRepair', 'ccPaymentWaive', 'ccLogisticsQuote', 'ccVersion',
-  'shopShipList', 'shopShipRefresh', 'shopShipReceived']);
+  'shopShipList', 'shopShipRefresh', 'shopShipReceived', 'amzClaimList', 'amzClaimSet']);
 
 function getAuthRequirement(act) {
   return ACTION_TIERS[act] || 'manager_up'; // fail-closed default for anything unmapped
@@ -3153,6 +3154,17 @@ export default {
               .bind(new Date().toISOString(), user.username || 'unknown', awb).run();
         if (!r.meta || !r.meta.changes) return json({ ok: false, error: 'No shipment with that AWB' }, 404);
         return json({ ok: true });
+      }
+      // ── Customer Care → Amazon Claims (10-Dec-2026): SAFE-T (Seller Flex) + FBA reimbursement candidates ──
+      if (request.method === 'GET' && action === 'amzClaimList') {
+        try { return json(await amzClaimList(env, url.searchParams.get('tab') === 'fba' ? 'fba' : 'safet', url.searchParams.get('fresh') === '1')); }
+        catch (e) { console.error('amzClaimList:', e.message); return json({ ok: false, error: e.message }, 500); }
+      }
+      if (request.method === 'POST' && act === 'amzClaimSet') {
+        const user = authResult.user || (await resolveSession(request, env.DB));
+        if (!user) return json({ ok: false, error: 'Please log in again' }, 401);
+        try { const r = await amzClaimSet(env, user, body || {}); return json(r, r.ok ? 200 : 400); }
+        catch (e) { console.error('amzClaimSet:', e.message); return json({ ok: false, error: e.message }, 500); }
       }
       // ── Customer Care Analysis (04-Nov-2026): raw rows since ?from=YYYY-MM-DD; the page does the maths ──
       if (request.method === 'GET' && action === 'ccAnalyticsData') {
@@ -15721,6 +15733,73 @@ async function shopShipList(env) {
     FROM shopify_shipments WHERE shipped_at >= ? ORDER BY shipped_at DESC`).bind(new Date(Date.now() - SHOP_SHIP_DAYS * 864e5).toISOString()).all()).results || [];
   const st = await env.DB.prepare("SELECT value FROM tm_settings WHERE key = 'shop_ship_refreshed'").first().catch(() => null);
   return { ok: true, rows, refreshed_at: st ? st.value : null, days: SHOP_SHIP_DAYS };
+}
+
+// ══════════════════════════════════════════════════════════════════
+// AMAZON CLAIMS — Customer Care → Amazon Claims (10-Dec-2026)
+// ══════════════════════════════════════════════════════════════════
+// Amazon has no API to FILE a claim, so this only FINDS them and tracks them.
+// Candidates come from Supabase functions (API mirror):
+//   claims_safet(60)  — refunded Seller Flex (XDQP) orders in the SAFE-T window
+//   claims_fba(120)   — returned damaged / refunded-not-returned / lost in FC / inbound short
+// What the team does with each one lives in D1 amz_claims:
+//   condition (SAFE-T only): good | damaged | used | wrong_item | empty | not_received | missing_parts
+//   status: open | filed | rejected | dismissed   (+ case_id, note)
+// "Reimbursed" is never set by hand — it comes from Amazon's own data.
+// ══════════════════════════════════════════════════════════════════
+const AMZ_CLAIM_CONDITIONS = ['good', 'damaged', 'used', 'wrong_item', 'empty', 'not_received', 'missing_parts'];
+const AMZ_CLAIM_STATUSES = ['open', 'filed', 'rejected', 'dismissed'];
+const AMZ_CLAIM_CACHE = new Map();             // tab → { at, rows } — Supabase call takes a few seconds
+const AMZ_CLAIM_CACHE_MS = 5 * 60 * 1000;
+
+const ensureAmzClaimTable = onceEnsure('ensureAmzClaimTable', async function ensureAmzClaimTable_run(DB) {
+  await DB.prepare(`CREATE TABLE IF NOT EXISTS amz_claims (
+    claim_key TEXT PRIMARY KEY, tab TEXT, condition TEXT, status TEXT DEFAULT 'open',
+    case_id TEXT, note TEXT, updated_by TEXT, updated_at TEXT, filed_at TEXT)`).run();
+});
+
+async function amzClaimList(env, tab, fresh) {
+  await ensureAmzClaimTable(env.DB);
+  let hit = AMZ_CLAIM_CACHE.get(tab);
+  if (fresh || !hit || Date.now() - hit.at > AMZ_CLAIM_CACHE_MS) {
+    const rows = tab === 'fba'
+      // GET + limit/offset paging: the API returns max 1000 rows per call
+      ? await supabaseGetAll(env, 'rpc/claims_fba?p_days=120&order=claim_key')
+      : (await supabaseGetAll(env, 'rpc/claims_safet?p_days=60&order=order_id'))
+          .map(r => Object.assign({ claim_key: 'ST:' + r.order_id }, r));
+    hit = { at: Date.now(), rows: rows || [] };
+    AMZ_CLAIM_CACHE.set(tab, hit);
+  }
+  const saved = (await env.DB.prepare('SELECT claim_key, condition, status, case_id, note, updated_by, updated_at, filed_at FROM amz_claims WHERE tab = ?')
+    .bind(tab).all()).results || [];
+  const byKey = {};
+  saved.forEach(s => { byKey[s.claim_key] = s; });
+  const rows = hit.rows.map(r => Object.assign({}, r, { saved: byKey[r.claim_key] || null }));
+  return { ok: true, tab, rows, data_at: new Date(hit.at).toISOString() };
+}
+
+async function amzClaimSet(env, user, b) {
+  await ensureAmzClaimTable(env.DB);
+  const key = String(b.key || '').trim();
+  const tab = b.tab === 'fba' ? 'fba' : 'safet';
+  if (!key) return { ok: false, error: 'key required' };
+  if (b.condition != null && b.condition !== '' && !AMZ_CLAIM_CONDITIONS.includes(b.condition)) return { ok: false, error: 'bad condition' };
+  if (b.status != null && !AMZ_CLAIM_STATUSES.includes(b.status)) return { ok: false, error: 'bad status' };
+  const cur = await env.DB.prepare('SELECT * FROM amz_claims WHERE claim_key = ?').bind(key).first();
+  const now = new Date().toISOString();
+  const next = {
+    condition: b.condition !== undefined ? (b.condition || null) : (cur ? cur.condition : null),
+    status: b.status || (cur ? cur.status : 'open'),
+    case_id: b.case_id !== undefined ? String(b.case_id || '').trim().slice(0, 60) || null : (cur ? cur.case_id : null),
+    note: b.note !== undefined ? String(b.note || '').trim().slice(0, 500) || null : (cur ? cur.note : null)
+  };
+  const filedAt = next.status === 'filed' ? ((cur && cur.filed_at) || now) : (cur ? cur.filed_at : null);
+  await env.DB.prepare(`INSERT INTO amz_claims (claim_key, tab, condition, status, case_id, note, updated_by, updated_at, filed_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(claim_key) DO UPDATE SET condition = excluded.condition, status = excluded.status, case_id = excluded.case_id,
+        note = excluded.note, updated_by = excluded.updated_by, updated_at = excluded.updated_at, filed_at = excluded.filed_at`)
+    .bind(key, tab, next.condition, next.status, next.case_id, next.note, user.username || 'unknown', now, filedAt).run();
+  return { ok: true, saved: Object.assign({ claim_key: key, updated_by: user.username || 'unknown', updated_at: now, filed_at: filedAt }, next) };
 }
 
 // ══════════════════════════════════════════════════════════════════
