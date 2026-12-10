@@ -2476,13 +2476,19 @@ export default {
         } catch (e) { /* mirror read failed — UC itself will refuse a closed gatepass */ }
         const results = [];
         for (const g of list) {
+          // Through SK's API (same Bearer key as push). SK refuses a gatepass that still
+          // has items or is closed, and treats "already discarded" as ok.
           try {
-            await ucApiPost(env, '/services/rest/v1/purchase/gatepass/discard', FBA_GP_FACILITY[g.facility], { gatePassCode: g.code });
-            results.push({ code: g.code, ok: true });
+            const r = await fetch(skPushUrl(env).replace(/\/push\/?$/, '/discard'), {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + env.SK_UC_API_KEY },
+              body: JSON.stringify({ gatepassCode: g.code, facility: FBA_GP_FACILITY[g.facility] })
+            });
+            const d = await r.json().catch(() => ({}));
+            if (r.ok && d.ok) results.push({ code: g.code, ok: true, note: d.existing ? 'already discarded' : '' });
+            else results.push({ code: g.code, ok: false, error: String(d.error || d.message || ('HTTP ' + r.status)) });
           } catch (e) {
-            // Already discarded in UC counts as done
-            if (/discard/i.test(e.message) && /already|invalid state|status/i.test(e.message)) results.push({ code: g.code, ok: true, note: e.message });
-            else results.push({ code: g.code, ok: false, error: e.message });
+            results.push({ code: g.code, ok: false, error: 'Could not reach SK\'s API (' + e.message + ')' });
           }
         }
         const done = results.filter(r => r.ok);
