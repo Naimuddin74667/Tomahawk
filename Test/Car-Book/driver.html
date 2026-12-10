@@ -725,7 +725,7 @@ function renderNew() {
   const entries = A.lines.filter(l => l.date.startsWith(nMonth) && (l.type === 'pay' || (l.type === 'old' && l.h.kind !== 'charge'))).reverse();
   const nav = `<div class="row" style="justify-content:space-between;align-items:center;margin-bottom:6px"><button class="more" style="width:auto;padding:4px 12px" onclick="newMonth(-1)">‹</button>
     <b>${E.mlabel(nMonth)}</b><button class="more" style="width:auto;padding:4px 12px" onclick="newMonth(1)">›</button></div>`;
-  document.getElementById('app').innerHTML = `
+  document.getElementById('app').innerHTML = moveCard() + `
     <div class="hello">Hi ${F} 👋</div>
     <div class="sub">${inr(rent)} per shift · paid straight to the owner</div>
     ${mine ? `<div class="sub">Shift: <b>${mine === 'night' ? '☾ Night · 12 PM → 12 PM' : '☀ Day · 12 AM → 12 AM'}</b></div>` : ''}
@@ -744,6 +744,25 @@ function renderNew() {
       : `${nav}<div class="dlist">${entries.map(block).join('') || '<div class="msg" style="padding:18px">No payments this month</div>'}</div>`}
     </div>
     <div class="foot">View only · <a href="#" onclick="logoutDriver();return false" style="color:var(--text2)">Log out</a></div>`;
+}
+/* Move to the new "MNS Driver" app (MNS-Tours/driver/). Shown each time he opens this old app until he installs it
+   ("Later" hides it for a day). The new app marks itself installed in localStorage (same site) — then this old app
+   tells him to remove its icon (an app can't uninstall another app). */
+const NEW_APP_URL = 'https://naimuddin74667.github.io/MNS-Tours/driver/';
+function moveCard() {
+  let st = '', later = 0; try { st = localStorage.getItem('mnst_driver_app_v1') || ''; later = +localStorage.getItem('mnst_move_later_v1') || 0; } catch {}
+  if (st === 'installed') return `<div class="card" style="text-align:center;padding:16px;border:2px solid var(--accent)"><b>✓ New app installed</b>
+    <div class="sub" style="margin-top:4px">Use <b>“MNS Driver”</b> from your home screen from now on.<br>Remove this old app: press and hold its icon → <b>Uninstall</b>.</div></div>`;
+  if (Date.now() < later) return '';
+  return `<div class="card" style="text-align:center;padding:16px;border:2px solid var(--accent)"><b>New app ready — “MNS Driver”</b>
+    <div class="sub" style="margin:4px 0 10px">Install it once. Same login, same account. Then this old app can be removed.</div>
+    <button class="pay" onclick="openNewApp()">⤓ Install new app</button>
+    <button class="more" onclick="try{localStorage.setItem('mnst_move_later_v1', Date.now()+86400000)}catch{};render()">Later</button></div>`;
+}
+function openNewApp() {   // Android: open in Chrome itself (the install button only works there, not inside this app)
+  const android = /Android/i.test(navigator.userAgent);
+  location.href = android ? 'intent://' + NEW_APP_URL.replace(/^https:\/\//, '') + '#Intent;scheme=https;package=com.android.chrome;S.browser_fallback_url=' + encodeURIComponent(NEW_APP_URL) + ';end'
+    : NEW_APP_URL;
 }
 function newMonth(n) { const d = new Date(+nMonth.slice(0, 4), +nMonth.slice(5) - 1 + n, 1); nMonth = ymd(d).slice(0, 7); render(); }
 function newTrips(key) {
