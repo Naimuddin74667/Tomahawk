@@ -293,6 +293,7 @@ function status(p) {
 
 /* ── Render ── */
 function render() {
+  if (NEW && ROLE === 'driver') { renderNew(); return; }   // new MNS Tours app
   if (ROLE === 'driver') { renderLedger(''); return; }   // driver: one screen — his ledger; tap a day for its trips
   const ldName = L && L.drivers.length === 1 ? esc(L.drivers[0].name.split(' ')[0]) : 'Driver ledger';
   const tabs = `<div class="tabs main-tabs"><button class="${mainTab === 'rent' ? 'on' : ''}" onclick="setMainTab('rent')">My rent</button>
@@ -368,6 +369,8 @@ async function loadData() {
       if (!SCREEN_ROLES.includes(ROLE)) { location.replace('index.html'); return; }
       try { localStorage.setItem(AUTH_KEY, JSON.stringify({ ...auth, role: ROLE })); } catch {}
     }
+    // Driver: show his account from the new MNS Tours app when it has him (falls back to the old screen below)
+    if (ROLE === 'driver' && await loadNew()) { if (!sending) render(); return; }
     const [rent, led] = await Promise.all([ROLE === 'manager' ? api('/driver') : null, api('/ledger')]);
     if ((rent && (rent.status === 401 || rent.status === 403)) || led.status === 401) { toLogin(); return; }
     if (led.ok) L = led.body;
@@ -671,6 +674,88 @@ function shareLedger(id) {
   const phone = (d.mobile || '').replace(/\D/g, '').slice(-10);
   window.open('https://wa.me/' + (phone.length === 10 ? '91' + phone : '') + '?text=' + encodeURIComponent(text), '_blank');
 }
+/* ════════════ New system (MNS Tours v2) — driver's view ════════════
+   From Dec 2026 the owner runs the new MNS Tours app. A driver's installed app (this page) shows his account from the
+   new app: same login, nothing to install again. The maths is the owner app's own code (MNS-Tours/engine.js),
+   so both screens always show the same numbers. If the new app can't be reached, the old screen below still works. */
+const NEW_API = 'https://mns-tours.naimuddinshaikh74667.workers.dev';
+const NEW_ENGINE = 'https://naimuddin74667.github.io/MNS-Tours/engine.js';
+let NEW = null, nTab = 'days', nMonthView = false, nMonth = ymd(new Date()).slice(0, 7);
+function loadEngine() {
+  if (window.MNSEngine) return Promise.resolve(true);
+  return new Promise(ok => { const s = document.createElement('script'); s.src = NEW_ENGINE + '?v=' + Date.now().toString().slice(0, -5);
+    s.onload = () => ok(!!window.MNSEngine); s.onerror = () => ok(false); document.head.appendChild(s); });
+}
+async function loadNew() {   // true = the new app has this driver → show the new screen
+  try {
+    if (!(await loadEngine())) return !!NEW;
+    const res = await fetch(NEW_API + '/driver', { cache: 'no-store', headers: { Authorization: 'Bearer ' + auth.token } });
+    if (!res.ok) return !!NEW;      // not deployed yet / not in the new app → old screen (or keep the last new view)
+    const b = await res.json(), E = MNSEngine(b.data, b.uber || []);
+    NEW = { E, id: b.driverId, A: E.account(b.driverId) };
+    return true;
+  } catch { return !!NEW; }
+}
+function renderNew() {
+  const { E, id, A } = NEW, d = A.d, b = A.bal, F = esc(String(d.name || '').split(' ')[0]);
+  const owe = b > 0.5, back = b < -0.5, rent = num(E.SET().shiftRent);
+  const r = E.rosterOn(ymd(new Date())), mine = r ? (r.night === id ? 'night' : r.day === id ? 'day' : '') : '';
+  const shifts = A.lines.filter(l => l.type === 'shift');
+  const unpaid = shifts.filter(l => l.status === 'due' || l.status === 'part');
+  const oldBal = E.r2(E.sum(A.lines.filter(l => l.date < E.SET().rulesFrom), l => l.net));
+  const sub = owe && unpaid.length ? 'For ' + unpaid.length + ' shift' + (unpaid.length > 1 ? 's' : '') + ' since ' + esc(unpaid[0].label.slice(2))
+    : back ? 'Uber sent the owner more than your rent' : '';
+  // One shift / payment block
+  const block = l => {
+    if (l.type === 'pay') return `<div class="dday"><div class="dtop"><b>✓ You paid · ${esc(l.p.mode || '')}</b><b class="pos">${inr2(l.credit)}</b></div>
+      <div class="dvals"><span>${E.fd(l.date)}${l.p.note ? ' · ' + esc(l.p.note) : ''}</span></div></div>`;
+    if (l.type === 'old') return `<div class="dday"><div class="dtop"><b>${esc(l.label)}</b><b class="${l.debit ? '' : 'pos'}">${l.debit ? '+' + inr2(l.debit) : '−' + inr2(l.credit)}</b></div>
+      <div class="dvals"><span>${E.fd(l.date)} · from the old app</span></div></div>`;
+    const u = l.u, st = { paid: ['✓ Paid ' + inr2(l.net), 'pos'], zero: ['✓ ₹0', ''], due: ['You give ' + inr2(l.left), 'neg'],
+      part: ['You give ' + inr2(l.left) + ' of ' + inr2(l.net), 'neg'], extra: ['Get ' + inr2(-l.net), 'pos'], wait: ['Waiting Uber report', ''] }[l.status] || ['', ''];
+    const cell = (k, v, c) => `<div>${k} <b class="${c || ''}">${v}</b></div>`;
+    const vals = l.uberHere
+      ? (u ? `<div class="dgrid">${cell('Earning', inr2(u.earned))}${cell('Cash', inr2(u.cash))}${cell('Drive Pass', inr2(u.pass))}${cell('Online → owner', inr2(u.toBank), u.toBank < 0 ? 'neg' : 'pos')}</div>` : '')
+        + `<span>Rent <b>${inr(l.debit || l.pendingRent)}</b>${l.covered ? ' − Uber <b>' + inr2(l.credit) + '</b> = <b>' + inr2(l.net) + '</b>' : ' · counts once the Uber report is uploaded'}${u ? ' · ' + u.trips.length + ' trips' : ''}</span>`
+      : `<span>Rent <b>${inr(l.debit)}</b></span>`;
+    return `<div class="dday" ${u && u.trips.length ? `onclick="newTrips('${l.s.key}')"` : ''}><div class="dtop"><b>${l.s.sh === 'day' ? '☀' : '☾'} ${esc(l.label.slice(2))}</b><b class="${st[1]}">${st[0]}</b></div><div class="dvals">${vals}</div></div>`;
+  };
+  const days = A.lines.filter(l => l.type !== 'pay').reverse();
+  const shown = nMonthView ? days.filter(l => l.date.startsWith(nMonth)) : days.slice(0, 3);
+  const entries = A.lines.filter(l => l.date.startsWith(nMonth) && (l.type === 'pay' || (l.type === 'old' && l.h.kind !== 'charge'))).reverse();
+  const nav = `<div class="row" style="justify-content:space-between;align-items:center;margin-bottom:6px"><button class="more" style="width:auto;padding:4px 12px" onclick="newMonth(-1)">‹</button>
+    <b>${E.mlabel(nMonth)}</b><button class="more" style="width:auto;padding:4px 12px" onclick="newMonth(1)">›</button></div>`;
+  document.getElementById('app').innerHTML = `
+    <div class="hello">Hi ${F} 👋</div>
+    <div class="sub">${inr(rent)} per shift · paid straight to the owner</div>
+    ${mine ? `<div class="sub">Shift: <b>${mine === 'night' ? '☾ Night · 12 PM → 12 PM' : '☀ Day · 12 AM → 12 AM'}</b></div>` : ''}
+    <div class="card due ${owe ? 'pend' : 'clear'}">
+      <div class="label">${owe ? 'You need to give' : back ? 'You will get back' : 'All settled'}</div>
+      <div class="amt">${owe || back ? inr2(Math.abs(b)) : '✓'}</div>
+      ${sub ? `<div class="sub">${sub}</div>` : ''}
+      ${Math.abs(oldBal) > 0.5 ? `<div class="sub" style="font-size:12px">Includes ${oldBal < 0 ? inr2(-oldBal) + ' in your favour' : inr2(oldBal) + ' due'} from before ${E.fd(E.SET().rulesFrom)}</div>` : ''}
+    </div>
+    <div class="tabs"><button class="${nTab === 'days' ? 'on' : ''}" onclick="nTab='days';render()">Day-wise</button>
+      <button class="${nTab === 'entries' ? 'on' : ''}" onclick="nTab='entries';render()">Entries</button></div>
+    <div class="card">${nTab === 'days'
+      ? `${nMonthView ? nav : ''}<div class="dlist">${shown.map(block).join('') || '<div class="msg" style="padding:18px">No shifts this month yet</div>'}</div>
+        <button class="more" onclick="nMonthView=!nMonthView;render()">${nMonthView ? '← Recent shifts only' : 'View month-wise →'}</button>
+        <div class="note"><b>Earning − Cash − Drive Pass = Online.</b> Uber sends the Online money to the owner’s bank. <b>Rent ${inr(rent)} − Online</b> = what you give (if Online is more, you get the extra back). Tap a shift for its trips.</div>`
+      : `${nav}<div class="dlist">${entries.map(block).join('') || '<div class="msg" style="padding:18px">No payments this month</div>'}</div>`}
+    </div>
+    <div class="foot">View only · <a href="#" onclick="logoutDriver();return false" style="color:var(--text2)">Log out</a></div>`;
+}
+function newMonth(n) { const d = new Date(+nMonth.slice(0, 4), +nMonth.slice(5) - 1 + n, 1); nMonth = ymd(d).slice(0, 7); render(); }
+function newTrips(key) {
+  const l = NEW.A.lines.find(x => x.type === 'shift' && x.s.key === key); if (!l || !l.u) return;
+  const t = l.u.trips.slice().sort((a, b) => (a.date + a.time).localeCompare(b.date + b.time));
+  sheet(`<h3>${esc(l.label.slice(2))}</h3><div class="cf-for">${t.length} trips · Drive Pass ${inr2(l.u.pass)}</div>
+    <div class="dlist">${t.map(r => `<div class="dday" style="cursor:default"><div class="dtop"><b>${NEW.E.fd(r.date)} · ${esc(String(r.time || '').slice(0, 5))}</b>
+      <b>${num(r.cash) ? 'Cash ' + inr2(num(r.cash)) : 'Online ' + inr2(num(r.paid))}</b></div>
+      ${num(r.cash) && num(r.paid) ? `<div class="dvals"><span>Online <b>${inr2(num(r.paid))}</b></span></div>` : ''}${num(r.toll) ? `<div class="dvals"><span>Toll <b>${inr2(num(r.toll))}</b></span></div>` : ''}</div>`).join('')}</div>
+    <button class="more cf-cancel" onclick="closeSheet()">Close</button>`);
+}
+
 loadData();
 // Keep it fresh while open: every 30 s, and whenever he comes back to the app
 // Opened from Android's Share menu with an Uber report (manager only) → open it once the ledger has loaded
@@ -680,8 +765,8 @@ if (UberReport.isShared()) UberReport.takeShared().then(async f => {
   if (!canEditLedger()) { flash('Only the manager or owner can add Uber reports'); return; }
   setMainTab('earnings'); uberImport('', f);
 });
-setInterval(() => { if (!document.hidden && (D || L)) loadData(); }, 30000);
-document.addEventListener("visibilitychange", () => { if (!document.hidden && (D || L)) loadData(); });
+setInterval(() => { if (!document.hidden && (D || L || NEW)) loadData(); }, 30000);
+document.addEventListener("visibilitychange", () => { if (!document.hidden && (D || L || NEW)) loadData(); });
 // Recheck at 8 PM if left open
 (() => { const n = new Date(), at = new Date(n); at.setHours(RENT_DUE_HOUR, 0, 5, 0); if (at > n) setTimeout(() => D && render(), at - n); })();
 // "Install app" button — shown only when Chrome offers installation and the app isn't installed yet
