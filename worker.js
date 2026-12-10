@@ -618,7 +618,11 @@ async function ensureFbaSettingsTables(DB) {
     DB.prepare(`CREATE TABLE IF NOT EXISTS fba_gp_manual (shipment_id TEXT NOT NULL, gatepass_code TEXT NOT NULL, added_by TEXT,
       added_at TEXT DEFAULT (datetime('now')), PRIMARY KEY (shipment_id, gatepass_code))`),
     DB.prepare(`CREATE TABLE IF NOT EXISTS fba_settings_log (id INTEGER PRIMARY KEY AUTOINCREMENT, shipment_id TEXT, action TEXT,
-      detail TEXT, done_by TEXT, done_at TEXT DEFAULT (datetime('now')))`)
+      detail TEXT, done_by TEXT, done_at TEXT DEFAULT (datetime('now')))`),
+    // Gatepasses discarded in UC from ⚙ Settings — hidden at once, before the
+    // UC mirror (~15 min) shows them as DISCARDED.
+    DB.prepare(`CREATE TABLE IF NOT EXISTS fba_gp_discarded (gatepass_code TEXT PRIMARY KEY, shipment_id TEXT, facility TEXT,
+      discarded_by TEXT, discarded_at TEXT DEFAULT (datetime('now')))`)
   ]);
 }
 async function fbaSettingsLog(DB, sid, action, detail, who) {
@@ -657,6 +661,7 @@ async function fbaTrackerData(env, opts) {
     gpManual.get(r.shipment_id).push(String(r.gatepass_code).toUpperCase());
   });
   const manualCodes = new Set([].concat(...[...gpManual.values()]));
+  const discardedCodes = new Set(((await env.DB.prepare('SELECT gatepass_code FROM fba_gp_discarded').all()).results || []).map(r => String(r.gatepass_code).toUpperCase()));
 
   // Refresh button (&live=1): Supabase gets UC gatepasses only hourly, so
   // ask UC live (SK's lookup) for every not-yet-CLOSED gatepass of an open
@@ -694,6 +699,8 @@ async function fbaTrackerData(env, opts) {
       return { sku: it.sku, qty: it.qty, name: r.name || '', ppc: /^\d+$/.test(String(r.piecesPerCarton || '')) ? Number(r.piecesPerCarton) : null };
     }) });
   gatepasses.forEach(gp => {
+    // A discarded / cancelled gatepass no longer counts for its shipment
+    if (/^(DISCARDED|CANCELLED)$/i.test(gp.status || '') || discardedCodes.has(String(gp.gatepass_code).toUpperCase())) return;
     new Set(fbaIdsInText(gp.reference)).forEach(sid => {
       if (!gpBySid.has(sid)) gpBySid.set(sid, []);
       gpBySid.get(sid).push(gpEntry(gp));
@@ -984,7 +991,7 @@ async function fbaGpBuildPlan(env, shipmentId) {
 //     the same externalRef again adds only the missing items.
 // Returns { code } on success; throws with .halfFilled = true when SK's
 // reply shows a gatepass exists in UC (so we keep the plan and retry).
-async function fbaGpPushOne(env, facKey, shipmentId, items) {
+async function fbaGpPushOne(env, facKey, shipmentId, items, refSuffix) {
   let res;
   try {
     res = await fetch(skPushUrl(env), {
@@ -992,7 +999,7 @@ async function fbaGpPushOne(env, facKey, shipmentId, items) {
     headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + env.SK_UC_API_KEY },
     body: JSON.stringify({
       facility: FBA_GP_FACILITY[facKey], type: 'NON_RETURNABLE', toPartyCode: 'Amazon-FBA',
-      reference: shipmentId, purpose: shipmentId, externalRef: 'FBA-' + shipmentId + '-' + facKey,
+      reference: shipmentId, purpose: shipmentId, externalRef: 'FBA-' + shipmentId + '-' + facKey + (refSuffix || ''),
       items: items.map(i => ({ skuCode: i.sku, quantity: i.qty, inventoryType: 'GOOD_INVENTORY', unitPrice: 100 }))
     })
     });
@@ -1026,8 +1033,16 @@ async function handleFbaGatepass(act, body, url, env, user) {
     WHERE shipment_id=? AND status='pushing' AND updated_at < datetime('now','-5 minutes')`).bind(shipmentId).run();
   const existing = await env.DB.prepare('SELECT * FROM fba_gp_push WHERE shipment_id = ?').bind(shipmentId).first();
   // Gatepasses already in UC for this shipment (made by hand or by us).
+  // Discarded gatepasses (in UC, or from ⚙ Settings before the mirror catches up) don't count.
+  await ensureFbaSettingsTables(env.DB);
+  const discRows = (await env.DB.prepare('SELECT gatepass_code, facility FROM fba_gp_discarded WHERE shipment_id = ?').bind(shipmentId).all()).results || [];
+  const discSet = new Set(discRows.map(r => String(r.gatepass_code).toUpperCase()));
+  // After a discard, a new gatepass needs a fresh externalRef — SK dedupes on it and
+  // would otherwise hand back the discarded one. 1st discard → "-2", 2nd → "-3", …
+  const refSuffix = fac => { const n = discRows.filter(r => r.facility === fac).length; return n ? '-' + (n + 1) : ''; };
   const ucGps = (await ucGatepassesLive(env, 'Amazon-FBA'))
     .filter(g => fbaIdsInText(g.reference).includes(shipmentId))
+    .filter(g => !/^(DISCARDED|CANCELLED)$/i.test(g.status || '') && !discSet.has(String(g.gatepass_code).toUpperCase()))
     .map(g => ({ code: g.gatepass_code, facility: g.facility, status: g.status, qty: g.quantity }));
 
   if (act === 'fbaGpPlan') {
@@ -1081,8 +1096,8 @@ async function handleFbaGatepass(act, body, url, env, user) {
   let g4Code = existing && existing.g4_code, e3Code = existing && existing.e3_code;
   const errors = [];
   let halfFilled = false, uncertain = false;
-  if (g4Items.length && !g4Code) { try { g4Code = await fbaGpPushOne(env, 'G4', shipmentId, g4Items); } catch (e) { errors.push(e.message); halfFilled = halfFilled || e.halfFilled; uncertain = uncertain || !!e.uncertain; } }
-  if (e3Items.length && !e3Code) { try { e3Code = await fbaGpPushOne(env, 'E3', shipmentId, e3Items); } catch (e) { errors.push(e.message); halfFilled = halfFilled || e.halfFilled; uncertain = uncertain || !!e.uncertain; } }
+  if (g4Items.length && !g4Code) { try { g4Code = await fbaGpPushOne(env, 'G4', shipmentId, g4Items, refSuffix('G4')); } catch (e) { errors.push(e.message); halfFilled = halfFilled || e.halfFilled; uncertain = uncertain || !!e.uncertain; } }
+  if (e3Items.length && !e3Code) { try { e3Code = await fbaGpPushOne(env, 'E3', shipmentId, e3Items, refSuffix('E3')); } catch (e) { errors.push(e.message); halfFilled = halfFilled || e.halfFilled; uncertain = uncertain || !!e.uncertain; } }
   const done = Boolean((!g4Items.length || g4Code) && (!e3Items.length || e3Code));
   const status = done ? 'done' : 'partial';
   // Nothing exists in UC at all (SK echoes the code of any half-filled one) → forget the
@@ -1477,6 +1492,7 @@ const ACTION_TIERS = {
   fbaSkuSwap: 'admin_only',
   fbaGpLink: 'admin_only', fbaGpUnlink: 'admin_only', fbaGpManualReset: 'admin_only', fbaSettingsLog: 'admin_only', // ⚙ Settings // per-shipment UC SKU swap for one Amazon SKU line
   fbaSetCancelled: 'admin_only', // admin marks an FBA shipment cancelled (or undo)
+  fbaGpDiscardAll: 'admin_only', // ⚙ Settings: discard all of a shipment's gatepasses in UC → back to Create gatepass
   fbaGpConfirm: 'manager_up', // confirm UC gatepasses are right despite a qty/SKU mismatch
   // — FBA Tracker auto gatepass: plan = read-only preview of the G4/E3/Hold
   //   split; create = pushes the gatepasses into UC via SK's API.
@@ -2436,6 +2452,59 @@ export default {
           VALUES (?, ?, ?, datetime('now')) ON CONFLICT(shipment_id) DO UPDATE SET gp_qty = excluded.gp_qty,
           confirmed_by = excluded.confirmed_by, confirmed_at = datetime('now')`).bind(sid, qty, who).run();
         return json({ ok: true, by: who });
+      }
+
+      // ── FBA TRACKER ⚙ Settings — discard ALL of a shipment's gatepasses in UC ──
+      // body: { shipment_id, gatepasses: [{ code, facility: 'G4'|'E3' }] } — the codes the
+      // tracker shows. Refused if any is CLOSED in UC (stock already left). On success the
+      // tracker's own record (auto gatepass, hand-picked links, GP confirm) is cleared, so
+      // the shipment is back at "Create gatepass" (or can be marked cancelled).
+      if (act === 'fbaGpDiscardAll') {
+        await ensureFbaSettingsTables(env.DB);
+        const sid = String((body && body.shipment_id) || '').trim().toUpperCase();
+        if (!/^FBA[0-9A-Z]{9}$/.test(sid)) return json({ ok: false, error: 'Valid FBA shipment_id required' }, 400);
+        const list = (Array.isArray(body && body.gatepasses) ? body.gatepasses : [])
+          .map(g => ({ code: String((g && g.code) || '').trim().toUpperCase(), facility: (g && g.facility) === 'E3' ? 'E3' : 'G4' }))
+          .filter(g => g.code);
+        if (!list.length) return json({ ok: false, error: 'No gatepasses to discard' }, 400);
+        const who = (authResult && authResult.user && (authResult.user.display_name || authResult.user.username)) || '';
+        // Stop if any is already CLOSED in the UC mirror
+        try {
+          const rows = await supabaseGetAll(env, 'uc_gatepass?select=gatepass_code,status&gatepass_code=in.(' + list.map(g => '"' + g.code + '"').join(',') + ')');
+          const closed = [...new Set(rows.filter(r => /^CLOSED$/i.test(r.status || '')).map(r => r.gatepass_code))];
+          if (closed.length) return json({ ok: false, error: closed.join(', ') + ' is CLOSED in UC (stock has left) — nothing was discarded' });
+        } catch (e) { /* mirror read failed — UC itself will refuse a closed gatepass */ }
+        const results = [];
+        for (const g of list) {
+          try {
+            await ucApiPost(env, '/services/rest/v1/purchase/gatepass/discard', FBA_GP_FACILITY[g.facility], { gatePassCode: g.code });
+            results.push({ code: g.code, ok: true });
+          } catch (e) {
+            // Already discarded in UC counts as done
+            if (/discard/i.test(e.message) && /already|invalid state|status/i.test(e.message)) results.push({ code: g.code, ok: true, note: e.message });
+            else results.push({ code: g.code, ok: false, error: e.message });
+          }
+        }
+        const done = results.filter(r => r.ok);
+        if (done.length) {
+          await env.DB.batch(done.map(r => env.DB.prepare(`INSERT INTO fba_gp_discarded (gatepass_code, shipment_id, facility, discarded_by)
+            VALUES (?, ?, ?, ?) ON CONFLICT(gatepass_code) DO UPDATE SET discarded_by = excluded.discarded_by, discarded_at = datetime('now')`)
+            .bind(r.code, sid, (list.find(g => g.code === r.code) || {}).facility || '', who)));
+          await fbaSettingsLog(env.DB, sid, 'gp_discard', done.map(r => r.code).join(', '), who);
+        }
+        const allOk = done.length === list.length;
+        if (allOk) {
+          // Back to the start: forget our auto-gatepass record, hand-picked links and GP confirm
+          await ensureFbaGpTable(env.DB);
+          await ensureFbaGpConfirmTable(env.DB);
+          await env.DB.batch([
+            env.DB.prepare('DELETE FROM fba_gp_push WHERE shipment_id = ?').bind(sid),
+            env.DB.prepare('DELETE FROM fba_gp_manual WHERE shipment_id = ?').bind(sid),
+            env.DB.prepare('DELETE FROM fba_gp_manual_on WHERE shipment_id = ?').bind(sid),
+            env.DB.prepare('DELETE FROM fba_gp_confirm WHERE shipment_id = ?').bind(sid)
+          ]);
+        }
+        return json({ ok: allOk, results, error: allOk ? undefined : results.filter(r => !r.ok).map(r => r.code + ': ' + r.error).join(' · ') });
       }
 
       // ── FBA TRACKER — admin marks a shipment cancelled (undo:true clears it) ──

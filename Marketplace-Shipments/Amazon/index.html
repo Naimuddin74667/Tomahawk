@@ -627,7 +627,7 @@ html .site-header { background: var(--tmh-bg); }
     amazonCheckFcEmails: 'manager', amazonSetFcStatus: 'manager', amazonDeleteFcLog: 'admin',
     fbaGpCreate: 'manager', fbaGpConfirm: 'manager', fbaSkuSwap: 'admin',
     fbaGpLink: 'admin', fbaGpUnlink: 'admin', fbaGpManualReset: 'admin', fbaSettingsLog: 'admin',
-    fbaSetCancelled: 'admin'
+    fbaSetCancelled: 'admin', fbaGpDiscardAll: 'admin'
   };
   function actionAllowed(action, role) {
     var min = ACTION_ROLE_MIN[action];
@@ -2117,7 +2117,7 @@ function fbaSettingsOpen(sid) {
       (it.swap ? ' <span style="color:var(--accent);font-size:11px">(swapped from ' + fbaHtml(it.swap.from || '?') + ')</span>' : '') + '</span>' +
       '<button class="fba-icon-btn" onclick="fbaSkuSwapEdit(\'' + esc + '\', \'' + fcEsc(it.seller_sku) + '\')" title="Swap UC SKU (this shipment only)">&#8644;</button></div>';
   }).join('');
-  var cancel = fbaCancelHtml(s) || '<span style="font-size:12px;color:var(--muted)">Cancel is only for shipments still Working on Amazon with no FC appointment.</span>';
+  var cancel = fbaCancelHtml(s) || '<span style="font-size:12px;color:var(--muted)">Cancel shows for shipments still Working on Amazon with no FC appointment, or once all gatepasses are discarded.</span>';
   var ov = document.createElement('div');
   ov.id = 'fbaSetOv';
   ov.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.55);display:flex;align-items:center;justify-content:center;z-index:9998;padding:20px';
@@ -2129,6 +2129,9 @@ function fbaSettingsOpen(sid) {
     '<div style="display:flex;gap:6px;margin-top:8px"><input id="fbaSetGp" type="text" placeholder="UC gatepass code, e.g. GP8601TOMAHAWKHUB0295" style="flex:1;font-size:12px;padding:6px 9px">' +
     '<button class="btn btn-primary btn-sm" style="width:auto" onclick="fbaGpLink(\'' + esc + '\')">+ Link</button></div>' +
     (s.gp_manual ? '<button class="fba-icon-btn" style="margin-top:8px" onclick="fbaGpManualReset(\'' + esc + '\')" title="Forget the hand-picked list">&#8635; Back to automatic</button>' : '') +
+    (codes.length && !codes.some(function (c) { return /^CLOSED$/i.test(c.st || ''); })
+      ? '<div style="margin-top:10px"><button class="fba-icon-btn" style="color:#ff8080;border-color:#ff8080;padding:5px 10px" onclick="fbaGpDiscardAll(\'' + esc + '\')" title="Discard every gatepass of this shipment in UC — then create again or mark cancelled">&#128465; Discard all gatepasses</button></div>'
+      : '') +
     sec('Shipment') + cancel +
     sec('History') + '<div id="fbaSetLog" style="font-size:11.5px;color:var(--muted)">Loading…</div></div>';
   ov.addEventListener('click', function (e) { if (e.target === ov) ov.remove(); });
@@ -2175,6 +2178,28 @@ function fbaGpUnlink(sid, code) {
   var s = _fbaRows.find(function (r) { return r.shipment_id === sid; });
   if (!confirm('Remove ' + code + ' from ' + sid + '?\n\nOnly the tracker link is removed — the gatepass in UC is not touched.')) return;
   fbaSettingsPost('fbaGpUnlink', { shipment_id: sid, code: code, current: s && !s.gp_manual ? fbaCurrentGpCodes(s) : [] }, 'Removed ' + code);
+}
+// ⚙ Settings: discard every gatepass of the shipment in UC (Worker fbaGpDiscardAll).
+// Afterwards the shipment is back at "Create gatepass", or can be marked cancelled.
+function fbaGpDiscardAll(sid) {
+  var s = _fbaRows.find(function (r) { return r.shipment_id === sid; });
+  if (!s) return;
+  var list = s.gatepasses.length
+    ? s.gatepasses.map(function (g) { return { code: g.code, facility: g.facility === 'E3' ? 'E3' : 'G4' }; })
+    : (s.auto_gp ? [['G4', s.auto_gp.g4_code], ['E3', s.auto_gp.e3_code]].filter(function (x) { return x[1]; }).map(function (x) { return { code: x[1], facility: x[0] }; }) : []);
+  if (!list.length) return toast('No gatepass to discard', 'err');
+  if (!confirm('Discard these gatepasses in UC for ' + sid + '?\n\n' + list.map(function (g) { return g.facility + ' : ' + g.code; }).join('\n') +
+    '\n\nThis cannot be undone. The shipment goes back to "Create gatepass" — create again or mark it cancelled.')) return;
+  toast('Discarding in UC\u2026', 'ok');
+  fetch(getWorkerBase() + '?action=fbaGpDiscardAll', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action: 'fbaGpDiscardAll', shipment_id: sid, gatepasses: list }) })
+    .then(function (r) { return r.json(); })
+    .then(function (res) {
+      if (res.ok) toast('Discarded ' + list.length + ' gatepass' + (list.length > 1 ? 'es' : '') + ' \u2014 back to Create gatepass', 'ok');
+      else toast(res.error || 'Discard failed', 'err', 8000);
+      fbaAfterChange(sid);
+    })
+    .catch(function (e) { toast(e.message, 'err'); });
 }
 function fbaGpManualReset(sid) {
   if (!confirm('Go back to automatic gatepass matching for ' + sid + '? The hand-picked list is forgotten.')) return;
@@ -2228,8 +2253,10 @@ function fbaGpCode(code) { return /^GP/i.test(String(code || '')) ? fcSimplifyGa
 // Admin-only: mark the shipment cancelled on our side (or undo).
 function fbaCancelHtml(s) {
   if (window.TM_ROLE !== 'admin') return '';
-  // Only for shipments still Working on Amazon with no FC appointment (Undo always shows)
-  if (!s.manual_cancel && !(s.status === 'WORKING' && !s.appointment)) return '';
+  // For shipments still Working on Amazon with no FC appointment, or an open shipment
+  // with no gatepass left (e.g. all discarded from ⚙ Settings). Undo always shows.
+  var noGp = !s.gatepasses.length && !(s.auto_gp && (s.auto_gp.g4_code || s.auto_gp.e3_code)) && fbaIsOpen(s);
+  if (!s.manual_cancel && !(s.status === 'WORKING' && !s.appointment) && !noGp) return '';
   var sid = fcEsc(s.shipment_id);
   return s.manual_cancel
     ? '<button class="fba-icon-btn" onclick="fbaSetCancelled(\'' + sid + '\', true)" title="Admin only">&#8635; Undo cancel</button>'
