@@ -1204,7 +1204,7 @@ html .site-header { background: var(--tmh-bg); }
     <table class="fba-table fba-table-sm">
       <thead>
         <tr>
-          <th>Amazon SKU &rarr; UC SKU</th><th>FNSKU</th><th class="c">Shipment Qty</th><th class="c">Recv.</th><th class="c">Diff</th>
+          <th>Amazon SKU &rarr; UC SKU</th><th></th><th>FNSKU</th><th class="c">Shipment Qty</th><th class="c">Recv.</th><th class="c">Diff</th>
           <th class="c" title="Units of this line on the G4 / E3 gatepass (bundles: full sets the gatepass child SKUs make)">GP From (G4/E3)</th>
         </tr>
       </thead>
@@ -2004,13 +2004,21 @@ function fbaOpenDetail(shipmentId) {
         '<div class="fba-sub" style="' + (fbaIsBadUcSku(it.uc_sku) ? 'color:#ff8080;font-weight:700' : '') + '">' + (it.uc_sku ? '&rarr; ' + fbaHtml(it.uc_sku) : 'Not mapped to UC') +
           (it.swap ? ' <span style="color:var(--accent)" title="Swapped by ' + fbaHtml(it.swap.by) + ' \u00b7 this shipment only">(swapped from ' + fbaHtml(it.swap.from || '?') + ')</span>' : '') +
         '</div>' + bundleKids + '</td>' +
+      '<td class="fba-di-ph" data-sku="' + fbaHtml(it.seller_sku) + '" style="width:52px;padding:3px"></td>' +
       '<td class="fba-mono">' + fbaHtml(it.fnsku || '—') + '</td>' +
       '<td class="c">' + fbaNum(it.shipped) + '</td>' +
       '<td class="c">' + (showRecv ? fbaNum(it.received) : '—') + '</td>' +
       '<td class="c" style="' + (showRecv && diff < 0 ? 'color:#ff8080;font-weight:700' : showRecv && diff > 0 ? 'color:var(--accent);font-weight:700' : 'color:var(--muted)') + '">' + (showRecv && diff ? (diff > 0 ? '+' : '') + fbaNum(diff) : '—') + '</td>' +
       fbaGpFromCell(gpFrom, it) +
       '</tr>';
-  }).join('') || '<tr><td colspan="6" style="padding:2rem;text-align:center;color:var(--muted);font-size:11px">No SKU lines from Amazon yet.</td></tr>';
+  }).join('') || '<tr><td colspan="7" style="padding:2rem;text-align:center;color:var(--muted);font-size:11px">No SKU lines from Amazon yet.</td></tr>';
+  // Product photos (same Amazon main image as the Pack Sheet) — filled in when they arrive
+  fbaPackImageUrls(s).then(function (urls) {
+    document.querySelectorAll('#fba-di-body .fba-di-ph').forEach(function (td) {
+      var u = urls[td.getAttribute('data-sku')];
+      if (u) td.innerHTML = '<img src="' + fbaHtml(u) + '" alt="" style="width:46px;height:46px;object-fit:contain;background:#fff;border-radius:4px;display:block">';
+    });
+  });
 
   document.getElementById('fbaItemsModal').classList.add('show');
 }
@@ -2389,23 +2397,34 @@ function fbaPackSheet(shipmentId) {
 // turned into JPEG data URLs for jsPDF. Returns { sellerSku: dataUrl }.
 // Fails soft — a missing photo just leaves the cell blank.
 function fbaPackImages(s) {
+  return fbaPackImageUrls(s).then(function (urls) {
+    var out = {};
+    return Promise.all(Object.keys(urls).map(function (k) {
+      return fbaImgToDataUrl(urls[k]).then(function (du) { if (du) out[k] = du; });
+    })).then(function () { return out; });
+  });
+}
+
+// { sellerSku: Amazon main image URL } for a shipment — cached per shipment
+var _fbaImgUrlCache = {};
+function fbaPackImageUrls(s) {
+  if (_fbaImgUrlCache[s.shipment_id]) return _fbaImgUrlCache[s.shipment_id];
   var skus = [];
   (s.items || []).forEach(function (it) { if (it.seller_sku && skus.indexOf(it.seller_sku) === -1) skus.push(it.seller_sku); });
   if (!skus.length) return Promise.resolve({});
   var token = null;
   try { token = (JSON.parse(localStorage.getItem('tm_session_v1') || 'null') || {}).token || null; } catch (e) {}
-  return fetch(getWorkerBase() + '?action=syncPicklistImages', {
+  var p = fetch(getWorkerBase() + '?action=syncPicklistImages', {
     method: 'POST',
     headers: Object.assign({ 'Content-Type': 'application/json' }, token ? { 'X-Tomahawk-Session': token } : {}),
     body: JSON.stringify({ action: 'syncPicklistImages', items: skus.map(function (k) { return { comboKey: k, amzSku: k }; }) })
   }).then(function (r) { return r.json(); }).then(function (d) {
     var urls = {};
     if (d && d.ok && d.images) Object.keys(d.images).forEach(function (k) { var a = d.images[k].amz; if (a && a.url) urls[k] = a.url; });
-    var out = {};
-    return Promise.all(Object.keys(urls).map(function (k) {
-      return fbaImgToDataUrl(urls[k]).then(function (du) { if (du) out[k] = du; });
-    })).then(function () { return out; });
-  }).catch(function () { return {}; });
+    return urls;
+  }).catch(function () { delete _fbaImgUrlCache[s.shipment_id]; return {}; });
+  _fbaImgUrlCache[s.shipment_id] = p;
+  return p;
 }
 
 // Image URL → square JPEG data URL (white background, photo centred).
