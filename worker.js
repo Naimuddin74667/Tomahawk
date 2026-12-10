@@ -1039,8 +1039,13 @@ async function handleFbaGatepass(act, body, url, env, user) {
   const discSet = new Set(discRows.map(r => String(r.gatepass_code).toUpperCase()));
   // After a discard, a new gatepass needs a fresh externalRef — SK dedupes on it and
   // would otherwise hand back the discarded one. 1st discard → "-2", 2nd → "-3", …
-  const refSuffix = fac => { const n = discRows.filter(r => r.facility === fac).length; return n ? '-' + (n + 1) : ''; };
-  const ucGps = (await ucGatepassesLive(env, 'Amazon-FBA'))
+  const allUcGps = (await ucGatepassesLive(env, 'Amazon-FBA')).filter(g => fbaIdsInText(g.reference).includes(shipmentId) || String(g.gatepass_code).toUpperCase().indexOf(shipmentId) !== -1);
+  // Discarded codes per facility — ours (D1) plus any discarded straight in UC / by SK.
+  const discByFac = { G4: new Set(), E3: new Set() };
+  discRows.forEach(r => { if (discByFac[r.facility]) discByFac[r.facility].add(String(r.gatepass_code).toUpperCase()); });
+  allUcGps.forEach(g => { if (/^DISCARDED$/i.test(g.status || '')) { const f = g.facility === 'E3' ? 'E3' : 'G4'; discByFac[f].add(String(g.gatepass_code).toUpperCase()); } });
+  const refSuffix = fac => { const n = discByFac[fac].size; return n ? '-' + (n + 1) : ''; };
+  const ucGps = allUcGps
     .filter(g => fbaIdsInText(g.reference).includes(shipmentId))
     .filter(g => !/^(DISCARDED|CANCELLED)$/i.test(g.status || '') && !discSet.has(String(g.gatepass_code).toUpperCase()))
     .map(g => ({ code: g.gatepass_code, facility: g.facility, status: g.status, qty: g.quantity }));
