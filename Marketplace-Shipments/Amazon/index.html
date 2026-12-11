@@ -1971,7 +1971,46 @@ function fbaRowHtml(s) {
 function fbaRowActionsHtml(s) {
   var hasGp = s.gatepasses.length || (s.auto_gp && (s.auto_gp.g4_code || s.auto_gp.e3_code));
   if (!hasGp || !fbaIsOpen(s)) return '';
-  return '<button class="fba-pack-btn" onclick="event.stopPropagation();fbaPackSheet(\'' + fcEsc(s.shipment_id) + '\')" title="Download the Pack Sheet \u2014 A4 PDF for the packers">&#11015; Pack Sheet</button>';
+  var sid = fcEsc(s.shipment_id);
+  return '<button class="fba-pack-btn" onclick="event.stopPropagation();fbaPackSheet(\'' + sid + '\')" title="Download the Pack Sheet \u2014 A4 PDF for the packers">&#11015; Pack Sheet</button>' +
+    '<button class="fba-pack-btn" onclick="event.stopPropagation();fbaBoxLabels(\'' + sid + '\', this)" title="Download Amazon box labels \u2014 4x6 PDF, one per box">&#11015; Box Label</button>';
+}
+
+// Box Label button — Amazon's FBA box labels (4x6, one page per box) as a PDF,
+// fetched live through the Worker (SK's endpoint → Amazon SP-API).
+// If the box count can't be worked out from carton sizes, asks for it once.
+function fbaBoxLabels(shipmentId, btn, boxes) {
+  if (btn && btn.disabled) return;
+  var label = btn ? btn.innerHTML : '';
+  if (btn) { btn.disabled = true; btn.innerHTML = '&#8987; Fetching\u2026'; }
+  function done() { if (btn) { btn.disabled = false; btn.innerHTML = label; } }
+  var url = getWorkerBase() + '/?action=fbaBoxLabels&shipmentId=' + encodeURIComponent(shipmentId) + (boxes ? '&boxes=' + boxes : '');
+  fetch(url).then(function (r) {
+    var ct = r.headers.get('Content-Type') || '';
+    if (r.ok && ct.indexOf('application/pdf') !== -1) {
+      var n = r.headers.get('X-Box-Count');
+      return r.blob().then(function (b) {
+        var a = document.createElement('a');
+        a.href = URL.createObjectURL(b);
+        a.download = shipmentId + '_BoxLabels.pdf';
+        document.body.appendChild(a); a.click(); a.remove();
+        setTimeout(function () { URL.revokeObjectURL(a.href); }, 10000);
+        toast('Box labels downloaded' + (n ? ' \u2014 ' + n + ' boxes' : ''), 'ok');
+        done();
+      });
+    }
+    return r.json().catch(function () { return {}; }).then(function (d) {
+      done();
+      var err = (d && d.error) || ('HTTP ' + r.status);
+      if (/box count/i.test(err) && !boxes) {
+        var v = prompt('Box count not known for ' + shipmentId + '.\nHow many boxes?');
+        var nb = parseInt(v, 10);
+        if (nb > 0) return fbaBoxLabels(shipmentId, btn, nb);
+        return;
+      }
+      toast('Box labels: ' + err, 'err', 6000);
+    });
+  }).catch(function (e) { done(); toast('Box labels: ' + e.message, 'err', 6000); });
 }
 
 var _fbaDetailSid = null;

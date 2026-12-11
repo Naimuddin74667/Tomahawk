@@ -1491,6 +1491,7 @@ const ACTION_TIERS = {
   //   joined in. Read-only for the user; also refreshes the D1 history
   //   copy (fba_tracker) as a side effect.
   fbaTrackerList: 'viewer_read',
+  fbaBoxLabels: 'viewer_read', // FBA box labels PDF via SK's endpoint (read-only)
   // — Listing Control (/Listing-Control/) — VLDD tracker (30-Nov-2026) —
   lcVlddLoad: 'viewer_read', lcVlddTag: 'manager_up', lcVlddGpMark: 'manager_up', lcVlddGpCreate: 'manager_up',
   // Linkings review (01-Dec-2026): Amazon XDQP seller SKU ↔ UC SKU, battery check + confirm
@@ -4360,6 +4361,14 @@ export default {
           } catch (e) {
             return json({ ok: false, error: e.message, records: [] }, 502);
           }
+        }
+
+        // ── FBA BOX LABELS — one 4x6 label per box, PDF straight from Amazon
+        //    via SK's endpoint (team.tomahawk.tools, Dec 2026). Key is the
+        //    Worker secret SK_FBA_LABELS_KEY. Optional &boxes= overrides the
+        //    box count SK works out from carton sizes. See fbaBoxLabelsProxy.
+        if (action === 'fbaBoxLabels') {
+          return fbaBoxLabelsProxy(env, url);
         }
 
         // ── FBA TRACKER — all FBA inbound shipments from Amazon's API
@@ -15520,6 +15529,35 @@ async function g4gpUcLatest(env) {
     };
   });
   return { today, gatepasses };
+}
+
+// FBA box labels proxy (Dec 2026). Passes the PDF from SK's endpoint through
+// to the FBA Tracker's "Box Label" button. Errors come back as JSON {ok:false,error}.
+async function fbaBoxLabelsProxy(env, url) {
+  const key = env.SK_FBA_LABELS_KEY;
+  if (!key) return json({ ok: false, error: 'Box label key not set — add Worker secret SK_FBA_LABELS_KEY' }, 500);
+  const sid = String(url.searchParams.get('shipmentId') || url.searchParams.get('shipment_id') || '').trim().toUpperCase();
+  if (!/^FBA[0-9A-Z]{9}$/.test(sid)) return json({ ok: false, error: 'Valid FBA shipment ID required' }, 400);
+  const boxes = parseInt(url.searchParams.get('boxes') || '', 10);
+  const base = env.SK_FBA_LABELS_URL || 'https://team.tomahawk.tools/uc/g4-gatepasses/fba-box-labels';
+  const target = base + '?shipmentId=' + encodeURIComponent(sid) + (boxes > 0 && boxes < 1000 ? '&boxes=' + boxes : '');
+  let r;
+  try {
+    r = await fetch(target, { headers: { 'x-api-key': key, 'Accept': 'application/pdf, application/json' } });
+  } catch (e) { return json({ ok: false, error: 'Could not reach SK label API: ' + e.message }, 502); }
+  const ct = r.headers.get('Content-Type') || '';
+  if (r.ok && ct.indexOf('application/pdf') !== -1) {
+    return new Response(r.body, { status: 200, headers: {
+      'Access-Control-Allow-Origin': '*',
+      'Access-Control-Expose-Headers': 'X-Box-Count, X-Box-Count-Source, Content-Disposition',
+      'Content-Type': 'application/pdf',
+      'Content-Disposition': 'attachment; filename="' + sid + '_BoxLabels.pdf"',
+      'X-Box-Count': r.headers.get('X-Box-Count') || '',
+      'X-Box-Count-Source': r.headers.get('X-Box-Count-Source') || ''
+    } });
+  }
+  const d = await r.json().catch(() => null);
+  return json({ ok: false, error: (d && d.error) || ('SK label API: HTTP ' + r.status) }, r.ok ? 502 : r.status);
 }
 
 // SK's read-only UC gatepass lookup (team.tomahawk.tools, Nov 2026).
