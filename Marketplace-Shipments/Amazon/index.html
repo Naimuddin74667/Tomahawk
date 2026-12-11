@@ -1723,7 +1723,12 @@ function fbaChecks(s) {
   var out = [];
   var stage = fbaStage(s);
   // Closed shipments are old and done — always OK (5 Dec 2026)
-  if (stage === 'cancelled') return out;
+  if (stage === 'cancelled') {
+    // Cancelled (by Amazon or marked here) but a UC gatepass is still open →
+    // its stock stays blocked in UC until the gatepass is discarded.
+    if (s._cxOpenGp) out.push({ level: 'red', text: (s.manual_cancel ? 'Cancelled' : 'Amazon ' + (s.status === 'DELETED' ? 'deleted' : 'cancelled')) + ', gatepass still open \u2014 discard it in \u2699' });
+    return out;
+  }
   // Closed shipments are old and done — OK, except a short inward from 1 Dec 2026
   if (stage === 'closed') return out.concat(s._inIssues || []);
   var items = s.items || [];
@@ -1803,6 +1808,10 @@ function fbaLoad(live) {
         if (s._stage === 'created' || s._stage === 'transit') {
           s._bucket = !fbaHasGp(s) ? 'created' : !fbaGpClosed(s) ? 'notdisp' : 'transit';
         } else s._bucket = s._stage;
+        // Cancelled but gatepass still open (draft) → needs action, so it shows
+        // under Not Dispatched (cancelled shipments are otherwise only in All).
+        s._cxOpenGp = s._stage === 'cancelled' && fbaHasGp(s) && !fbaGpClosed(s);
+        if (s._cxOpenGp) s._bucket = 'notdisp';
         s._shipped = fbaSum(s.items || [], 'shipped');
         s._received = fbaSum(s.items || [], 'received');
         // Short Inward / Issues (11 Dec 2026) — shipments from 1 Dec 2026 on.
