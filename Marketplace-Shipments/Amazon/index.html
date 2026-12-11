@@ -1761,7 +1761,13 @@ function fbaChecks(s) {
   var hasBundle = items.some(function (it) { return it.stock && it.stock.bundle; });
   var gpOk = fbaGpConfirmed(s);
   if (gpOk) out.push({ level: 'ok', text: '\u2713 GP confirmed' });
-  if (!gpOk && s.gatepasses.length && !hasBundle && fbaGpQty(s) !== shipped) {
+  // Extra on gatepass (11 Dec 2026): a UC SKU on the gatepasses with more units
+  // than the shipment now needs — e.g. Amazon removed a product after the
+  // gatepass was made. Fix = edit the gatepass in UC; this re-reads it.
+  var extra = gpOk ? [] : fbaGpExtraLines(s);
+  if (extra.length) {
+    out.push({ level: 'amber', text: 'Extra on gatepass \u2014 ' + extra.map(function (x) { return x.sku + ' \u00d7' + fbaNum(x.qty); }).join(', ') + ' (remove in UC)' });
+  } else if (!gpOk && s.gatepasses.length && !hasBundle && fbaGpQty(s) !== shipped) {
     out.push({ level: 'amber', text: 'Gatepass qty ' + fbaNum(fbaGpQty(s)) + ' ≠ ' + fbaNum(shipped) });
   }
 
@@ -1945,6 +1951,25 @@ function fbaBuildNewDemand(rows) {
     });
   });
   _fbaNewDemand = d;
+}
+// UC SKUs on the shipment's gatepasses beyond what the shipment needs.
+// Need = direct lines + bundle parts (e.g. battery ×2 per kit). → [{sku, qty}]
+function fbaGpExtraLines(s) {
+  if (!s.gatepasses.length) return [];
+  var need = {}, onGp = {};
+  (s.items || []).forEach(function (it) {
+    var n = Number(it.shipped) || 0;
+    var kids = it.stock && it.stock.bundle && it.stock.children;
+    if (kids && kids.length) kids.forEach(function (k) { need[k.sku] = (need[k.sku] || 0) + n * (Number(k.qty) || 1); });
+    // a gatepass may also carry the bundle itself (not split) — that's fine too
+    if (kids && kids.length && it.uc_sku) need[it.uc_sku] = (need[it.uc_sku] || 0) + n;
+    else if (it.uc_sku) need[it.uc_sku] = (need[it.uc_sku] || 0) + n;
+  });
+  s.gatepasses.forEach(function (g) {
+    (g.items || []).forEach(function (it) { if (it.sku) onGp[it.sku] = (onGp[it.sku] || 0) + (Number(it.qty) || 0); });
+  });
+  return Object.keys(onGp).map(function (sku) { return { sku: sku, qty: onGp[sku] - (need[sku] || 0) }; })
+    .filter(function (x) { return x.qty > 0; });
 }
 function fbaIsOpen(s) { return s._stage === 'created' || s._stage === 'transit' || s._stage === 'fc'; }
 function fbaInView(s, view) {
