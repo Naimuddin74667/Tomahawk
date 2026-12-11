@@ -1646,6 +1646,9 @@ const ACTION_TIERS = {
   ccInwardPutawayDone: 'manager_up', ccInwardManualDone: 'manager_up', ccInwardCreatePo: 'manager_up', ccInwardRunBatch: 'admin_only',
   // SK's UC script — gated by the X-Health-Token header inside each handler (like rsv_ucClaim).
   ccin_ucClaim: 'public', ccin_ucReport: 'public',
+  // — CC outward gatepass (11-Dec-2026): Create GP on Approvals → SK's script makes the UC gatepass. —
+  ccGpList: 'viewer_read', ccGpCreate: 'manager_up', ccGpLink: 'manager_up', ccGpManualDone: 'manager_up',
+  ccgp_ucClaim: 'public', ccgp_ucReport: 'public',
   delhiveryApproveRefund: 'manager_up', // + handler allows only admins and 'shikhar' (always enforced)
   delhiveryMarkInProcess: 'manager_up', delhiveryCancelCase: 'admin_only',
   delhiveryRepairDone: 'manager_up', // Step 5 done (Repair done / Replacement ready) → unlocks Send back
@@ -2459,6 +2462,139 @@ export default {
           return json({ ok: true, status });
         }
         return json({ ok: false, error: 'Unknown CC inward action' }, 400);
+      }
+
+      // ══ CC OUTWARD GATEPASS (11-Dec-2026) ════════════════════════════════
+      // Every customer-care outward gets its UC gatepass from the Approvals page
+      // ("Outward / Gatepass" tab). Create GP puts the ticked outwards on one GP
+      // (CCG/DDMMYY-NN); SK's script claims it (ccgp_ucClaim), makes the gatepass in UC
+      // and reports the UC GP code (ccgp_ucReport) — same pattern as the CC inward PO.
+      // The UC GP code is written to delhivery_orders.gatepass_no, so Create Approval
+      // fetches it by Request ID on its own.
+      //   Repair → the same unit we inwarded, BAD inventory (its PO must be done in UC first)
+      //   Replacement → new unit, GOOD · FOC / Spare part → the spare part, GOOD · Refund → no GP
+      if (act && /^ccGp|^ccgp_/.test(act)) {
+        const b = body || {};
+        await ensureDelhiveryTable(env.DB);
+        await ensureCcInwardTables(env.DB);
+        await ensureCcGpTables(env.DB);
+        const who = async () => { const u = await resolveSession(request, env.DB); return (u && (u.display_name || u.username)) || 'unknown'; };
+
+        // ?pending=1 → outwards still needing a GP (with suggested SKU / Good-Bad) · ?done=1 → outwards with a GP
+        // ?batch=CCG/… → that GP's lines · ?batches=1 → last 30 GPs
+        if (act === 'ccGpList') {
+          const out = { ok: true };
+          if (url.searchParams.get('pending')) out.items = await ccGpPendingRows(env.DB);
+          if (url.searchParams.get('done')) out.done = await ccGpDoneRows(env.DB);
+          const bno = String(url.searchParams.get('batch') || '').trim();
+          if (bno) out.lines = (await env.DB.prepare('SELECT * FROM cc_gp_items WHERE gp_no = ? ORDER BY id').bind(bno).all()).results || [];
+          if (url.searchParams.get('batches')) out.batches = (await env.DB.prepare('SELECT * FROM cc_gp_batches ORDER BY created_at DESC LIMIT 30').all()).results || [];
+          return json(out);
+        }
+
+        // Create GP: body { rows: [{ row_id, uc_sku, qty }] } — Good/Bad and the checks come from the server.
+        if (act === 'ccGpCreate') {
+          const want = (Array.isArray(b.rows) ? b.rows : []).slice(0, 100);
+          if (!want.length) return json({ ok: false, error: 'Tick at least one outward' }, 400);
+          const pend = {}; (await ccGpPendingRows(env.DB)).forEach(r => { pend[r.row_id] = r; });
+          const lines = [];
+          for (const w of want) {
+            const p = pend[parseInt(w && w.row_id, 10)];
+            if (!p) return json({ ok: false, error: 'An outward is no longer waiting for a GP — reload the page' }, 409);
+            if (!p.ready) return json({ ok: false, error: (p.claim_id || p.order_id) + ': ' + p.wait }, 409);
+            const sku = String((w && w.uc_sku) || '').trim().slice(0, 120);
+            if (!sku) return json({ ok: false, error: (p.claim_id || p.order_id) + ': UC SKU required' }, 400);
+            const qty = Math.max(1, Math.min(50, parseInt(w && w.qty, 10) || 1));
+            lines.push(Object.assign({}, p, { uc_sku: sku, qty }));
+          }
+          const ist = new Date(Date.now() + 330 * 60000), p2 = n => String(n).padStart(2, '0');
+          const prefix = 'CCG/' + p2(ist.getUTCDate()) + p2(ist.getUTCMonth() + 1) + String(ist.getUTCFullYear()).slice(2) + '-';
+          const last = await env.DB.prepare('SELECT gp_no FROM cc_gp_batches WHERE gp_no LIKE ? ORDER BY gp_no DESC LIMIT 1').bind(prefix + '%').first();
+          const no = prefix + p2(last ? (parseInt(String(last.gp_no).slice(prefix.length), 10) || 0) + 1 : 1);
+          const by = await who(), qty = lines.reduce((s, l) => s + l.qty, 0);
+          await env.DB.batch([
+            env.DB.prepare("INSERT INTO cc_gp_batches (gp_no, unit_count, total_qty, uc_status, uc_requested_at, created_by) VALUES (?, ?, ?, 'queued', datetime('now'), ?)").bind(no, lines.length, qty, by),
+            ...lines.map(l => env.DB.prepare('INSERT INTO cc_gp_items (gp_no, row_id, order_id, claim_id, case_type, uc_sku, qty, inv_type, name, added_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+              .bind(no, l.row_id, l.order_id, l.claim_id || null, l.case_type, l.uc_sku, l.qty, l.inv_type, l.name || '', by))
+          ]);
+          return json({ ok: true, gp_no: no, units: lines.length, qty, by, items: lines });
+        }
+
+        // GP already made by hand in UC (older outwards) → link its code; FOC / Spare part may say 'Not needed'.
+        if (act === 'ccGpLink') {
+          const id = parseInt(b.row_id, 10), gp = String(b.gp || '').trim().slice(0, 40);
+          const p = (await ccGpPendingRows(env.DB)).filter(r => r.row_id === id)[0];
+          if (!p) return json({ ok: false, error: 'This outward is not waiting for a GP' }, 409);
+          if (!gp) return json({ ok: false, error: 'Type the UC gatepass no.' }, 400);
+          if (/^not needed$/i.test(gp) && !/^(FOC|Spare part)$/.test(p.case_type)) return json({ ok: false, error: '"Not needed" is only for FOC / spare parts' }, 400);
+          await env.DB.prepare("UPDATE delhivery_orders SET gatepass_no = ? WHERE id = ? AND COALESCE(TRIM(gatepass_no), '') = ''").bind(/^not needed$/i.test(gp) ? 'Not needed' : gp, id).run();
+          return json({ ok: true });
+        }
+
+        // Failed / partial GP finished by hand in UC → mark done and save the UC GP code on its outwards.
+        if (act === 'ccGpManualDone') {
+          const no = String(b.gp_no || '').trim(), code = String(b.uc_gp_code || '').trim().slice(0, 60), u = await who();
+          if (!code) return json({ ok: false, error: 'Type the UC gatepass no.' }, 400);
+          const res = await env.DB.prepare(
+            "UPDATE cc_gp_batches SET uc_status = 'pushed', uc_gp_code = ?, uc_pushed_at = COALESCE(uc_pushed_at, datetime('now')), " +
+            "uc_message = TRIM(COALESCE(uc_message, '') || ' · Finished by hand in UC by ' || ? || ' on ' || datetime('now')) WHERE gp_no = ? AND uc_status IN ('partial', 'failed')"
+          ).bind(code, u, no).run();
+          if (!res.meta || !res.meta.changes) return json({ ok: false, error: 'Only a partial or failed GP can be marked done' }, 409);
+          await ccGpWriteBack(env.DB, no, code);
+          return json({ ok: true });
+        }
+
+        // SK's script: hand out queued GPs (max 5), each marked 'pushing' in the same step.
+        if (act === 'ccgp_ucClaim') {
+          if (!healthTokenOk(request, env)) return json({ ok: false, error: 'Invalid or missing health token' }, 401);
+          const rows = (await env.DB.prepare("SELECT * FROM cc_gp_batches WHERE uc_status = 'queued' OR (uc_status = 'pushing' AND uc_claimed_at < datetime('now', '-15 minutes')) ORDER BY created_at LIMIT 5").all()).results || [];
+          const out = [];
+          for (const r of rows) {
+            const upd = await env.DB.prepare("UPDATE cc_gp_batches SET uc_status = 'pushing', uc_claimed_at = datetime('now') WHERE gp_no = ? AND uc_status = ?").bind(r.gp_no, r.uc_status).run();
+            if (!upd.meta || !upd.meta.changes) continue;
+            const items = (await env.DB.prepare('SELECT row_id, order_id, claim_id, case_type, uc_sku, qty, inv_type FROM cc_gp_items WHERE gp_no = ? ORDER BY id').bind(r.gp_no).all()).results || [];
+            // GP lines: one per SKU + inventory type (qty summed); Request IDs go in the remark.
+            const lines = {};
+            items.forEach(it => {
+              const k = it.uc_sku + '|' + it.inv_type;
+              const L = lines[k] || (lines[k] = { sku: it.uc_sku, qty: 0, inventory_type: it.inv_type === 'BAD' ? 'BAD_INVENTORY' : 'GOOD_INVENTORY', request_ids: [] });
+              L.qty += it.qty; L.request_ids.push(it.claim_id || it.order_id);
+            });
+            const reqIds = [...new Set(items.map(it => it.claim_id || it.order_id))];
+            out.push({
+              gp_no: r.gp_no,
+              gatepass_type: 'NON_RETURNABLE',
+              facility_code: 'industrialtoolsandhardware',   // E3 — always
+              to_party_code: CC_GP_TO_PARTY,
+              reference: r.gp_no,
+              remarks: ('CC Outward ' + r.gp_no + ' - ' + reqIds.join(', ')).slice(0, 500),
+              lines: Object.values(lines),                   // [{ sku, qty, inventory_type, request_ids }]
+              units: items,                                  // per outward, for reference
+              uc_gp_code: r.uc_gp_code || null               // set when a retry must continue an existing UC GP
+            });
+          }
+          return json({ ok: true, gatepasses: out });
+        }
+
+        // SK's script: report. body { gp_no, ok, uc_gp_code, message, failed_items:[{sku,qty,error}] }
+        if (act === 'ccgp_ucReport') {
+          if (!healthTokenOk(request, env)) return json({ ok: false, error: 'Invalid or missing health token' }, 401);
+          const no = String(b.gp_no || '').trim();
+          if (!no || typeof b.ok !== 'boolean') return json({ ok: false, error: 'gp_no and ok (true/false) required' }, 400);
+          const code = b.uc_gp_code ? String(b.uc_gp_code).trim().slice(0, 60) : null;
+          const failed = (Array.isArray(b.failed_items) ? b.failed_items : []).map(f => ({
+            sku: String((f && f.sku) || ''), qty: parseInt(f && f.qty, 10) || 0, error: String((f && f.error) || '').slice(0, 1000) })).filter(f => f.sku);
+          const status = b.ok && code && !failed.length ? 'pushed' : code ? 'partial' : 'failed';
+          const res = await env.DB.prepare(
+            "UPDATE cc_gp_batches SET uc_status = ?, uc_message = ?, uc_failed_json = ?, uc_gp_code = COALESCE(?, uc_gp_code), " +
+            "uc_pushed_at = CASE WHEN ? = 'pushed' THEN datetime('now') ELSE uc_pushed_at END WHERE gp_no = ? AND uc_status = 'pushing'"
+          ).bind(status, String(b.message || (status === 'failed' ? 'Push failed (no error text returned)' : '')).slice(0, 4000),
+                 failed.length ? JSON.stringify(failed) : null, code, status, no).run();
+          if (!res.meta || !res.meta.changes) return json({ ok: false, error: 'GP not found or not pushing' }, 409);
+          if (status === 'pushed' && code) await ccGpWriteBack(env.DB, no, code);
+          return json({ ok: true, status });
+        }
+        return json({ ok: false, error: 'Unknown CC gatepass action' }, 400);
       }
 
       // ── CUSTOMER CARE OPEN CHECK — used by Chat Bot V1 (Zoho GC webhook) ──
@@ -14064,6 +14200,108 @@ async function ensureUcSkuCacheTable(DB) {
 // One row per submitted returns slip. items_json = [{ sku, qty }] with
 // repeated SKUs already merged (that's exactly what the CSV contains).
 // ══════════════════════════════════════════════════════════════════
+// ══ CC OUTWARD GATEPASS (11-Dec-2026) ═══════════════════════════════════
+// cc_gp_batches = one UC gatepass (gp_no CCG/DDMMYY-NN) made by SK's script;
+// cc_gp_items = the outwards on it (row_id = delhivery_orders.id).
+// UC party for customer-care gatepasses — SK confirms / creates it in UC.
+const CC_GP_TO_PARTY = 'CustomerCare';
+async function ensureCcGpTables(DB) {
+  await DB.prepare(`CREATE TABLE IF NOT EXISTS cc_gp_batches (
+    gp_no           TEXT PRIMARY KEY,   -- CCG/DDMMYY-NN (also the UC GP reference)
+    created_at      TEXT DEFAULT (datetime('now')),
+    unit_count      INTEGER DEFAULT 0,
+    total_qty       INTEGER DEFAULT 0,
+    uc_status       TEXT,               -- queued | pushing | partial | pushed | failed
+    uc_requested_at TEXT, uc_claimed_at TEXT, uc_pushed_at TEXT,
+    uc_message      TEXT, uc_failed_json TEXT,
+    uc_gp_code      TEXT,               -- gatepass code as created in UC (GP-26-…)
+    created_by      TEXT
+  )`).run();
+  await DB.prepare(`CREATE TABLE IF NOT EXISTS cc_gp_items (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    gp_no      TEXT NOT NULL,
+    row_id     INTEGER NOT NULL,        -- delhivery_orders.id of the outward
+    order_id   TEXT, claim_id TEXT, case_type TEXT, name TEXT,
+    uc_sku     TEXT NOT NULL,
+    qty        INTEGER NOT NULL DEFAULT 1,
+    inv_type   TEXT NOT NULL,           -- GOOD | BAD
+    added_by   TEXT,
+    created_at TEXT DEFAULT (datetime('now'))
+  )`).run();
+}
+
+// Same type rule as the Approvals page typeOf()
+function ccGpType(r) {
+  if (r.direction === 'reverse' && !r.handed_over_at) return 'Refund';
+  if (r.direction === 'reverse') return /replac/i.test(r.job_type || '') ? 'Collected · Replacement' : 'Collected · Repair';
+  const t = String(r.job_type || '').toLowerCase(), p = String(r.order_id || '').toUpperCase().split('-')[0];
+  if (/spare/.test(t)) return 'Spare part';
+  if (/repair/.test(t) || p === 'FRPR' || p === 'RPR') return 'Repair';
+  if (/replace/.test(t) || p === 'FRPL' || p === 'RPL' || p === 'REP') return 'Replacement';
+  if (t === 'foc' || p === 'FOC') return 'FOC';
+  return 'Other';
+}
+
+// Outwards (from 01-Dec-2026) with no gatepass yet and not on a portal GP — refunds never need one.
+// Each comes with its suggested UC SKU / Good-Bad and whether it can go on a GP now.
+async function ccGpPendingRows(DB) {
+  const rows = (await DB.prepare(
+    "SELECT * FROM delhivery_orders WHERE delhivery_ok = 1 AND cancelled_at IS NULL AND COALESCE(track_stage, '') <> 'Cancelled' " +
+    "AND (COALESCE(direction, 'forward') = 'forward' OR (direction = 'reverse' AND handed_over_at IS NOT NULL)) " +
+    "AND COALESCE(TRIM(gatepass_no), '') = '' " +
+    "AND (CASE WHEN direction = 'reverse' THEN datetime(handed_over_at) ELSE created_at END) >= '2026-11-30 18:30:00' " +
+    "AND id NOT IN (SELECT row_id FROM cc_gp_items) ORDER BY created_at"
+  ).all()).results || [];
+  // The returned unit of each request (its CC inward + PO status) — matched like the approval sheet
+  const keys = [...new Set(rows.flatMap(r => [r.claim_id, r.linked_order_id, r.order_id, r.prev_order_id]).filter(Boolean))];
+  const inw = {};
+  for (let i = 0; i < keys.length; i += 45) {
+    const part = keys.slice(i, i + 45), q = part.map(() => '?').join(',');
+    const rs = (await DB.prepare('SELECT i.order_id, i.claim_id, i.uc_sku, i.inv_type, i.batch_no, bt.uc_status FROM cc_inward_items i LEFT JOIN cc_inward_batches bt ON bt.batch_no = i.batch_no ' +
+      'WHERE i.claim_id IN (' + q + ') OR i.order_id IN (' + q + ')').bind(...part, ...part).all()).results || [];
+    rs.forEach(x => { if (x.claim_id) inw[x.claim_id] = x; inw[x.order_id] = x; });
+  }
+  return rows.map(r => {
+    const type = ccGpType(r);
+    if (type === 'Refund') return null;
+    let sh = {}; try { sh = (JSON.parse(r.payload_json || '{}').shipments || [])[0] || {}; } catch (e) {}
+    const booked = String(sh.products_desc || '').replace(/^[A-Za-z ]+\s-\s/, '').split(' - ')[0].trim();
+    const u = inw[r.claim_id] || inw[r.linked_order_id] || inw[r.order_id] || inw[r.prev_order_id] || null;
+    const repair = /Repair/.test(type), spare = type === 'FOC' || type === 'Spare part';
+    let ready = true, wait = '';
+    if (repair && !u) { ready = false; wait = 'Returned unit not inwarded yet (mark Received on the Dashboard)'; }
+    else if (repair && !u.batch_no) { ready = false; wait = 'Returned unit not on a PO yet — Create PO first'; }
+    else if (repair && u.uc_status !== 'pushed') { ready = false; wait = 'PO ' + u.batch_no + ' not done in UC yet'; }
+    return {
+      row_id: r.id, order_id: r.order_id, claim_id: r.claim_id || null, name: sh.name || '', case_type: type,
+      booked_sku: booked, booked_qty: parseInt(sh.quantity, 10) || 1, out_at: r.direction === 'reverse' ? r.handed_over_at : r.created_at,
+      uc_sku: repair ? (u ? u.uc_sku : '') : spare ? '' : ((u && u.uc_sku) || booked),   // FOC / spare: team types the spare-part SKU
+      inv_type: repair ? 'BAD' : 'GOOD', po_no: u ? u.batch_no : null, ready, wait
+    };
+  }).filter(Boolean);
+}
+
+// Outwards that have a GP: made here (any status) or linked by hand — newest first.
+async function ccGpDoneRows(DB) {
+  const portal = (await DB.prepare('SELECT i.*, b.uc_status, b.uc_gp_code, b.uc_message, b.created_at AS gp_at, b.created_by FROM cc_gp_items i JOIN cc_gp_batches b ON b.gp_no = i.gp_no ORDER BY b.created_at DESC, i.id LIMIT 500').all()).results || [];
+  const hand = (await DB.prepare(
+    "SELECT id, order_id, claim_id, job_type, direction, handed_over_at, created_at, gatepass_no, payload_json FROM delhivery_orders WHERE delhivery_ok = 1 " +
+    "AND COALESCE(TRIM(gatepass_no), '') <> '' AND created_at >= '2026-11-30 18:30:00' AND id NOT IN (SELECT row_id FROM cc_gp_items) ORDER BY created_at DESC LIMIT 500"
+  ).all()).results || [];
+  return portal.map(x => ({ row_id: x.row_id, order_id: x.order_id, claim_id: x.claim_id, name: x.name, case_type: x.case_type, uc_sku: x.uc_sku, qty: x.qty, inv_type: x.inv_type,
+      gp_no: x.gp_no, uc_gp_code: x.uc_gp_code, uc_status: x.uc_status, uc_message: x.uc_message, gp_at: x.gp_at, by: x.created_by, source: 'portal' }))
+    .concat(hand.map(r => { let sh = {}; try { sh = (JSON.parse(r.payload_json || '{}').shipments || [])[0] || {}; } catch (e) {}
+      return { row_id: r.id, order_id: r.order_id, claim_id: r.claim_id, name: sh.name || '', case_type: ccGpType(r),
+        uc_sku: String(sh.products_desc || '').replace(/^[A-Za-z ]+\s-\s/, '').split(' - ')[0], qty: parseInt(sh.quantity, 10) || 1, inv_type: null,
+        gp_no: null, uc_gp_code: r.gatepass_no, uc_status: 'linked', gp_at: r.created_at, source: 'hand' }; }));
+}
+
+// UC GP code → gatepass_no of every outward on that GP (Create Approval reads it from there)
+async function ccGpWriteBack(DB, gpNo, code) {
+  await DB.prepare("UPDATE delhivery_orders SET gatepass_no = ? WHERE id IN (SELECT row_id FROM cc_gp_items WHERE gp_no = ?) AND (COALESCE(TRIM(gatepass_no), '') = '' OR gatepass_no = ?)")
+    .bind(code, gpNo, gpNo).run();
+}
+
 // ══ CC INWARD (05-Dec-2026) ═══════════════════════════════════════════
 // Units received back from customers (Customer Care "Received") wait in
 // cc_inward_items; Create PO on Approvals puts the ticked ones on one daily batch
