@@ -572,7 +572,7 @@ html .site-header { background: var(--tmh-bg); }
 #tab-fba .ro-stat-card[data-view="transit"]{--c:#a78bfa}
 #tab-fba .ro-stat-card[data-view="fc"]{--c:#2dd4bf}
 #tab-fba .ro-stat-card[data-view="open"]{--c:#f59e0b}
-#tab-fba .ro-stat-card[data-view="closed"]{--c:#6dc87a}
+#tab-fba .ro-stat-card[data-view="short"]{--c:#ff6b6b}
 #tab-fba .ro-stat-card[data-view="all"]{--c:#9aa0ab}
 #tab-fba .ro-stat-card:hover{transform:translateY(-1px);border-color:var(--c)}
 #tab-fba .ro-stat-card.is-active-view{border-color:var(--c);box-shadow:0 0 0 1px var(--c),0 6px 18px color-mix(in srgb,var(--c) 18%,transparent)}
@@ -983,8 +983,8 @@ html .site-header { background: var(--tmh-bg); }
         <div class="ro-stat-card" data-view="open" onclick="fbaSetView('open')" title="Created + In Transit + At FC">
           <div class="ro-stat-label">Open</div><div class="ro-stat-value" id="fbaStat-open">&ndash;</div><div class="ro-stat-sub">not yet closed</div>
         </div>
-        <div class="ro-stat-card" data-view="closed" onclick="fbaSetView('closed')" title="Amazon status CLOSED">
-          <div class="ro-stat-label">Closed</div><div class="ro-stat-value" id="fbaStat-closed" style="color:#6dc87a">&ndash;</div><div class="ro-stat-sub">receiving finished</div>
+        <div class="ro-stat-card" data-view="short" onclick="fbaSetView('short')" title="Closed by Amazon with less received than shipped (shipments from 1 Dec 2026). Closed shipments with no shortage are under All.">
+          <div class="ro-stat-label">Short Inward</div><div class="ro-stat-value" id="fbaStat-short" style="color:#ff6b6b">&ndash;</div><div class="ro-stat-sub">closed, received less</div>
         </div>
         <div class="ro-stat-card" data-view="all" onclick="fbaSetView('all')" title="Every shipment, including CANCELLED / DELETED">
           <div class="ro-stat-label">All</div><div class="ro-stat-value" id="fbaStat-all">&ndash;</div><div class="ro-stat-sub">incl. cancelled</div>
@@ -1723,7 +1723,12 @@ function fbaChecks(s) {
   var out = [];
   var stage = fbaStage(s);
   // Closed shipments are old and done — always OK (5 Dec 2026)
-  if (stage === 'cancelled' || stage === 'closed') return out;
+  if (stage === 'cancelled') return out;
+  // Closed shipments are old and done — OK, except a short inward from 1 Dec 2026
+  if (stage === 'closed') {
+    if (s._shortIn) out.push({ level: 'red', text: 'Received short by ' + fbaNum(s._shipped - s._received) });
+    return out;
+  }
   var items = s.items || [];
   var shipped = fbaSum(items, 'shipped'), received = fbaSum(items, 'received');
 
@@ -1798,6 +1803,9 @@ function fbaLoad(live) {
         } else s._bucket = s._stage;
         s._shipped = fbaSum(s.items || [], 'shipped');
         s._received = fbaSum(s.items || [], 'received');
+        // Short Inward (11 Dec 2026): Amazon CLOSED but received < shipped,
+        // only for shipments from 1 Dec 2026 on (older ones are settled).
+        s._shortIn = s._stage === 'closed' && s._received < s._shipped && fbaShipDate(s) >= FBA_SHORT_FROM;
         s._checks = fbaChecks(s);
         s._search = [s.shipment_id, s.shipment_name, s.destination_fc, s.status]
           .concat((s.items || []).map(function (it) { return it.seller_sku + ' ' + it.uc_sku + ' ' + it.fnsku; }))
@@ -1848,10 +1856,21 @@ if (document.fonts && document.fonts.ready) document.fonts.ready.then(function (
 function fbaSetView(view) { _fbaView = view; _fbaPage = 1; fbaRender(); }
 function fbaGoToPage(p) { _fbaPage = p; fbaRender(); }
 
+// Short Inward starts from this date (YYYY-MM-DD).
+var FBA_SHORT_FROM = '2026-12-01';
+// Shipment date for Short Inward: FC appointment date, else the date in the
+// shipment name "FBA STA (08/12/2026 19:18)…". Returns 'YYYY-MM-DD' or ''.
+function fbaShipDate(s) {
+  var a = s.appointment;
+  if (a && a.start) { var d = new Date(a.start); if (!isNaN(d)) return d.toISOString().slice(0, 10); }
+  var m = String(s.shipment_name || '').match(/(\d{2})\/(\d{2})\/(\d{4})/);
+  return m ? m[3] + '-' + m[2] + '-' + m[1] : '';
+}
 function fbaIsOpen(s) { return s._stage === 'created' || s._stage === 'transit' || s._stage === 'fc'; }
 function fbaInView(s, view) {
   if (view === 'all') return true; // the only view that shows cancelled shipments
   if (view === 'open') return fbaIsOpen(s);
+  if (view === 'short') return !!s._shortIn;
   return s._bucket === view; // created / notdisp / transit / fc / closed
 }
 
@@ -1859,7 +1878,7 @@ function fbaRender() {
   var q = ((document.getElementById('fbaSearch') || {}).value || '').trim().toLowerCase();
   var base = q ? _fbaRows.filter(function (s) { return s._search.indexOf(q) !== -1; }) : _fbaRows;
 
-  ['created', 'notdisp', 'transit', 'fc', 'open', 'closed', 'all'].forEach(function (v) {
+  ['created', 'notdisp', 'transit', 'fc', 'open', 'short', 'all'].forEach(function (v) {
     var el = document.getElementById('fbaStat-' + v);
     if (el) el.textContent = base.filter(function (s) { return fbaInView(s, v); }).length;
   });
