@@ -1979,33 +1979,7 @@ function fbaRowActionsHtml(s) {
 
 // Product Label button — Amazon's FNSKU product labels (one per unit shipped,
 // 50x25mm thermal) as a PDF, live through the Worker (SK's endpoint → SP-API
-// createMarketplaceItemLabels). No cropping — Amazon's thermal format fits as-is.
-// A4 sheet for product labels: places Amazon's 50x25mm thermal labels on
-// standard A4 sticker sheets — 4 columns x 11 rows = 44 labels per page
-// (48.5 x 25.4mm stickers, the common "A4 44-up" sheet). Done here in the
-// browser with pdf-lib, so it needs nothing extra from SK.
-var FBA_A4 = { cols: 4, rows: 11, wMm: 48.5, hMm: 25.4, leftMm: 8, topMm: 8.8 };
-async function fbaTileLabelsA4(bytes) {
-  var mm = 72 / 25.4;
-  var src = await PDFLib.PDFDocument.load(bytes);
-  var out = await PDFLib.PDFDocument.create();
-  var pages = await out.embedPages(src.getPages());
-  var per = FBA_A4.cols * FBA_A4.rows, page = null;
-  var cellW = FBA_A4.wMm * mm, cellH = FBA_A4.hMm * mm, pageH = 297 * mm;
-  pages.forEach(function (ep, i) {
-    var k = i % per;
-    if (k === 0) page = out.addPage([210 * mm, pageH]);
-    var col = k % FBA_A4.cols, row = Math.floor(k / FBA_A4.cols);
-    // Fit the label inside the sticker without stretching, centred
-    var sc = Math.min(cellW / ep.width, cellH / ep.height);
-    var w = ep.width * sc, h = ep.height * sc;
-    var x = FBA_A4.leftMm * mm + col * cellW + (cellW - w) / 2;
-    var y = pageH - FBA_A4.topMm * mm - (row + 1) * cellH + (cellH - h) / 2;
-    page.drawPage(ep, { x: x, y: y, width: w, height: h });
-  });
-  return new Blob([await out.save()], { type: 'application/pdf' });
-}
-
+// createMarketplaceItemLabels). format: single (50x25mm thermal) or a4 (21/page, made by SK). No cropping.
 // Small pick-list under the Product Label button: Single (thermal) or A4 sheet.
 function fbaItemLabelMenu(shipmentId, btn) {
   var old = document.getElementById('fba-il-menu');
@@ -2024,7 +1998,7 @@ function fbaItemLabelMenu(shipmentId, btn) {
     m.appendChild(b);
   }
   item('single', 'Single label', '50 \u00d7 25mm thermal, 1 per page');
-  item('a4', 'A4 sheet', '44 per page (4 \u00d7 11, 48.5 \u00d7 25.4mm)');
+  item('a4', 'A4 sheet', '21 labels per page, office printer');
   document.body.appendChild(m);
   setTimeout(function () {
     document.addEventListener('click', function close(e) {
@@ -2039,16 +2013,12 @@ function fbaItemLabels(shipmentId, btn, format) {
   var label = btn ? btn.innerHTML : '';
   if (btn) { btn.disabled = true; btn.innerHTML = '&#8987; Fetching\u2026'; }
   function done() { if (btn) { btn.disabled = false; btn.innerHTML = label; } }
-  fetch(getWorkerBase() + '/?action=fbaItemLabels&shipmentId=' + encodeURIComponent(shipmentId)).then(function (r) {
+  fetch(getWorkerBase() + '/?action=fbaItemLabels&shipmentId=' + encodeURIComponent(shipmentId) + '&format=' + format).then(function (r) {
     var ct = r.headers.get('Content-Type') || '';
     if (r.ok && ct.indexOf('application/pdf') !== -1) {
       var n = r.headers.get('X-Label-Count');
       var skipped = r.headers.get('X-Skipped-Skus');
-      return r.arrayBuffer().then(function (buf) {
-        if (format !== 'a4') return new Blob([buf], { type: 'application/pdf' });
-        if (btn) btn.innerHTML = '&#9986; Making A4\u2026';
-        return fbaTileLabelsA4(new Uint8Array(buf));
-      }).then(function (b) {
+      return r.blob().then(function (b) {
         if (skipped) toast('Amazon labels these itself (skipped): ' + skipped, 'err');
         var a = document.createElement('a');
         a.href = URL.createObjectURL(b);
