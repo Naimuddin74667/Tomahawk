@@ -881,11 +881,13 @@ async function ensureFbaGpTable(DB) {
 
 // Qty per facility+SKU from our own recent pushes that UC/the mirror may
 // not reflect yet (in flight, or pushed in the last 30 min).
-async function fbaGpRecentReserved(DB, excludeShipment) {
+// inFlightOnly = true when stock is LIVE from UC: finished pushes are already
+// out of UC's available qty, so only pushes still running are subtracted.
+async function fbaGpRecentReserved(DB, excludeShipment, inFlightOnly) {
   const rows = ((await DB.prepare(
     `SELECT shipment_id, status, g4_code, e3_code, plan_json FROM fba_gp_push
-     WHERE shipment_id != ? AND (status = 'pushing' OR updated_at > datetime('now', '-30 minutes'))`
-  ).bind(excludeShipment || '').all()).results || []);
+     WHERE shipment_id != ? AND (status = 'pushing' OR (? = 0 AND updated_at > datetime('now', '-30 minutes')))`
+  ).bind(excludeShipment || '', inFlightOnly ? 1 : 0).all()).results || []);
   const res = { G4: {}, E3: {} };
   rows.forEach(r => {
     let plan = [];
@@ -896,6 +898,30 @@ async function fbaGpRecentReserved(DB, excludeShipment) {
     });
   });
   return res;
+}
+
+// LIVE UC stock for a few SKUs via SK's read-only lookup (Dec 2026):
+//   GET team.tomahawk.tools/uc/g4-gatepasses/inventory?skus=A,B
+//   → { ok, at, rows:[{ sku, G4, E3 }] }  (G4/E3 = available qty)
+// Same key as the gatepass lookup. Returns { at, map } or null if the lookup
+// isn't set up / fails — callers then fall back to the Supabase copy.
+async function ucInventoryLive(env, skus) {
+  const key = env.SK_UC_GP_KEY || env.G4_KEY;
+  if (!key || !skus.length) return null;
+  const base = env.SK_UC_INV_URL || 'https://team.tomahawk.tools/uc/g4-gatepasses/inventory';
+  try {
+    const map = new Map(); let at = '';
+    for (let i = 0; i < skus.length; i += 50) {
+      const r = await fetch(base + '?skus=' + skus.slice(i, i + 50).map(encodeURIComponent).join(','), {
+        headers: { 'Authorization': 'Bearer ' + key, 'x-api-key': key, 'Accept': 'application/json' }
+      });
+      const d = await r.json().catch(() => null);
+      if (!d || !d.ok || !Array.isArray(d.rows)) return null;
+      d.rows.forEach(x => map.set(x.sku, { G4: Number(x.G4) || 0, E3: Number(x.E3) || 0 }));
+      at = d.at || at || new Date().toISOString();
+    }
+    return { at, map };
+  } catch (e) { return null; }
 }
 
 // Pure split for one SKU — kept separate so it's easy to read and test.
@@ -931,7 +957,6 @@ async function fbaGpBuildPlan(env, shipmentId) {
     if (!bundleOf.has(b.parent_sku)) bundleOf.set(b.parent_sku, []);
     bundleOf.get(b.parent_sku).push({ sku: b.child_sku, qty: Number(b.quantity_per_unit) || 1 });
   });
-  const reserved = await fbaGpRecentReserved(env.DB, shipmentId);
 
   const need = new Map();   // UC simple SKU -> { qty, from: [Amazon SKUs] }
   const hold = [];          // { amazon_sku, sku, qty, reason }
@@ -951,6 +976,13 @@ async function fbaGpBuildPlan(env, shipmentId) {
     });
   });
 
+  // Stock: LIVE from UC when SK's lookup answers, else the Supabase copy.
+  const live = await ucInventoryLive(env, [...need.keys()]);
+  const reserved = await fbaGpRecentReserved(env.DB, shipmentId, !!live);
+  const stockInfo = live
+    ? { source: 'live', at: live.at }
+    : { source: 'copy', at: (invData && invData.syncedAt) || '' };
+
   const plan = [];          // one row per UC simple SKU
   need.forEach((n, sku) => {
     const st = stockOf.get(sku);
@@ -958,8 +990,9 @@ async function fbaGpBuildPlan(env, shipmentId) {
     if (!st) return hold.push({ amazon_sku: from, sku, qty: n.qty, reason: 'SKU not found in UC' });
     if (st.enabled === false) return hold.push({ amazon_sku: from, sku, qty: n.qty, reason: 'SKU disabled in UC' });
     const ppc = /^\d+$/.test(String(st.piecesPerCarton || '')) ? Number(st.piecesPerCarton) : 0;
-    const g4Free = (Number(st.G4_stock) || 0) - (reserved.G4[sku] || 0);
-    const e3Free = (Number(st.E3_stock) || 0) - (reserved.E3[sku] || 0);
+    const lv = live && live.map.get(sku);
+    const g4Free = (lv ? lv.G4 : (Number(st.G4_stock) || 0)) - (reserved.G4[sku] || 0);
+    const e3Free = (lv ? lv.E3 : (Number(st.E3_stock) || 0)) - (reserved.E3[sku] || 0);
     // No Qty/Box in UC:
     //   • G4 has stock → BLOCK: add Qty/Box in UC first (else we'd skip usable cartons)
     //   • G4 has none  → go straight to E3 for loose pieces (rest on Hold)
@@ -975,7 +1008,7 @@ async function fbaGpBuildPlan(env, shipmentId) {
   const sum = k => plan.reduce((t, p) => t + p[k], 0);
   return {
     shipment: { id: ship.shipment_id, name: ship.shipment_name, status: ship.shipment_status, fc: ship.destination_fc },
-    plan, hold, blockers,
+    plan, hold, blockers, stock: stockInfo,
     totals: { need: sum('need') + hold.filter(h => !plan.some(p => p.sku === h.sku)).reduce((t, h) => t + h.qty, 0),
               g4: sum('g4'), e3: sum('e3'), hold: hold.reduce((t, h) => t + h.qty, 0) },
     // Compared on Create so the push matches exactly what was reviewed.

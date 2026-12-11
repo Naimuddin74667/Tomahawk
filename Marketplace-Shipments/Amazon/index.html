@@ -2782,6 +2782,20 @@ function fbaPdfPhoto(doc, dataUrl, x, y, w, h) {
 // ══════════════════════════════════════════════════════════════════
 var _fbaGp = null; // the plan currently on screen
 
+// "Stock: live from UC" / "Stock as of 11:32 (copy)" line in Create Gatepass.
+// A copy older than 20 min turns amber, so a stale split is easy to spot.
+function fbaGpStockNote(st) {
+  if (!st) return '';
+  var t = st.at ? new Date(String(st.at).replace(' ', 'T').replace(/([+-]\d\d)$/, '$1:00')) : null;
+  var hhmm = t && !isNaN(t) ? t.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' }) : '';
+  if (st.source === 'live') return '<div class="fba-chip ok" style="display:inline-block;margin-bottom:.7rem">&#9679; Stock: live from UC' + (hhmm ? ' (' + hhmm + ')' : '') + '</div>';
+  var mins = t && !isNaN(t) ? Math.round((Date.now() - t) / 60000) : null;
+  var old = mins != null && mins > 20;
+  return '<div class="fba-chip ' + (old ? 'amber' : '') + '" style="display:inline-block;white-space:normal;margin-bottom:.7rem;' + (old ? '' : 'color:var(--muted);background:var(--bg-hover)') + '">' +
+    'Stock as of ' + (hhmm || '?') + (mins != null ? ' (' + mins + ' min ago, copy)' : ' (copy)') +
+    (old ? ' \u2014 may be out of date; recent putaways may be missing' : '') + '</div>';
+}
+
 function fbaGpOpen(shipmentId) {
   _fbaGp = null;
   document.getElementById('fbaGpTitle').textContent = shipmentId;
@@ -2838,6 +2852,7 @@ function fbaGpRender(d, notice) {
   document.getElementById('fbaGpBody').innerHTML =
     '<div style="font-size:12px;color:var(--muted);margin-bottom:.7rem">' + fbaHtml(d.shipment.name || '') + ' · ' + fbaHtml(d.shipment.fc || '') + ' · Amazon status ' + fbaHtml(FBA_STATUS_LABEL[d.shipment.status] || d.shipment.status) + '</div>' +
     (warn.length ? '<div style="display:grid;gap:6px;margin-bottom:.8rem">' + warn.join('') + '</div>' : '') +
+    fbaGpStockNote(d.stock) +
     '<div style="display:grid;grid-template-columns:repeat(4,1fr);gap:.6rem;margin-bottom:.9rem">' +
       stat('Shipment qty', fbaNum(t.need), d.plan.length + ' UC SKU') +
       stat('G4 gatepass', fbaNum(t.g4), g4Boxes + ' full cartons') +
