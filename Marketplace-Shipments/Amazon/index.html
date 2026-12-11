@@ -1759,8 +1759,15 @@ function fbaChecks(s) {
   if (ps) {
     if (ps === 'Left Warehouse') out.push({ level: 'amber', text: 'Left warehouse \u2014 mark shipped in Seller Central' });
   }
+  // Hold still not on the gatepass. Lists what's left, e.g. "TCS-4A ×207".
+  // Draft gatepass → amber (add it before closing). Gatepass already CLOSED → red,
+  // the truck left without these units.
   var held = fbaHoldQty(s);
-  if (held && stage !== 'closed') out.push({ level: 'amber', text: 'Hold ' + fbaNum(held) + ' \u2014 add to GP manually' });
+  if (held && stage !== 'closed') {
+    var left = fbaHoldLeft(s).map(function (x) { return (x.sku || '?') + ' \u00d7' + fbaNum(x.qty); }).join(', ');
+    if (fbaGpClosed(s)) out.push({ level: 'red', text: 'Dispatched short ' + fbaNum(held) + ' \u2014 gatepass closed without Hold: ' + left });
+    else out.push({ level: 'amber', text: 'Hold ' + fbaNum(held) + ' \u2014 add to GP: ' + left });
+  }
   if (s.auto_gp && s.auto_gp.status === 'partial') out.push({ level: 'red', text: 'Gatepass only partly created' });
 
   if (stage === 'fc') out = out.concat(s._inIssues || []);   // over-received / stuck receiving
