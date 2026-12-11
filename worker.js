@@ -8733,7 +8733,7 @@ async function shopifyLabelLookup(env, ids) {
       get('shopify_order_items?select=order_id,sku,title,quantity,current_quantity&order_id=' + inList)
     ]);
     // Order name: Shopify's own "#2879" first, UC's display code as fallback
-    (ucOrders || []).forEach(o => { if (o.display_order_code) ensure(String(o.code)).name = '#' + String(o.display_order_code).replace(/^#/, ''); });
+    (ucOrders || []).forEach(o => { if (o.display_order_code) ensure(String(o.code)).name = webOrderName(o.display_order_code); });
     (shopOrders || []).forEach(o => { if (o.name) ensure(String(o.order_id)).name = String(o.name); });
     (packages || []).forEach(p => {
       ensure(String(p.sale_order_code)).packages.push({
@@ -8834,10 +8834,29 @@ async function warrantyRateOk(DB, ip, cap) {
 // Mirrors normalize_order_id() in Supabase (used by warranty_lookup).
 //   Amazon   40602755897275515 / 406 0275589 7275515 → 406-0275589-7275515
 //   Flipkart od 3387…100 / 338753962859543100        → OD338753962859543100
-//   Shopify  #2844 / 2844                            → 2844
+//   Shopify  TT3676 / #2844 / 2844                   → 3676 / 2844 (digits)
 //   anything else (Moglix 6353986-0, FOC-…)          → uppercased, spaces/# removed
+// ── Website order number format (11-Dec-2026) ──
+// Shopify order names changed from "#3623" to "TT3624" (same running number).
+// Internally a website order is always its digits ("3676") — that's what
+// Unicommerce stores as display_order_code. Shown to people as TT3676 (new) or
+// #3584 (old orders). Customers may type TT3676, tt-3676, #3676 or 3676.
+const WEB_ORDER_TT_FROM = 3624;                      // first order named TT…
+function webOrderName(num) {
+  const n = String(num == null ? '' : num).replace(/\D/g, '');
+  if (!n) return '';
+  return (Number(n) >= WEB_ORDER_TT_FROM ? 'TT' : '#') + n;
+}
+// Shopify search text that finds the order under either prefix
+function shopifyNameQuery(num) {
+  const n = String(num == null ? '' : num).replace(/\D/g, '');
+  return 'name:' + n + ' OR name:TT' + n;
+}
+
 function normOrderId(raw) {
-  const v = String(raw == null ? '' : raw).toUpperCase().replace(/[\s#]/g, '');
+  let v = String(raw == null ? '' : raw).toUpperCase().replace(/[\s#]/g, '');
+  const tt = v.match(/^TT-?(\d{4,6})$/);              // TT3676 / TT-3676 → 3676
+  if (tt) v = tt[1];
   const digits = v.replace(/[^0-9A-Z]/g, '');
   if (/^\d{17}$/.test(digits) && /^\d{3}[-.]?\d{7}[-.]?\d{7}$/.test(v))
     return digits.slice(0, 3) + '-' + digits.slice(3, 10) + '-' + digits.slice(10);
@@ -8847,7 +8866,7 @@ function normOrderId(raw) {
 
 // ── Order ID format check (28-Oct-2026) ──
 // Runs after normOrderId(). Only three fixed formats:
-//   Amazon 17 digits / 3-7-7 · Flipkart OD + 18 digits (or the 18 digits) · Website 4 digits (or #)
+//   Amazon 17 digits / 3-7-7 · Flipkart OD + 18 digits (or the 18 digits) · Website 4–5 digits (TT/# stripped)
 // An ID in one of these formats sets the platform automatically. If the customer
 // picked Amazon / Flipkart / Website and the ID doesn't match, they see the hint.
 // Everything else (Moglix, quick commerce, shop bills…) goes in as "Other" → NV-
@@ -8855,7 +8874,7 @@ function normOrderId(raw) {
 const ORDER_ID_RULES = {
   'Amazon':            { re: /^\d{3}-\d{7}-\d{7}$/, hint: 'Amazon order IDs look like 406-0275589-7275515 (17 digits). Find it in the Amazon app: Your Orders → tap the order → Order details.' },
   'Flipkart':          { re: /^OD\d{18}$/,          hint: 'Flipkart order IDs start with OD followed by 18 digits, e.g. OD338715477875056100. Find it in the Flipkart app: My Orders → tap the order → Order details.' },
-  'Website (Shopify)': { re: /^\d{4}$/,              hint: 'Website order numbers look like 2844 (or #2844). Find it in your order confirmation email from tomahawk.tools.' }
+  'Website (Shopify)': { re: /^\d{4,5}$/,            hint: 'Website order numbers look like TT3676 (older orders: #2844). Find it in your order confirmation email from tomahawk.tools.' }
 };
 function checkOrderId(platform, orderId) {
   const id = normOrderId(orderId);
@@ -10718,7 +10737,7 @@ async function orderCancel(env, b) {
       totalPriceSet { shopMoney { amount } }
       shippingAddress { phone } billingAddress { phone }
       fulfillments(first: 10) { status }
-    } } }`, { q: 'name:' + num });
+    } } }`, { q: shopifyNameQuery(num) });
   const o = ((data && data.orders && data.orders.nodes) || []).find(x => String(x.name).replace(/\D/g, '') === num);
   const notFound = { ok: false, status: 404, code: 'not_found', error: "We couldn't find an order with these details. Check the order number and the mobile number or email used on the order." };
   if (!o) return notFound;
@@ -10797,7 +10816,7 @@ async function orderCancel(env, b) {
 async function orderTrack(env, orderRaw, phoneRaw) {
   const num = String(orderRaw || '').replace(/\D/g, '');
   const phone = normPhone(phoneRaw);
-  if (!num || num.length > 10 || !phone) return { ok: false, error: 'Enter your order number (e.g. #2940) and the mobile number used on the order.' };
+  if (!num || num.length > 10 || !phone) return { ok: false, error: 'Enter your order number (e.g. TT3676) and the mobile number used on the order.' };
   if (!env.SUPABASE_URL || !env.SUPABASE_SECRET_KEY) throw new Error('Supabase not configured on Worker');
   const sb = env.SUPABASE_URL.replace(/\/$/, '') + '/rest/v1/';
   const get = async path => {
@@ -10810,7 +10829,7 @@ async function orderTrack(env, orderRaw, phoneRaw) {
   // order value and payment so a guessed order number reveals only status +
   // product. Full details switch on by themselves once the column exists.
   const sel = 'order_id,name,created_at,financial_status,fulfillment_status,cancelled_at,is_cod,current_total_price';
-  const q = '&name=eq.' + encodeURIComponent('#' + num) + '&limit=1';
+  const q = '&or=' + encodeURIComponent('(name.eq.#' + num + ',name.eq.TT' + num + ')') + '&limit=1';
   let orders, phoneCheck = true;
   try { orders = await get('shopify_orders?select=' + sel + ',phone' + q); }
   catch (e) {
@@ -11932,7 +11951,7 @@ async function websiteDeliveredAt(env, orderNum) {
   const num = String(orderNum || '').replace(/\D/g, '');
   if (!num || num.length > 6 || !shopifyConfigured(env)) return null;
   const data = await shopifyGql(env, `query($q: String!) { orders(first: 5, query: $q) { nodes {
-      name cancelledAt fulfillments(first: 10) { status deliveredAt displayStatus trackingInfo(first: 3) { company number } } } } }`, { q: 'name:' + num });
+      name cancelledAt fulfillments(first: 10) { status deliveredAt displayStatus trackingInfo(first: 3) { company number } } } } }`, { q: shopifyNameQuery(num) });
   const o = ((data && data.orders && data.orders.nodes) || []).find(x => String(x.name).replace(/\D/g, '') === num);
   if (!o || o.cancelledAt) return null;
   const dates = [];
@@ -11970,7 +11989,7 @@ async function ccDeliveredDate(env, claimId) {
   if (!/website|shopify/i.test(r.platform || '') || !num || num.length > 6) return ccDeliveredFromUc(env, claimId, r.order_id);
   if (!shopifyConfigured(env)) return { ok: true, delivered_at: null, reason: 'Shopify not configured' };
   const data = await shopifyGql(env, `query($q: String!) { orders(first: 5, query: $q) { nodes {
-      name fulfillments(first: 10) { status deliveredAt displayStatus trackingInfo(first: 3) { company number } } } } }`, { q: 'name:' + num });
+      name fulfillments(first: 10) { status deliveredAt displayStatus trackingInfo(first: 3) { company number } } } } }`, { q: shopifyNameQuery(num) });
   const o = ((data && data.orders && data.orders.nodes) || []).find(x => String(x.name).replace(/\D/g, '') === num);
   if (!o) return { ok: true, delivered_at: null, reason: 'Order not found in Shopify' };
   const dates = [];
@@ -12047,7 +12066,7 @@ async function drnOrder(env, orderRaw, phoneRaw, emailRaw) {
         trackingInfo(first: 3) { company number }
         fulfillmentLineItems(first: 50) { nodes { quantity lineItem { id } } }
       }
-    } } }`, { q: 'name:' + num });
+    } } }`, { q: shopifyNameQuery(num) });
   const o = ((data && data.orders && data.orders.nodes) || []).find(x => String(x.name).replace(/\D/g, '') === num);
   const notFound = { ok: false, code: 'not_found', error: "We couldn't find an order with these details. Check the order number and the mobile number or email used on the order." };
   if (!o) return notFound;
@@ -15949,6 +15968,8 @@ function mbExtractOrders(subject, text) {
   let m;
   const reHash = /#\s?(\d{4,5})\b/g;
   while ((m = reHash.exec(cleaned))) web.add(m[1]);
+  const reTT = /\bTT\s?-?(\d{4,5})\b/gi;              // new format TT3676
+  while ((m = reTT.exec(cleaned))) web.add(m[1]);
   const reWord = /\border\s*(?:no\.?|number|id)?\s*(?:is\s*)?[:\-#]?\s*(\d{4,5})\b/gi;
   while ((m = reWord.exec(cleaned))) web.add(m[1]);
   return { web: [...web], amazon, flipkart,
@@ -15963,7 +15984,7 @@ const MB_ORDER_FIELDS = `id name createdAt cancelledAt email phone displayFinanc
   refunds(first: 5) { createdAt totalRefundedSet { shopMoney { amount } } }`;
 
 async function mbShopifyOrderByNumber(env, num) {
-  const d = await shopifyGql(env, `query($q: String!) { orders(first: 5, query: $q) { nodes { ${MB_ORDER_FIELDS} } } }`, { q: 'name:' + num });
+  const d = await shopifyGql(env, `query($q: String!) { orders(first: 5, query: $q) { nodes { ${MB_ORDER_FIELDS} } } }`, { q: shopifyNameQuery(num) });
   return ((d && d.orders && d.orders.nodes) || []).find(x => String(x.name).replace(/\D/g, '') === String(num)) || null;
 }
 async function mbShopifyOrdersByEmail(env, email) {
@@ -15993,7 +16014,7 @@ function mbOrderState(o) {
 // Returns { template, order_no, order_info, lines } or { skip }.
 async function mbBuildCancelReply(env, t) {
   const ids = mbExtractOrders(t.subject, t.text);
-  if (ids.web.length > 1) return { skip: 'More than one order number in the mail (' + ids.web.map(n => '#' + n).join(', ') + ')' };
+  if (ids.web.length > 1) return { skip: 'More than one order number in the mail (' + ids.web.map(webOrderName).join(', ') + ')' };
   if (!shopifyConfigured(env)) return { skip: 'Shopify not configured on the Worker' };
 
   let order = null, how = '';
@@ -16002,7 +16023,7 @@ async function mbBuildCancelReply(env, t) {
     how = 'number in mail';
     if (order && String(order.email || '').toLowerCase() !== t.email) {
       // Order exists but belongs to another email — never reveal its state.
-      return { template: 'CX6', order_no: '#' + ids.web[0], order_info: 'Order found but its email (' + (order.email || 'none') + ") doesn't match the sender",
+      return { template: 'CX6', order_no: webOrderName(ids.web[0]), order_info: 'Order found but its email (' + (order.email || 'none') + ") doesn't match the sender",
         name: mbFirstName(t.contactName), lines: null };
     }
   }
@@ -16018,7 +16039,7 @@ async function mbBuildCancelReply(env, t) {
     else return { template: 'CX6', order_no: '', order_info: recent.length ? recent.length + ' open orders on this email — not sure which' : 'No order number, no open order on this email',
       name: mbFirstName(t.contactName) };
   }
-  if (!order) return { template: 'CX6', order_no: '#' + ids.web[0], order_info: 'Order not found in Shopify', name: mbFirstName(t.contactName) };
+  if (!order) return { template: 'CX6', order_no: webOrderName(ids.web[0]), order_info: 'Order not found in Shopify', name: mbFirstName(t.contactName) };
 
   const st = mbOrderState(order);
   // Name from the Zoho contact — the Shopify app may read only phone + email, not names.
@@ -16049,7 +16070,7 @@ const MB_DEFAULT_TEXTS = {
   CX5: 'This order was placed on {platform}, so it can only be cancelled from the "Your Orders" section of the {platform} app.',
   CX6: 'We couldn\'t find the order from your mail. You can see and cancel your website orders yourself here: {track_link}. Just verify your mobile number with the WhatsApp OTP to see all your orders.',
   AR1: 'Thank you for writing to us. To help you quickly, please reply to this mail with one of these:\n\n' +
-       '• Your order ID — website order like #3370, Amazon order like 402-1234567-1234567, or Flipkart order like OD123456789012345678\n' +
+       '• Your order ID — website order like TT3676, Amazon order like 402-1234567-1234567, or Flipkart order like OD123456789012345678\n' +
        '• Or your request ID, if you have already raised a request (like WRN-261121-01)',
   // AI1 = the instructions the free AI follows when it drafts a reply (editable / improvable like a reply text)
   AI1: 'Write a short, polite, helpful email reply in simple Indian English (or Hinglish if the customer wrote in Hindi/Hinglish).\n\n' +
@@ -16534,8 +16555,8 @@ async function mbFactsFor(env, text, email, name) {
       const sameEmail = o && String(o.email || '').toLowerCase() === email;
       const match = o && !sameEmail ? mbSameCustomer(o, name, text) : '';
       if (o && (sameEmail || match)) facts.push(...await mbOrderFacts(env, o, match));
-      else if (o) facts.push('Order #' + num + ' exists but is not on this customer\'s email — do not share its details; ask them to confirm the order number and mobile number.');
-      else facts.push('No website order #' + num + ' was found.');
+      else if (o) facts.push('Order ' + webOrderName(num) + ' exists but is not on this customer\'s email — do not share its details; ask them to confirm the order number and mobile number.');
+      else facts.push('No website order ' + webOrderName(num) + ' was found.');
     }
   } else if (!ids.amazon.length && !ids.flipkart.length && email && shopifyConfigured(env)) {
     // No order no. in the mail → their recent website orders (last 60 days)
