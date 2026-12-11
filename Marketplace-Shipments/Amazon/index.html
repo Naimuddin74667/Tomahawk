@@ -1644,7 +1644,8 @@ function fbaGpShortLines(s) {
   var m = fbaGpFromMap(s);
   if (!m.any) return [];
   return (s.items || []).filter(function (it) {
-    return !fbaIsBadUcSku(it.uc_sku) && fbaGpFromUnits(m, 'G4', it) + fbaGpFromUnits(m, 'E3', it) < (Number(it.shipped) || 0);
+    var got = Math.max(fbaGpFromUnits(m, 'G4', it) + fbaGpFromUnits(m, 'E3', it), fbaGpFromUnits(m, 'ALL', it));
+    return !fbaIsBadUcSku(it.uc_sku) && got < (Number(it.shipped) || 0);
   });
 }
 function fbaHoldQty(s) { return fbaHoldLeft(s).reduce(function (t, x) { return t + (Number(x.qty) || 0); }, 0); }
@@ -2350,8 +2351,17 @@ function fbaGpFromMap(s) {
   m.use = use;
   return m;
 }
+function fbaGpBothFac(m) {
+  if (m._all) return m._all;
+  var a = {};
+  ['G4', 'E3'].forEach(function (f) { Object.keys(m[f]).forEach(function (k) { a[k] = (a[k] || 0) + m[f][k]; }); });
+  return (m._all = a);
+}
+// fac = 'G4' | 'E3' | 'ALL'. 'ALL' counts both gatepasses together — needed for
+// bundles whose children are split across warehouses (e.g. bare tool from G4
+// cartons, batteries loose from E3): per warehouse that's 0 full sets, together 40.
 function fbaGpFromUnits(m, fac, it) {
-  var q = m[fac];
+  var q = fac === 'ALL' ? fbaGpBothFac(m) : m[fac];
   if (!(it.stock && it.stock.bundle && it.stock.children && it.stock.children.length)) return q[it.uc_sku] || 0;
   var kids = it.stock.children.filter(function (k) { return m.use[k.sku] === 1; });
   if (!kids.length) kids = it.stock.children;
@@ -2360,7 +2370,13 @@ function fbaGpFromUnits(m, fac, it) {
 function fbaGpFromCell(m, it) {
   if (!m.any || !it.uc_sku) return '<td class="c" style="color:var(--muted)">\u2014</td>';
   var g4 = fbaGpFromUnits(m, 'G4', it), e3 = fbaGpFromUnits(m, 'E3', it);
-  var short = g4 + e3 < (Number(it.shipped) || 0);
+  var all = Math.max(g4 + e3, fbaGpFromUnits(m, 'ALL', it));
+  var short = all < (Number(it.shipped) || 0);
+  // Bundle split across G4 + E3 (parts from both) → show the combined set count
+  if (all > g4 + e3) {
+    return '<td class="c" style="white-space:nowrap;' + (short ? 'color:#ff8080;font-weight:700' : '') + '" title="Bundle parts come from both G4 and E3">' +
+      fbaNum(all) + ' <span class="fba-sub" style="display:inline">G4+E3</span></td>';
+  }
   return '<td class="c" style="white-space:nowrap;' + (short ? 'color:#ff8080;font-weight:700' : '') + '"' +
     (short ? ' title="Less than the shipment qty is on the gatepasses (Hold / not added yet)"' : '') + '>' +
     fbaNum(g4) + ' <span style="color:var(--muted)">/</span> ' + fbaNum(e3) + '</td>';
