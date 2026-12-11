@@ -771,12 +771,13 @@ async function fbaTrackerData(env, opts) {
     const kids = bundleOf.get(ucSku);
     if (!kids) { const s = stockOf.get(ucSku); return s ? { g4: s.g4, e3: s.e3, bundle: false } : null; }
     let g4 = Infinity, e3 = Infinity;
-    kids.forEach(k => {
+    const children = kids.map(k => {
       const s = stockOf.get(k.sku) || { g4: 0, e3: 0 };
       g4 = Math.min(g4, Math.floor(s.g4 / k.qty));
       e3 = Math.min(e3, Math.floor(s.e3 / k.qty));
+      return Object.assign({}, k, { g4: s.g4, e3: s.e3 });  // child's own stock (for the cross-shipment stock check)
     });
-    return { g4, e3, bundle: true, children: kids };
+    return { g4, e3, bundle: true, children };
   }
 
   // Output = every saved shipment (live ones + history-only ones).

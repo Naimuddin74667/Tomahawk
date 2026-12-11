@@ -1738,10 +1738,20 @@ function fbaChecks(s) {
   if (unmapped) out.push({ level: 'red', text: unmapped + ' SKU not mapped to UC' });
 
   if (stage === 'created' && !fbaHasGp(s)) {
-    var short = items.filter(function (it) {
-      return it.stock && (it.stock.g4 + it.stock.e3) < it.shipped;
-    }).length;
-    if (short) out.push({ level: 'red', text: 'Stock short on ' + short + ' SKU' });
+    // Compared with ALL new shipments (Created, no gatepass yet) needing the
+    // same UC SKU — two shipments can't both use the same free stock.
+    // Shipments with a gatepass are already out of UC's free stock.
+    var need = fbaSkuNeed(s), bad = [];
+    Object.keys(need).forEach(function (sku) {
+      var d = (_fbaNewDemand && _fbaNewDemand[sku]) || { qty: need[sku].qty, ships: 1 };
+      var free = need[sku].free;
+      if (free != null && d.qty > free) bad.push({ sku: sku, free: free, qty: d.qty, ships: d.ships });
+    });
+    if (bad.length) {
+      var b = bad[0], shared = bad.some(function (x) { return x.ships > 1; });
+      out.push({ level: 'red', text: 'Stock short on ' + bad.length + ' SKU \u2014 ' + b.sku + ': ' + fbaNum(b.free) + ' free, ' +
+        fbaNum(b.qty) + ' needed' + (b.ships > 1 ? ' (' + b.ships + ' new shipments)' : '') + (bad.length > 1 ? ' \u2026' : '') });
+    }
   }
 
   if (stage === 'fc' && !fbaHasGp(s)) {
@@ -1795,6 +1805,9 @@ function fbaLoad(live) {
       if (!data || !data.ok) throw new Error((data && data.error) || 'Load failed');
       _fbaRows = data.shipments || [];
       // Precompute per row once — render/filter reuse these.
+      // Stage first for every row, so the cross-shipment stock check sees all new shipments
+      _fbaRows.forEach(function (s) { s._stage = fbaStage(s); });
+      fbaBuildNewDemand(_fbaRows);
       _fbaRows.forEach(function (s) {
         s._stage = fbaStage(s);
         // Amazon says In Transit but no CLOSED gatepass → not really dispatched
@@ -1898,6 +1911,40 @@ function fbaInwardIssues(s) {
     if (days >= 7) out.push({ level: 'amber', text: 'Receiving ' + days + ' days, short ' + fbaNum(s._shipped - s._received) });
   }
   return out;
+}
+// Units needed per UC simple SKU for one shipment, with that SKU's free stock
+// (G4 + E3 from the 15-min copy). Bundles count their parts (e.g. battery ×2).
+// → { sku: { qty, free } }  (free = null if unknown)
+function fbaSkuNeed(s) {
+  var out = {};
+  function add(sku, qty, free) {
+    if (!sku || fbaIsBadUcSku(sku)) return;
+    if (!out[sku]) out[sku] = { qty: 0, free: free };
+    out[sku].qty += qty;
+  }
+  (s.items || []).forEach(function (it) {
+    var n = Number(it.shipped) || 0, st = it.stock;
+    if (!n || !st) return;
+    if (st.bundle && st.children) st.children.forEach(function (k) {
+      add(k.sku, n * (Number(k.qty) || 1), k.g4 != null ? (Number(k.g4) || 0) + (Number(k.e3) || 0) : null);
+    });
+    else add(it.uc_sku, n, (Number(st.g4) || 0) + (Number(st.e3) || 0));
+  });
+  return out;
+}
+// Total need per UC SKU across all new shipments (Created, no gatepass).
+var _fbaNewDemand = null;
+function fbaBuildNewDemand(rows) {
+  var d = {};
+  rows.forEach(function (s) {
+    if (s._stage !== 'created' || fbaHasGp(s)) return;
+    var need = fbaSkuNeed(s);
+    Object.keys(need).forEach(function (sku) {
+      if (!d[sku]) d[sku] = { qty: 0, ships: 0 };
+      d[sku].qty += need[sku].qty; d[sku].ships++;
+    });
+  });
+  _fbaNewDemand = d;
 }
 function fbaIsOpen(s) { return s._stage === 'created' || s._stage === 'transit' || s._stage === 'fc'; }
 function fbaInView(s, view) {
