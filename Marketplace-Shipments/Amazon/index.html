@@ -983,8 +983,8 @@ html .site-header { background: var(--tmh-bg); }
         <div class="ro-stat-card" data-view="open" onclick="fbaSetView('open')" title="Created + In Transit + At FC">
           <div class="ro-stat-label">Open</div><div class="ro-stat-value" id="fbaStat-open">&ndash;</div><div class="ro-stat-sub">not yet closed</div>
         </div>
-        <div class="ro-stat-card" data-view="short" onclick="fbaSetView('short')" title="Closed by Amazon with less received than shipped (shipments from 1 Dec 2026). Closed shipments with no shortage are under All.">
-          <div class="ro-stat-label">Short Inward</div><div class="ro-stat-value" id="fbaStat-short" style="color:#ff6b6b">&ndash;</div><div class="ro-stat-sub">closed, received less</div>
+        <div class="ro-stat-card" data-view="short" onclick="fbaSetView('short')" title="Shipments from 1 Dec 2026 with a receiving issue: closed short, over-received (or a SKU received that wasn't shipped), or still short 7+ days after the FC appointment. Closed shipments with no issue are under All.">
+          <div class="ro-stat-label">Short Inward / Issues</div><div class="ro-stat-value" id="fbaStat-short" style="color:#ff6b6b">&ndash;</div><div class="ro-stat-sub">short, over or stuck receiving</div>
         </div>
         <div class="ro-stat-card" data-view="all" onclick="fbaSetView('all')" title="Every shipment, including CANCELLED / DELETED">
           <div class="ro-stat-label">All</div><div class="ro-stat-value" id="fbaStat-all">&ndash;</div><div class="ro-stat-sub">incl. cancelled</div>
@@ -1725,10 +1725,7 @@ function fbaChecks(s) {
   // Closed shipments are old and done — always OK (5 Dec 2026)
   if (stage === 'cancelled') return out;
   // Closed shipments are old and done — OK, except a short inward from 1 Dec 2026
-  if (stage === 'closed') {
-    if (s._shortIn) out.push({ level: 'red', text: 'Received short by ' + fbaNum(s._shipped - s._received) });
-    return out;
-  }
+  if (stage === 'closed') return out.concat(s._inIssues || []);
   var items = s.items || [];
   var shipped = fbaSum(items, 'shipped'), received = fbaSum(items, 'received');
 
@@ -1766,9 +1763,7 @@ function fbaChecks(s) {
   if (held && stage !== 'closed') out.push({ level: 'amber', text: 'Hold ' + fbaNum(held) + ' \u2014 add to GP manually' });
   if (s.auto_gp && s.auto_gp.status === 'partial') out.push({ level: 'red', text: 'Gatepass only partly created' });
 
-  if (stage === 'closed' && received < shipped) {
-    out.push({ level: 'red', text: 'Received short by ' + fbaNum(shipped - received) });
-  }
+  if (stage === 'fc') out = out.concat(s._inIssues || []);   // over-received / stuck receiving
   return out;
 }
 
@@ -1803,9 +1798,9 @@ function fbaLoad(live) {
         } else s._bucket = s._stage;
         s._shipped = fbaSum(s.items || [], 'shipped');
         s._received = fbaSum(s.items || [], 'received');
-        // Short Inward (11 Dec 2026): Amazon CLOSED but received < shipped,
-        // only for shipments from 1 Dec 2026 on (older ones are settled).
-        s._shortIn = s._stage === 'closed' && s._received < s._shipped && fbaShipDate(s) >= FBA_SHORT_FROM;
+        // Short Inward / Issues (11 Dec 2026) — shipments from 1 Dec 2026 on.
+        s._inIssues = fbaInwardIssues(s);
+        s._shortIn = s._inIssues.length > 0;
         s._checks = fbaChecks(s);
         s._search = [s.shipment_id, s.shipment_name, s.destination_fc, s.status]
           .concat((s.items || []).map(function (it) { return it.seller_sku + ' ' + it.uc_sku + ' ' + it.fnsku; }))
@@ -1865,6 +1860,28 @@ function fbaShipDate(s) {
   if (a && a.start) { var d = new Date(a.start); if (!isNaN(d)) return d.toISOString().slice(0, 10); }
   var m = String(s.shipment_name || '').match(/(\d{2})\/(\d{2})\/(\d{4})/);
   return m ? m[3] + '-' + m[2] + '-' + m[1] : '';
+}
+// Receiving issues for the "Short Inward / Issues" card. Returns [{level,text}].
+//   1. Closed by Amazon with received < shipped
+//   2. Over-received: a line received more than shipped (often a SKU mix-up —
+//      a line with 0 shipped but units received = got a SKU we didn't send)
+//   3. Still receiving and short 7+ days after the FC appointment
+function fbaInwardIssues(s) {
+  var out = [], st = s._stage;
+  if (st !== 'closed' && st !== 'fc') return out;
+  if (fbaShipDate(s) < FBA_SHORT_FROM) return out;
+  if (st === 'closed' && s._received < s._shipped)
+    out.push({ level: 'red', text: 'Received short by ' + fbaNum(s._shipped - s._received) });
+  var over = (s.items || []).filter(function (it) { return (Number(it.received) || 0) > (Number(it.shipped) || 0); });
+  if (over.length) {
+    var extra = over.reduce(function (t, it) { return t + (Number(it.received) || 0) - (Number(it.shipped) || 0); }, 0);
+    out.push({ level: 'red', text: 'Over-received +' + fbaNum(extra) + ' on ' + over.length + ' SKU' });
+  }
+  if (st === 'fc' && s._received < s._shipped && s.appointment && s.appointment.start) {
+    var days = Math.floor((Date.now() - new Date(s.appointment.start).getTime()) / 86400000);
+    if (days >= 7) out.push({ level: 'amber', text: 'Receiving ' + days + ' days, short ' + fbaNum(s._shipped - s._received) });
+  }
+  return out;
 }
 function fbaIsOpen(s) { return s._stage === 'created' || s._stage === 'transit' || s._stage === 'fc'; }
 function fbaInView(s, view) {
