@@ -1973,26 +1973,54 @@ function fbaRowActionsHtml(s) {
   if (!hasGp || !fbaIsOpen(s)) return '';
   var sid = fcEsc(s.shipment_id);
   return '<button class="fba-pack-btn" onclick="event.stopPropagation();fbaPackSheet(\'' + sid + '\')" title="Download the Pack Sheet \u2014 A4 PDF for the packers">&#11015; Pack Sheet</button>' +
-    '<button class="fba-pack-btn" onclick="event.stopPropagation();fbaItemLabels(\'' + sid + '\', this)" title="Download Amazon product (FNSKU) labels \u2014 one per unit">&#11015; Product Label</button>' +
+    '<button class="fba-pack-btn" onclick="event.stopPropagation();fbaItemLabelMenu(\'' + sid + '\', this)" title="Download Amazon product (FNSKU) labels \u2014 one per unit">&#11015; Product Label</button>' +
     '<button class="fba-pack-btn" onclick="event.stopPropagation();fbaBoxLabels(\'' + sid + '\', this)" title="Download Amazon box labels \u2014 4x6 PDF, one per box">&#11015; Box Label</button>';
 }
 
 // Product Label button — Amazon's FNSKU product labels (one per unit shipped,
 // 50x25mm thermal) as a PDF, live through the Worker (SK's endpoint → SP-API
 // createMarketplaceItemLabels). No cropping — Amazon's thermal format fits as-is.
-function fbaItemLabels(shipmentId, btn) {
+// Small pick-list under the Product Label button: Single (thermal) or A4 sheet.
+function fbaItemLabelMenu(shipmentId, btn) {
+  var old = document.getElementById('fba-il-menu');
+  if (old) { old.remove(); if (old._btn === btn) return; }
+  var r = btn.getBoundingClientRect();
+  var m = document.createElement('div');
+  m.id = 'fba-il-menu'; m._btn = btn;
+  m.style.cssText = 'position:fixed;z-index:999;top:' + (r.bottom + 4) + 'px;left:' + Math.max(8, r.right - 190) + 'px;width:190px;background:var(--surface);border:1px solid var(--accent);border-radius:6px;box-shadow:0 6px 18px rgba(0,0,0,.35);overflow:hidden';
+  function item(fmt, title, sub) {
+    var b = document.createElement('button');
+    b.style.cssText = 'display:block;width:100%;text-align:left;background:none;border:0;color:var(--text);padding:8px 10px;cursor:pointer;font-family:inherit';
+    b.innerHTML = '<div style="font-size:11.5px;font-weight:600">' + title + '</div><div style="font-size:10px;color:var(--muted)">' + sub + '</div>';
+    b.onmouseenter = function () { b.style.background = 'var(--bg-hover)'; };
+    b.onmouseleave = function () { b.style.background = 'none'; };
+    b.onclick = function (e) { e.stopPropagation(); m.remove(); fbaItemLabels(shipmentId, btn, fmt); };
+    m.appendChild(b);
+  }
+  item('single', 'Single label', '50 \u00d7 25mm thermal, 1 per page');
+  item('a4', 'A4 sheet', 'Many labels per A4 page');
+  document.body.appendChild(m);
+  setTimeout(function () {
+    document.addEventListener('click', function close(e) {
+      if (!m.contains(e.target)) { m.remove(); document.removeEventListener('click', close); }
+    });
+  }, 0);
+}
+
+function fbaItemLabels(shipmentId, btn, format) {
+  format = format === 'a4' ? 'a4' : 'single';
   if (btn && btn.disabled) return;
   var label = btn ? btn.innerHTML : '';
   if (btn) { btn.disabled = true; btn.innerHTML = '&#8987; Fetching\u2026'; }
   function done() { if (btn) { btn.disabled = false; btn.innerHTML = label; } }
-  fetch(getWorkerBase() + '/?action=fbaItemLabels&shipmentId=' + encodeURIComponent(shipmentId)).then(function (r) {
+  fetch(getWorkerBase() + '/?action=fbaItemLabels&shipmentId=' + encodeURIComponent(shipmentId) + '&format=' + format).then(function (r) {
     var ct = r.headers.get('Content-Type') || '';
     if (r.ok && ct.indexOf('application/pdf') !== -1) {
       var n = r.headers.get('X-Label-Count');
       return r.blob().then(function (b) {
         var a = document.createElement('a');
         a.href = URL.createObjectURL(b);
-        a.download = shipmentId + '_ProductLabels.pdf';
+        a.download = shipmentId + '_ProductLabels' + (format === 'a4' ? '_A4' : '') + '.pdf';
         document.body.appendChild(a); a.click(); a.remove();
         setTimeout(function () { URL.revokeObjectURL(a.href); }, 10000);
         toast('Product labels downloaded' + (n ? ' \u2014 ' + n + ' labels' : ''), 'ok');
