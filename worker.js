@@ -820,7 +820,12 @@ async function fbaTrackerData(env, opts) {
   // Our own auto-gatepass records (codes + Hold list) per shipment.
   await ensureFbaGpTable(env.DB);
   const gpRuns = new Map(((await env.DB.prepare('SELECT * FROM fba_gp_push').all()).results || []).map(r => [r.shipment_id, r]));
+  // SK's auto-gatepass job: shipments it skipped (reason shown as a chip)
+  await ensureFbaAutoGpLog(env.DB);
+  const autoSkips = new Map(((await env.DB.prepare("SELECT shipment_id, reason, at FROM fba_auto_gp_log WHERE status = 'skipped'").all()).results || []).map(r => [r.shipment_id, r]));
   shipments.forEach(s => {
+    const sk = autoSkips.get(s.shipment_id);
+    if (sk) s.auto_skip = { reason: sk.reason, at: sk.at };
     if (gpManualOn.has(s.shipment_id)) { s.gp_manual = true; return; }  // hand-picked list → ignore our auto record
     const run = gpRuns.get(s.shipment_id);
     if (!run) return;
@@ -1403,6 +1408,7 @@ const ACTION_TIERS = {
   requestTrack: 'public', // public 'track your request' page — request ID/order ID + mobile, steps only, rate-limited
   orderTrack: 'public', // public 'Track my order' (Shopify) — order no. + mobile, status/items/courier only, rate-limited
   drnLookup: 'public', // public 'Report a delivery issue' (DRN) — order no. + mobile/email must match, item list only, rate-limited
+  fbaAutoGp: 'public',  // SK's auto-gatepass job — own key check inside handleFbaAutoGp (11-Dec-2026)
   walimaSave: 'public', walimaList: 'public', walimaDelete: 'public', // Test/walima invitation guest list — own password check inside handler (18-Nov-2026)
   ccDrnToWrn: 'manager_up', // Customer Care: delivery issue → warranty request
   otpSend: 'public', otpVerify: 'public', custSession: 'public', custLogout: 'public', custOrders: 'public', // website customer login (19-Nov-2026) — own OTP/session checks + rate limits inside handleCustomerLogin
@@ -2140,6 +2146,84 @@ async function ensureWalimaTable(DB) {
   )`).run();
 }
 
+// ── FBA AUTO GATEPASS (SK's job, 11 Dec 2026) ─────────────────────────
+// One link, two jobs, signed in with SK's existing key (SK_UC_GP_KEY) as x-api-key:
+//   GET  ?action=fbaAutoGp&shipmentId=FBA…  → { swaps:[{amazonSku, ucSku}], existing }
+//   POST ?action=fbaAutoGp  { shipmentId, status:'created'|'skipped', g4_code, e3_code,
+//                             plan:[{sku, g4, e3, hold, ppc?, from?}], hold?, reason? }
+// 'created' is saved into fba_gp_push exactly like the tracker's Create Gatepass
+// (Hold chip + Pack Sheet work the same). 'skipped' goes to fba_auto_gp_log only,
+// so the shipment stays free for a manual Create Gatepass and shows a chip why.
+async function ensureFbaAutoGpLog(DB) {
+  await DB.prepare(`CREATE TABLE IF NOT EXISTS fba_auto_gp_log (
+    shipment_id TEXT PRIMARY KEY,
+    status      TEXT,          -- created | skipped
+    reason      TEXT,
+    payload     TEXT,
+    at          TEXT DEFAULT (datetime('now'))
+  )`).run();
+}
+function fbaAutoGpKeyOk(request, env) {
+  const want = env.SK_UC_GP_KEY || env.G4_KEY;
+  const got = request.headers.get('x-api-key') || (request.headers.get('Authorization') || '').replace(/^Bearer\s+/i, '');
+  if (!want || !got || got.length !== want.length) return false;
+  let d = 0; for (let i = 0; i < want.length; i++) d |= want.charCodeAt(i) ^ got.charCodeAt(i);
+  return d === 0;
+}
+async function handleFbaAutoGp(act, body, url, request, env) {
+  if (act !== 'fbaAutoGp') return null;
+  if (!fbaAutoGpKeyOk(request, env)) return json({ ok: false, error: 'unauthorised' }, 401);
+  await ensureFbaGpTable(env.DB);
+  await ensureFbaAutoGpLog(env.DB);
+
+  if (request.method === 'GET') {
+    const sid = String(url.searchParams.get('shipmentId') || '').trim().toUpperCase();
+    if (!/^FBA[0-9A-Z]{9}$/.test(sid)) return json({ ok: false, error: 'Valid shipmentId required' }, 400);
+    const swaps = (await fbaSkuSwaps(env.DB, sid)).map(w => ({ amazonSku: w.seller_sku, ucSku: w.uc_sku }));
+    const ex = await env.DB.prepare('SELECT status, g4_code, e3_code FROM fba_gp_push WHERE shipment_id = ?').bind(sid).first();
+    return json({ ok: true, swaps, existing: ex || null });
+  }
+
+  if (request.method !== 'POST') return json({ ok: false, error: 'GET or POST only' }, 405);
+  const b = body || {};
+  const sid = String(b.shipmentId || b.shipment_id || '').trim().toUpperCase();
+  if (!/^FBA[0-9A-Z]{9}$/.test(sid)) return json({ ok: false, error: 'Valid shipmentId required' }, 400);
+  const status = String(b.status || '').toLowerCase();
+  if (status !== 'created' && status !== 'skipped') return json({ ok: false, error: 'status must be created or skipped' }, 400);
+
+  if (status === 'skipped') {
+    await env.DB.prepare(`INSERT INTO fba_auto_gp_log (shipment_id, status, reason, payload, at) VALUES (?, 'skipped', ?, ?, datetime('now'))
+      ON CONFLICT(shipment_id) DO UPDATE SET status='skipped', reason=excluded.reason, payload=excluded.payload, at=datetime('now')`)
+      .bind(sid, String(b.reason || 'Skipped').slice(0, 500), JSON.stringify(b).slice(0, 20000)).run();
+    return json({ ok: true, saved: 'skipped' });
+  }
+
+  // created
+  const g4 = b.g4_code ? String(b.g4_code) : null, e3 = b.e3_code ? String(b.e3_code) : null;
+  if (!g4 && !e3) return json({ ok: false, error: 'created needs g4_code and/or e3_code' }, 400);
+  const ex = await env.DB.prepare('SELECT status, g4_code, e3_code FROM fba_gp_push WHERE shipment_id = ?').bind(sid).first();
+  if (ex && (ex.g4_code || ex.e3_code) && (ex.g4_code !== g4 || ex.e3_code !== e3))
+    return json({ ok: false, error: 'Tracker already has gatepasses for this shipment: ' + [ex.g4_code, ex.e3_code].filter(Boolean).join(', ') }, 409);
+  const num = v => Math.max(0, Math.round(Number(v) || 0));
+  const plan = (Array.isArray(b.plan) ? b.plan : []).filter(x => x && x.sku).map(x => {
+    const ppc = num(x.ppc) || null, g4q = num(x.g4), e3q = num(x.e3), hq = num(x.hold);
+    return { sku: String(x.sku), from: x.from || x.amazonSku || '', need: g4q + e3q + hq, ppc,
+             cartons: ppc ? Math.floor(g4q / ppc) : 0, g4: g4q, e3: e3q, hold: hq };
+  });
+  const hold = Array.isArray(b.hold) && b.hold.length
+    ? b.hold.map(h => ({ amazon_sku: h.amazon_sku || h.amazonSku || '', sku: h.sku || '', qty: num(h.qty), reason: h.reason || 'Hold (auto)' }))
+    : plan.filter(x => x.hold > 0).map(x => ({ amazon_sku: x.from, sku: x.sku, qty: x.hold, reason: 'Hold (auto gatepass)' }));
+  await env.DB.prepare(`INSERT INTO fba_gp_push (shipment_id, status, g4_code, e3_code, plan_json, hold_json, created_by, updated_at)
+      VALUES (?, 'done', ?, ?, ?, ?, 'SK auto', datetime('now'))
+      ON CONFLICT(shipment_id) DO UPDATE SET status='done', g4_code=excluded.g4_code, e3_code=excluded.e3_code,
+        plan_json=excluded.plan_json, hold_json=excluded.hold_json, created_by='SK auto', last_error=NULL, updated_at=datetime('now')`)
+    .bind(sid, g4, e3, JSON.stringify(plan), JSON.stringify(hold)).run();
+  await env.DB.prepare(`INSERT INTO fba_auto_gp_log (shipment_id, status, reason, payload, at) VALUES (?, 'created', NULL, ?, datetime('now'))
+    ON CONFLICT(shipment_id) DO UPDATE SET status='created', reason=NULL, payload=excluded.payload, at=datetime('now')`)
+    .bind(sid, JSON.stringify(b).slice(0, 20000)).run();
+  return json({ ok: true, saved: 'created', hold_qty: hold.reduce((t, h) => t + h.qty, 0) });
+}
+
 // Returns a Response for walima* actions, or null for anything else.
 async function handleWalima(act, body, url, env) {
   if (act !== 'walimaSave' && act !== 'walimaList' && act !== 'walimaDelete') return null;
@@ -2394,6 +2478,8 @@ export default {
       if (custResp) return custResp;
 
       // ── WALIMA INVITATION — guest list (walima* actions) ──
+      const autoGpResp = await handleFbaAutoGp(act, body, url, request, env);
+      if (autoGpResp) return autoGpResp;
       const walimaResp = await handleWalima(act, body, url, env);
       if (walimaResp) return walimaResp;
 
