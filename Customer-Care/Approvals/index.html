@@ -2228,7 +2228,7 @@ body.cc-fit .an-tbl.case-table td { padding-top: 4px; padding-bottom: 4px; verti
   function get(q) { return fetch(window.TM_WORKER + '?action=' + q, { headers: hdrs() }).then(function (r) { return r.json(); }); }
   function post(a, b) { return fetch(window.TM_WORKER + '?action=' + a, { method: 'POST', headers: hdrs(true), body: JSON.stringify(Object.assign({ action: a }, b)) }).then(function (r) { return r.json(); }); }
   var canEdit = function () { return window.TM_ROLE === 'admin' || window.TM_ROLE === 'manager'; };
-  var ST = { queued: ['Waiting for UC push', 'amber'], pushing: ['Being pushed to UC', 'amber'], partial: ['Partly done in UC — check', 'amber'],
+  var ST = { queued: ['Waiting for UC push', 'amber'], pushing: ['Being pushed to UC', 'amber'], partial: ['Open in UC — complete it in Uniware', 'amber'],
              pushed: ['Done in UC', 'green'], failed: ['UC push failed', 'red'], linked: ['Linked by hand', 'green'] };
   window.CC_GP_ST = ST;
   var PDF_OPT = { title: 'OUTWARD GATEPASS', noLabel: 'GP No.', signs: ['Issued By', 'Security / Dispatch'],
@@ -2286,7 +2286,8 @@ body.cc-fit .an-tbl.case-table td { padding-top: 4px; padding-bottom: 4px; verti
         G.batches.map(function (b) {
           var st = ST[b.uc_status] || [b.uc_status || '—', ''], f = []; try { f = JSON.parse(b.uc_failed_json || '[]') || []; } catch (e) {}
           var acts = '<button class="an-csv gp-pdf" data-no="' + esc(b.gp_no) + '">PDF</button>';
-          if (canEdit() && (b.uc_status === 'partial' || b.uc_status === 'failed')) acts += ' <button class="an-csv gp-done" data-no="' + esc(b.gp_no) + '">Finished by hand</button>';
+          if (canEdit() && b.uc_status === 'failed') acts += ' <button class="an-csv gp-retry" data-no="' + esc(b.gp_no) + '">Retry</button>';
+          if (canEdit() && (b.uc_status === 'partial' || b.uc_status === 'failed')) acts += ' <button class="an-csv gp-done" data-no="' + esc(b.gp_no) + '" data-code="' + esc(b.uc_gp_code || '') + '">' + (b.uc_gp_code ? 'Completed in UC' : 'Finished by hand') + '</button>';
           return '<tr><td><b>' + esc(b.gp_no) + '</b>' + (b.uc_gp_code ? '<div style="font-size:11px;color:var(--text2)">UC ' + esc(b.uc_gp_code) + '</div>' : '') + '</td>' +
             '<td>' + when(ts(b.created_at)) + '<div style="font-size:11px;color:var(--text2)">' + esc(b.created_by || '') + '</div></td><td>' + esc(b.unit_count) + '</td>' +
             '<td><span class="po-st ' + st[1] + '">' + esc(st[0]) + '</span>' + (b.uc_message && b.uc_status !== 'pushed' ? '<div style="font-size:11px;color:var(--text2)">' + esc(b.uc_message) + '</div>' : '') +
@@ -2294,9 +2295,17 @@ body.cc-fit .an-tbl.case-table td { padding-top: 4px; padding-bottom: 4px; verti
             '<td style="white-space:nowrap">' + acts + '</td></tr>'; }).join('') + '</tbody></table></div>';
       foot.innerHTML = '';
       body.querySelectorAll('.gp-pdf').forEach(function (x) { x.addEventListener('click', function () { reprint(x.dataset.no); }); });
+      body.querySelectorAll('.gp-retry').forEach(function (x) { x.addEventListener('click', async function () {
+        if (!confirm('Send ' + x.dataset.no + ' to UC again?\n\nFix the stock in E3 first — SK’s job checks it before creating the gatepass.')) return;
+        var r = await post('ccGpRetry', { gp_no: x.dataset.no }).catch(function (e) { return { error: e.message }; });
+        if (!r || !r.ok) { alert("Couldn't send again: " + ((r && r.error) || 'failed')); return; }
+        await load(); render();
+      }); });
       body.querySelectorAll('.gp-done').forEach(function (x) { x.addEventListener('click', async function () {
-        var code = prompt('Everything on ' + x.dataset.no + ' finished by hand in UC?\n\nType the UC gatepass no.:');
-        if (!code || !code.trim()) return;
+        // UC GP no. already reported by SK's job (held open in UC) → just confirm it; else type it
+        var code = x.dataset.code;
+        if (code) { if (!confirm(x.dataset.no + ' = UC ' + code + '\n\nCompleted in Uniware (shows CLOSED)?')) return; }
+        else { code = prompt('Everything on ' + x.dataset.no + ' finished by hand in UC?\n\nType the UC gatepass no.:'); if (!code || !code.trim()) return; }
         var r = await post('ccGpManualDone', { gp_no: x.dataset.no, uc_gp_code: code.trim() }).catch(function (e) { return { error: e.message }; });
         if (!r || !r.ok) { alert("Couldn't update: " + ((r && r.error) || 'failed')); return; }
         await load(); render();

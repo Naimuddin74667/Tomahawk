@@ -1647,7 +1647,7 @@ const ACTION_TIERS = {
   // SK's UC script — gated by the X-Health-Token header inside each handler (like rsv_ucClaim).
   ccin_ucClaim: 'public', ccin_ucReport: 'public',
   // — CC outward gatepass (11-Dec-2026): Create GP on Approvals → SK's script makes the UC gatepass. —
-  ccGpList: 'viewer_read', ccGpCreate: 'manager_up', ccGpLink: 'manager_up', ccGpManualDone: 'manager_up',
+  ccGpList: 'viewer_read', ccGpCreate: 'manager_up', ccGpLink: 'manager_up', ccGpManualDone: 'manager_up', ccGpRetry: 'manager_up',
   ccgp_ucClaim: 'public', ccgp_ucReport: 'public',
   delhiveryApproveRefund: 'manager_up', // + handler allows only admins and 'shikhar' (always enforced)
   delhiveryMarkInProcess: 'manager_up', delhiveryCancelCase: 'admin_only',
@@ -2541,6 +2541,17 @@ export default {
           ).bind(code, u, no).run();
           if (!res.meta || !res.meta.changes) return json({ ok: false, error: 'Only a partial or failed GP can be marked done' }, 409);
           await ccGpWriteBack(env.DB, no, code);
+          return json({ ok: true });
+        }
+
+        // Failed GP (nothing made in UC, e.g. stock short) → back in SK's queue once the stock is fixed.
+        if (act === 'ccGpRetry') {
+          const no = String(b.gp_no || '').trim(), u = await who();
+          const res = await env.DB.prepare(
+            "UPDATE cc_gp_batches SET uc_status = 'queued', uc_claimed_at = NULL, uc_failed_json = NULL, uc_requested_at = datetime('now'), " +
+            "uc_message = 'Sent again by ' || ? || ' on ' || datetime('now') WHERE gp_no = ? AND uc_status = 'failed'"
+          ).bind(u, no).run();
+          if (!res.meta || !res.meta.changes) return json({ ok: false, error: 'Only a failed GP can be sent again' }, 409);
           return json({ ok: true });
         }
 
