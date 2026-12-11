@@ -1531,7 +1531,7 @@ const ACTION_TIERS = {
   lcVlddLoad: 'viewer_read', lcVlddTag: 'manager_up', lcVlddGpMark: 'manager_up', lcVlddGpCreate: 'manager_up',
   // Linkings review (01-Dec-2026): Amazon XDQP seller SKU ↔ UC SKU, battery check + confirm
   lcLinkLoad: 'viewer_read', lcLinkConfirm: 'manager_up',
-  fbaSkuSwap: 'admin_only',
+  fbaSkuSwap: 'manager_up',  // admin + managers (for convert SKUs)
   fbaGpLink: 'admin_only', fbaGpUnlink: 'admin_only', fbaGpManualReset: 'admin_only', fbaSettingsLog: 'admin_only', // ⚙ Settings // per-shipment UC SKU swap for one Amazon SKU line
   fbaSetCancelled: 'admin_only', // admin marks an FBA shipment cancelled (or undo)
   fbaGpDiscardAll: 'admin_only', // ⚙ Settings: discard all of a shipment's gatepasses in UC → back to Create gatepass
