@@ -15590,7 +15590,8 @@ async function fbaBoxLabelsProxy(env, url, kind) {  // kind: undefined = box lab
   // Product labels: format=single (50x25mm thermal, default) or a4 (A4 sheet)
   if (isItem && url.searchParams.get('format') === 'a4') target += '&format=a4';
   // title=sku adds the seller SKU in bold under Amazon's product name (SK, Dec 2026)
-  if (isItem && url.searchParams.get('title') === 'sku') target += '&title=sku';
+  const ttl = url.searchParams.get('title');
+  if (isItem && (ttl === 'sku' || ttl === 'skuonly')) target += '&title=' + ttl;  // skuonly = SKU replaces name + "New"
   let r;
   try {
     r = await fetch(target, { headers: { 'x-api-key': key, 'Accept': 'application/pdf, application/json' } });

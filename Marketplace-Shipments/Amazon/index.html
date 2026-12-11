@@ -2031,13 +2031,16 @@ function fbaItemLabelMenu(shipmentId, btn) {
   }, 0);
 }
 
-function fbaItemLabels(shipmentId, btn, format) {
+function fbaItemLabels(shipmentId, btn, format, title) {
+  // title: 'skuonly' (SKU replaces product name + "New"); falls back to 'sku'
+  // automatically if SK's endpoint doesn't support skuonly yet.
+  title = title || 'skuonly';
   format = format === 'a4' ? 'a4' : 'single';
   if (btn && btn.disabled) return;
   var label = btn ? btn.innerHTML : '';
   if (btn) { btn.disabled = true; btn.innerHTML = '&#8987; Fetching\u2026'; }
   function done() { if (btn) { btn.disabled = false; btn.innerHTML = label; } }
-  fetch(getWorkerBase() + '/?action=fbaItemLabels&shipmentId=' + encodeURIComponent(shipmentId) + '&format=' + format + '&title=sku').then(function (r) {
+  fetch(getWorkerBase() + '/?action=fbaItemLabels&shipmentId=' + encodeURIComponent(shipmentId) + '&format=' + format + '&title=' + title).then(function (r) {
     var ct = r.headers.get('Content-Type') || '';
     if (r.ok && ct.indexOf('application/pdf') !== -1) {
       var n = r.headers.get('X-Label-Count');
@@ -2054,7 +2057,9 @@ function fbaItemLabels(shipmentId, btn, format) {
       });
     }
     return r.json().catch(function () { return {}; }).then(function (d) {
-      done(); toast('Product labels: ' + ((d && d.error) || ('HTTP ' + r.status)), 'err');
+      var err = (d && d.error) || ('HTTP ' + r.status);
+      if (title === 'skuonly' && /title must be/i.test(err)) { done(); return fbaItemLabels(shipmentId, btn, format, 'sku'); }
+      done(); toast('Product labels: ' + err, 'err');
     });
   }).catch(function (e) { done(); toast('Product labels: ' + e.message, 'err'); });
 }
