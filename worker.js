@@ -8777,15 +8777,23 @@ async function shopifyOrdersByAwb(env, awbs) {
   return out;
 }
 
-// Shopify order no. (3277, as printed on the label) → Shopify order ID
+// Shopify order no. (3277, as printed on the label) → Shopify order ID.
+// Prefix-agnostic (11-Dec-2026): the store's order prefix changed from "#3584"
+// to "TT3676", which broke an exact "#N" match. Match any name ENDING in the
+// number, then keep only rows whose digits equal it exactly (so 3676 never
+// picks up 13676). Works for any future prefix too.
 async function shopifyOrdersByName(env, nums) {
   const base = env.SUPABASE_URL.replace(/\/$/, '') + '/rest/v1/';
   const out = {};
-  for (let i = 0; i < nums.length; i += 150) {
-    const list = encodeURIComponent(nums.slice(i, i + 150).map(n => '"#' + n + '"').join(','));
-    const r = await fetch(base + 'shopify_orders?select=order_id,name&name=in.(' + list + ')', { headers: supabaseHeaders(env) });
+  for (let i = 0; i < nums.length; i += 100) {
+    const chunk = nums.slice(i, i + 100);
+    const orFilter = encodeURIComponent('(' + chunk.map(n => 'name.like.*' + n).join(',') + ')');
+    const r = await fetch(base + 'shopify_orders?select=order_id,name&or=' + orFilter, { headers: supabaseHeaders(env) });
     if (!r.ok) throw new Error('Supabase shopify_orders (by name) failed: ' + r.status);
-    ((await r.json()) || []).forEach(o => { if (o.name && o.order_id) out[String(o.name).replace(/\D/g, '')] = String(o.order_id); });
+    ((await r.json()) || []).forEach(o => {
+      const digits = String(o.name || '').replace(/\D/g, '');
+      if (o.order_id && chunk.includes(digits)) out[digits] = String(o.order_id);
+    });
   }
   return out;
 }
