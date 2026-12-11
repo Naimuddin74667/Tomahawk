@@ -1492,6 +1492,7 @@ const ACTION_TIERS = {
   //   copy (fba_tracker) as a side effect.
   fbaTrackerList: 'viewer_read',
   fbaBoxLabels: 'viewer_read', // FBA box labels PDF via SK's endpoint (read-only)
+  fbaItemLabels: 'viewer_read', // FBA product (FNSKU) labels PDF via SK's endpoint (read-only)
   // — Listing Control (/Listing-Control/) — VLDD tracker (30-Nov-2026) —
   lcVlddLoad: 'viewer_read', lcVlddTag: 'manager_up', lcVlddGpMark: 'manager_up', lcVlddGpCreate: 'manager_up',
   // Linkings review (01-Dec-2026): Amazon XDQP seller SKU ↔ UC SKU, battery check + confirm
@@ -4369,6 +4370,11 @@ export default {
         //    box count SK works out from carton sizes. See fbaBoxLabelsProxy.
         if (action === 'fbaBoxLabels') {
           return fbaBoxLabelsProxy(env, url);
+        }
+        // ── FBA PRODUCT LABELS — one FNSKU label per unit (50x25mm thermal),
+        //    same SK key/pattern as box labels. Optional &sku= &qty= for reprints.
+        if (action === 'fbaItemLabels') {
+          return fbaBoxLabelsProxy(env, url, 'item');
         }
 
         // ── FBA TRACKER — all FBA inbound shipments from Amazon's API
@@ -15533,14 +15539,21 @@ async function g4gpUcLatest(env) {
 
 // FBA box labels proxy (Dec 2026). Passes the PDF from SK's endpoint through
 // to the FBA Tracker's "Box Label" button. Errors come back as JSON {ok:false,error}.
-async function fbaBoxLabelsProxy(env, url) {
+async function fbaBoxLabelsProxy(env, url, kind) {  // kind: undefined = box labels, 'item' = product labels
   const key = env.SK_FBA_LABELS_KEY;
   if (!key) return json({ ok: false, error: 'Box label key not set — add Worker secret SK_FBA_LABELS_KEY' }, 500);
   const sid = String(url.searchParams.get('shipmentId') || url.searchParams.get('shipment_id') || '').trim().toUpperCase();
   if (!/^FBA[0-9A-Z]{9}$/.test(sid)) return json({ ok: false, error: 'Valid FBA shipment ID required' }, 400);
+  const isItem = kind === 'item';
   const boxes = parseInt(url.searchParams.get('boxes') || '', 10);
-  const base = env.SK_FBA_LABELS_URL || 'https://team.tomahawk.tools/uc/g4-gatepasses/fba-box-labels';
-  const target = base + '?shipmentId=' + encodeURIComponent(sid) + (boxes > 0 && boxes < 1000 ? '&boxes=' + boxes : '');
+  const sku = String(url.searchParams.get('sku') || '').trim();
+  const qty = parseInt(url.searchParams.get('qty') || '', 10);
+  const base = isItem
+    ? (env.SK_FBA_ITEM_LABELS_URL || 'https://team.tomahawk.tools/uc/g4-gatepasses/fba-item-labels')
+    : (env.SK_FBA_LABELS_URL || 'https://team.tomahawk.tools/uc/g4-gatepasses/fba-box-labels');
+  let target = base + '?shipmentId=' + encodeURIComponent(sid);
+  if (!isItem && boxes > 0 && boxes < 1000) target += '&boxes=' + boxes;
+  if (isItem && sku) target += '&sku=' + encodeURIComponent(sku) + (qty > 0 ? '&qty=' + qty : '');
   let r;
   try {
     r = await fetch(target, { headers: { 'x-api-key': key, 'Accept': 'application/pdf, application/json' } });
@@ -15549,9 +15562,10 @@ async function fbaBoxLabelsProxy(env, url) {
   if (r.ok && ct.indexOf('application/pdf') !== -1) {
     return new Response(r.body, { status: 200, headers: {
       'Access-Control-Allow-Origin': '*',
-      'Access-Control-Expose-Headers': 'X-Box-Count, X-Box-Count-Source, Content-Disposition',
+      'Access-Control-Expose-Headers': 'X-Box-Count, X-Box-Count-Source, X-Label-Count, Content-Disposition',
       'Content-Type': 'application/pdf',
-      'Content-Disposition': 'attachment; filename="' + sid + '_BoxLabels.pdf"',
+      'Content-Disposition': 'attachment; filename="' + sid + (isItem ? '_ProductLabels.pdf"' : '_BoxLabels.pdf"'),
+      'X-Label-Count': r.headers.get('X-Label-Count') || '',
       'X-Box-Count': r.headers.get('X-Box-Count') || '',
       'X-Box-Count-Source': r.headers.get('X-Box-Count-Source') || ''
     } });
