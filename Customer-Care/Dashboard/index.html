@@ -4122,12 +4122,12 @@ function drawCaseMark(PDFLib, page, font, mark, spot, rotation) {
     var panel = document.getElementById('cm-confirm'); if (!panel) return;
     var recv = mode !== 'edit';
     panel.innerHTML = '<div class="cm-sec-title" style="margin-bottom:8px">' + (recv ? 'Received at warehouse' : 'UC inward') +
-        ' &#183; goes on the daily purchase order</div>' +
+        ' &#183; Good → next PO · Bad → straight to BAD inventory</div>' +
       (mode === 'recvearly' ? '<div class="pay-hint" style="color:#dc2626;margin-bottom:8px">The courier has NOT marked this parcel delivered yet — only continue if it is physically with us at Bhiwandi. Their later Delivered scan won’t change it.</div>' : '') +
       '<div class="pay-box">' + inwardFormHtml(c, it) + '</div>' +
       '<div class="cm-acts" style="border-top:none;padding-top:0;margin-top:12px">' +
-        '<button class="case-act primary" id="iw-go">' + (recv ? 'Mark Received &amp; add to PO' : 'Save') + '</button><button class="case-act" id="iw-no">Cancel</button>' +
-        '<span class="cm-muted" style="margin-left:auto">Goes on the next PO made from Approvals (Create PO).</span></div>';
+        '<button class="case-act primary" id="iw-go">' + (recv ? 'Mark Received' : 'Save') + '</button><button class="case-act" id="iw-no">Cancel</button>' +
+        '<span class="cm-muted" style="margin-left:auto">Bad: added to E3 BAD in UC within a few minutes (can\u2019t be changed after). Good: goes on the next PO (Create PO).</span></div>';
     panel.hidden = false;
     var read = wireInwardForm();
     document.getElementById('iw-no').addEventListener('click', function () { panel.hidden = true; panel.innerHTML = ''; });
@@ -4173,7 +4173,10 @@ function drawCaseMark(PDFLib, page, font, mark, spot, rotation) {
       } else {
         var st = INWARD_STATUS[it.batch_status] || [it.batch_status || '—', ''];
         var col = st[1] === 'green' ? 'var(--green)' : st[1] === 'red' ? '#dc2626' : st[1] === 'amber' ? 'var(--accent)' : '';
-        html += row('Purchase order', '<b>' + esc(it.batch_no) + '</b>' + (it.uc_po_code && it.uc_po_code !== it.batch_no ? ' (UC ' + esc(it.uc_po_code) + ')' : '') +
+        var direct = /^CCB\//.test(it.batch_no);   // Bad unit: direct add into E3 BAD (12-Dec-2026), no PO
+        if (direct) st = it.batch_status === 'pushed' ? ['Added to BAD in UC', 'green'] : it.batch_status === 'failed' ? ['Not added — check with SK', 'red'] : ['Being added to BAD…', 'amber'];
+        if (direct) col = st[1] === 'green' ? 'var(--green)' : st[1] === 'red' ? '#dc2626' : 'var(--accent)';
+        html += row(direct ? 'Added to BAD' : 'Purchase order', '<b>' + esc(it.batch_no) + '</b>' + (it.uc_po_code && it.uc_po_code !== it.batch_no ? ' (UC ' + esc(it.uc_po_code) + ')' : '') +
           ' &#183; <span style="color:' + col + '">' + esc(st[0]) + '</span>' +
           (it.batch_message && it.batch_status !== 'pushed' ? '<div class="pay-hint">' + esc(it.batch_message) + '</div>' : ''));
         var steps = {}; try { steps = JSON.parse(it.uc_steps_json || '{}') || {}; } catch (e) {}
@@ -4217,7 +4220,7 @@ function drawCaseMark(PDFLib, page, font, mark, spot, rotation) {
     var steps = [], u = res.unit;
     steps.push(['Request ID', '<b>' + esc(res.claim_id || r.order_id) + '</b>']);
     steps.push(['Returned unit', u ? esc(u.uc_sku) + ' \u00d7 ' + esc(u.qty) + ' \u00b7 ' + (u.inv_type === 'BAD' ? 'Bad' : 'Good') + ' \u00b7 received ' + esc(dt(r.received_at)) : no('Not recorded')]);
-    steps.push(['Purchase order', !u ? no('\u2014') : !u.batch_no ? wait('Not on a PO yet') :
+    steps.push([u && /^CCB\//.test(u.batch_no || '') ? 'Direct add (no PO)' : 'Purchase order', !u ? no('\u2014') : !u.batch_no ? wait('Not on a PO yet') :
       '<b>' + esc(u.batch_no) + '</b> \u00b7 ' + (u.batch_status === 'pushed' ? ok('Done in UC') : wait(esc(u.batch_status || 'queued'))) + (u.uc_grn_code ? ' \u00b7 GRN ' + esc(u.uc_grn_code) : '')]);
     if (u && u.inv_type === 'BAD') steps.push(['Added to BAD', res.bad && res.bad.status === 'added'
       ? ok('Yes') + ' \u00b7 ' + esc(dt(res.bad.added_at)) + (res.bad.bad_before != null ? ' \u00b7 BAD ' + esc(res.bad.bad_before) + ' \u2192 ' + esc(res.bad.bad_after) : '')

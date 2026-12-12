@@ -1312,6 +1312,7 @@ body.cc-fit .an-tbl.case-table td { padding-top: 4px; padding-bottom: 4px; verti
   <div class="ap-cards">
     <button class="ap-card on" data-v="po" data-tab="in" id="ap-po-card"><b id="ap-n-po">—</b><span>Pending PO</span></button>
     <button class="ap-card" data-v="pocomp" data-tab="in"><b id="ap-n-pocomp">—</b><span>Completed PO</span></button>
+    <button class="ap-card" data-v="badin" data-tab="in"><b id="ap-n-badin">—</b><span>Added to BAD</span></button>
     <button class="ap-card ap-hide" data-v="gp" data-tab="out"><b id="ap-n-gp">—</b><span>Pending GP</span></button>
     <button class="ap-card ap-hide" data-v="gpcomp" data-tab="out"><b id="ap-n-gpcomp">—</b><span>Completed GP</span></button>
     <button class="ap-card ap-hide" data-v="pending" data-tab="apr"><b id="ap-n-pending">—</b><span>Approval Pending</span></button>
@@ -1416,7 +1417,7 @@ body.cc-fit .an-tbl.case-table td { padding-top: 4px; padding-bottom: 4px; verti
 // ("Generate Approval"); PDF here re-downloads a sheet via the Dashboard.
 // ══════════════════════════════════════════════════════════════════
 (function () {
-  var view = 'po', rows = { po: [], pocomp: [], gp: [], gpcomp: [], pending: [], approved: [] }, all = [], page = 1, PAGE_SIZE = 10, cutLabel = '', batch = '';
+  var view = 'po', rows = { po: [], pocomp: [], badin: [], gp: [], gpcomp: [], pending: [], approved: [] }, all = [], page = 1, PAGE_SIZE = 10, cutLabel = '', batch = '';
   function ts(v) { if (!v) return null; var t = Date.parse(String(v).replace(' ', 'T') + (/Z|[+-]\d\d:?\d\d$/.test(v) ? '' : 'Z')); return isNaN(t) ? null : t; }
   function esc(s) { return String(s == null ? '' : s).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); }
   function when(t) { return t == null ? '—' : new Date(t).toLocaleString('en-IN', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Kolkata' }); }
@@ -1687,8 +1688,11 @@ body.cc-fit .an-tbl.case-table td { padding-top: 4px; padding-bottom: 4px; verti
     // Pending PO rows come from the PO module below (window.CC_PO); today's first, then oldest
     var po = window.CC_PO || { items: [] };
     rows.po = po.items.slice().sort(function (a, b) { return ts(a.created_at) - ts(b.created_at); });   // oldest first
-    rows.pocomp = (po.batches || []).slice();   // Completed PO: one row per PO, newest first
+    // Completed PO = real POs (CCR); Added to BAD = Bad units sent straight to BAD at Received (CCB, 12-Dec-2026)
+    rows.pocomp = (po.batches || []).filter(function (b) { return !/^CCB\//.test(b.batch_no); });
+    rows.badin = (po.batches || []).filter(function (b) { return /^CCB\//.test(b.batch_no); });
     document.getElementById('ap-n-pocomp').textContent = rows.pocomp.length;
+    document.getElementById('ap-n-badin').textContent = rows.badin.length;
     // Pending GP / Completed GP rows come from the GP module (window.CC_GP)
     var gp = window.CC_GP || { items: [], done: [] };
     rows.gp = gp.items.slice(); rows.gpcomp = gp.done.slice();
@@ -1704,10 +1708,10 @@ body.cc-fit .an-tbl.case-table td { padding-top: 4px; padding-bottom: 4px; verti
   }
   var openApr = {};   // approval nos. expanded in the Approved list
   // Tabs (11-Dec-2026): which tab each card belongs to, and the card a tab opens on
-  var TAB_OF = { po: 'in', pocomp: 'in', gp: 'out', gpcomp: 'out', pending: 'apr', approved: 'apr' };
+  var TAB_OF = { po: 'in', pocomp: 'in', badin: 'in', gp: 'out', gpcomp: 'out', pending: 'apr', approved: 'apr' };
   var TAB_DEFAULT = { in: 'po', out: 'gp', apr: 'pending' };
-  var TITLES = { po: 'Pending PO', pocomp: 'Completed PO', gp: 'Pending GP', gpcomp: 'Completed GP', pending: 'Approval Pending', approved: 'Approved' };
-  var EMPTY = { po: 'Nothing pending — every received unit is on a PO.', pocomp: 'No purchase orders yet.', gp: 'Nothing pending — every outward has a gatepass.',
+  var TITLES = { po: 'Pending PO', pocomp: 'Completed PO', badin: 'Added to BAD (direct, no PO)', gp: 'Pending GP', gpcomp: 'Completed GP', pending: 'Approval Pending', approved: 'Approved' };
+  var EMPTY = { po: 'Nothing pending — every Good unit is on a PO (Bad units go straight to BAD).', pocomp: 'No purchase orders yet.', badin: 'No Bad units yet — they appear here as soon as they are marked Received.', gp: 'Nothing pending — every outward has a gatepass.',
     gpcomp: 'No gatepasses yet.', pending: 'Nothing pending — every outward is approved.', approved: 'Nothing approved yet.' };
   function cols() {
     if (view === 'approved') {
@@ -1721,7 +1725,7 @@ body.cc-fit .an-tbl.case-table td { padding-top: 4px; padding-bottom: 4px; verti
         .map(function (c, i) { c.w = [18, 22, 9, 25, 9, 9, 8][i]; return c; });
     }
     var canEdit = window.TM_ROLE === 'admin' || window.TM_ROLE === 'manager';
-    if (view === 'pocomp') {
+    if (view === 'pocomp' || view === 'badin') {
       var PST = { queued: ['Waiting for UC push', 'amber'], pushing: ['Being pushed to UC', 'amber'], partial: ['PO + GRN done — putaway pending', 'amber'], pushed: ['Done in UC', 'green'], failed: ['UC push failed', 'red'] };
       return [['PO No.', function (b) { return '<b>' + esc(b.batch_no) + '</b>'; }, 'batch_no'],
         ['Created', function (b) { return when(ts(b.created_at)) + (b.created_by ? ' · ' + esc(b.created_by) : ''); }, null],
@@ -1735,7 +1739,8 @@ body.cc-fit .an-tbl.case-table td { padding-top: 4px; padding-bottom: 4px; verti
           // BAD lines = direct add into E3 BAD (12-Dec-2026): no PO / putaway for them
           var bl = []; try { bl = JSON.parse(b.uc_bad_json || '[]') || []; } catch (e) {}
           var added = bl.filter(function (x) { return x.status === 'added'; });
-          if (b.uc_status === 'pushed' && steps.po === 'skipped') st = ['Done in UC \u2014 added to BAD', 'green'];
+          if (b.uc_status === 'pushed' && (steps.po === 'skipped' || /^CCB\//.test(b.batch_no))) st = ['Added to BAD in UC', 'green'];
+          else if (/^CCB\//.test(b.batch_no) && (b.uc_status === 'queued' || b.uc_status === 'pushing')) st = ['Being added to BAD\u2026', 'amber'];
           var badLine = bl.length ? '<div style="font-size:11.5px;margin-top:3px;color:' + (added.length === bl.length ? 'var(--green)' : 'var(--accent)') + '"><b>Added to BAD:</b> ' +
             added.length + ' of ' + bl.length + ' line(s)' + (added.length ? ' \u2014 ' + added.map(function (x) { return esc(x.sku) + ' \u00d7 ' + esc(x.qty); }).join(', ') : '') + '</div>' : '';
           return '<span class="po-st ' + st[1] + '">' + esc(st[0]) + '</span>' + badLine +

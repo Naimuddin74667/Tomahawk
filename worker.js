@@ -2370,13 +2370,16 @@ export default {
           const ids = String(url.searchParams.get('order_ids') || '').split(',').map(x => x.trim()).filter(Boolean).slice(0, 200);
           let rows = [];
           if (ids.length) rows = rows.concat((await env.DB.prepare(SEL + 'WHERE i.order_id IN (' + ids.map(() => '?').join(',') + ')').bind(...ids).all()).results || []);
-          if (url.searchParams.get('pending')) rows = rows.concat((await env.DB.prepare(SEL + 'WHERE i.batch_no IS NULL ORDER BY i.created_at').all()).results || []);
+          if (url.searchParams.get('pending')) {
+            await ccInwardSweepBad(env, await who());   // any BAD unit still waiting → its own CCB batch (direct add to BAD)
+            rows = rows.concat((await env.DB.prepare(SEL + 'WHERE i.batch_no IS NULL ORDER BY i.created_at').all()).results || []);
+          }
           const bno = String(url.searchParams.get('batch') || '').trim();
           if (bno) rows = rows.concat((await env.DB.prepare(SEL + 'WHERE i.batch_no = ? ORDER BY i.id').bind(bno).all()).results || []);
           const items = rows.map(r => { let sh = {}; try { sh = (JSON.parse(r.payload_json || '{}').shipments || [])[0] || {}; } catch (e) {}
             const o = Object.assign({}, r, { name: sh.name || '' }); delete o.payload_json; return o; });
           const batches = url.searchParams.get('batches')
-            ? ((await env.DB.prepare("SELECT * FROM cc_inward_batches WHERE uc_status <> 'empty' ORDER BY created_at DESC LIMIT 30").all()).results || []) : undefined;
+            ? ((await env.DB.prepare("SELECT * FROM cc_inward_batches WHERE uc_status <> 'empty' ORDER BY created_at DESC LIMIT 200").all()).results || []) : undefined;
           return json({ ok: true, items, batches, today_po: ccInwardCutoff(Date.now()).no });
         }
 
@@ -2490,6 +2493,7 @@ export default {
             });
             out.push({
               batch_no: r.batch_no,
+              kind: /^CCB\//.test(r.batch_no) ? 'bad_direct' : 'po',   // CCB = BAD-only direct add into E3 BAD — never make a PO
               mode: 'purchase_order',
               steps: ['vendor_mapping', 'po', 'grn', 'qc', 'putaway'],
               po_number: r.batch_no,                         // PO number = batch no. (CCR/DDMMYY)
@@ -14438,6 +14442,35 @@ async function ensureCcInwardTables(DB) {
   try { await DB.prepare('ALTER TABLE cc_inward_batches ADD COLUMN uc_bad_json TEXT').run(); } catch (e) { /* already there */ }
 }
 
+// ── BAD units: direct add into E3 BAD (12-Dec-2026) ──
+// Each BAD unit gets its own batch CCB/DDMMYY-NN (B = bad) the moment it is marked Received.
+// SK's script claims it like any CC inward batch (all lines BAD_INVENTORY) and does the direct
+// stock add — never a PO. Returns the CCB number, or null.
+async function ccInwardBadBatch(env, orderId, by) {
+  const DB = env.DB;
+  const it = await DB.prepare("SELECT qty FROM cc_inward_items WHERE order_id = ? AND batch_no IS NULL AND inv_type = 'BAD'").bind(orderId).first();
+  if (!it) return null;
+  const base = ccInwardCutoff(Date.now()).no.replace(/^CCR\//, 'CCB/');
+  for (let tries = 0; tries < 5; tries++) {
+    const last = await DB.prepare('SELECT batch_no FROM cc_inward_batches WHERE batch_no LIKE ? ORDER BY length(batch_no) DESC, batch_no DESC LIMIT 1').bind(base + '-%').first();
+    const n = last ? (parseInt(String(last.batch_no).split('-').pop(), 10) || 0) + 1 : 1;
+    const no = base + '-' + String(n).padStart(2, '0');
+    try {
+      await DB.batch([
+        DB.prepare("INSERT INTO cc_inward_batches (batch_no, cutoff_at, unit_count, total_qty, uc_status, uc_requested_at, created_by, mode) VALUES (?, datetime('now'), 1, ?, 'queued', datetime('now'), ?, 'bad_direct')").bind(no, it.qty, by),
+        DB.prepare("UPDATE cc_inward_items SET batch_no = ? WHERE order_id = ? AND batch_no IS NULL AND inv_type = 'BAD'").bind(no, orderId)
+      ]);
+      return no;
+    } catch (e) { /* number taken by a parallel click — try the next one */ }
+  }
+  return null;
+}
+// Safety net: any BAD unit still not on a batch (older entries, failed auto-batch) → its own CCB
+async function ccInwardSweepBad(env, by) {
+  const rows = (await env.DB.prepare("SELECT order_id FROM cc_inward_items WHERE batch_no IS NULL AND inv_type = 'BAD' ORDER BY created_at LIMIT 50").all()).results || [];
+  for (const r of rows) await ccInwardBadBatch(env, r.order_id, by || 'auto');
+}
+
 // SKUs from the list that are NOT live enabled simple UC SKUs (bundles, combos, disabled).
 // If the live list can't be read, nothing is blocked (UC will still report a bad line).
 async function ccInwardNotSimple(env, skus) {
@@ -14473,7 +14506,10 @@ async function ccInwardUpsert(DB, orderId, inp, who, env) {
     'INSERT INTO cc_inward_items (order_id, claim_id, case_type, uc_sku, qty, inv_type, added_by) VALUES (?, ?, ?, ?, ?, ?, ?) ' +
     'ON CONFLICT(order_id) DO UPDATE SET uc_sku = excluded.uc_sku, qty = excluded.qty, inv_type = excluded.inv_type, case_type = excluded.case_type, added_by = excluded.added_by'
   ).bind(oid, rv.claim_id || null, caseType, sku, qty, inv, who || 'unknown').run();
-  return { ok: true, order_id: oid, uc_sku: sku, qty, inv_type: inv, case_type: caseType };
+  // 12-Dec-2026: a BAD unit goes straight to SK's script as its own CCB batch (direct add into E3 BAD) — no PO
+  let bad_batch = null;
+  if (inv === 'BAD' && env) bad_batch = await ccInwardBadBatch(env, oid, who || 'unknown');
+  return { ok: true, order_id: oid, uc_sku: sku, qty, inv_type: inv, case_type: caseType, bad_batch };
 }
 
 // PO is made by hand only (05-Dec-2026): "Create PO" on the Approvals page puts the
@@ -14498,7 +14534,7 @@ async function ccInwardBuildBatch(env, nowMs, opts) {
     .forEach(r => { if (r.uc_status !== 'empty') taken[r.batch_no] = 1; });
   let no = c.no;
   for (let k = 2; taken[no]; k++) no = c.no + '-' + String(k).padStart(2, '0');
-  let where = 'batch_no IS NULL', args = [];
+  let where = "batch_no IS NULL AND inv_type <> 'BAD'", args = [];   // BAD units never go on a PO (direct add, CCB)
   if (o.orderIds) { where += ' AND order_id IN (' + o.orderIds.map(() => '?').join(',') + ')'; args = o.orderIds.slice(); }
   const agg = await DB.prepare('SELECT COUNT(*) AS n, COALESCE(SUM(qty), 0) AS q FROM cc_inward_items WHERE ' + where).bind(...args).first();
   if (!agg || !agg.n) return { ok: false, error: 'None of the ticked units are waiting for a PO' };
