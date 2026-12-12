@@ -1643,7 +1643,7 @@ const ACTION_TIERS = {
   delhiveryMarkReceived: 'manager_up', delhiveryMarkRefunded: 'manager_up',
   // — CC inward (05-Dec-2026): received units → one UC PO a day (CCR/DDMMYY), made by hand from Approvals. —
   ccInwardList: 'viewer_read', ccInwardSave: 'manager_up', ccInwardRemove: 'manager_up',
-  ccInwardPutawayDone: 'manager_up', ccInwardManualDone: 'manager_up', ccInwardCreatePo: 'manager_up', ccInwardRunBatch: 'admin_only',
+  ccInwardPutawayDone: 'manager_up', ccInwardManualDone: 'manager_up', ccInwardRetry: 'manager_up', ccInwardCreatePo: 'manager_up', ccInwardRunBatch: 'admin_only',
   // SK's UC script — gated by the X-Health-Token header inside each handler (like rsv_ucClaim).
   ccin_ucClaim: 'public', ccin_ucReport: 'public',
   // — CC outward gatepass (11-Dec-2026): Create GP on Approvals → SK's script makes the UC gatepass. —
@@ -2410,6 +2410,17 @@ export default {
             "uc_message = 'Putaway done in Uniware by ' || ? || ' — waiting for check' WHERE batch_no = ? AND uc_status = 'partial' AND uc_steps_json IS NOT NULL"
           ).bind(u, no).run();
           if (!res.meta || !res.meta.changes) return json({ ok: false, error: 'Only a PO with GRN done (waiting for putaway) can be sent for the putaway check' }, 409);
+          return json({ ok: true });
+        }
+
+        // Push failed before the PO was made (e.g. SK's script refused it) → queue the SAME PO again (12-Dec-2026).
+        if (act === 'ccInwardRetry') {
+          const no = String(b.batch_no || '').trim(), u = await who();
+          const res = await env.DB.prepare(
+            "UPDATE cc_inward_batches SET uc_status = 'queued', uc_claimed_at = NULL, uc_requested_at = datetime('now'), uc_failed_json = NULL, uc_steps_json = NULL, " +
+            "uc_message = 'Retry requested by ' || ? || ' on ' || datetime('now') WHERE batch_no = ? AND uc_status = 'failed' AND (uc_po_code IS NULL OR uc_po_code = '')"
+          ).bind(u, no).run();
+          if (!res.meta || !res.meta.changes) return json({ ok: false, error: 'Only a failed PO that was never created in UC can be retried' }, 409);
           return json({ ok: true });
         }
 

@@ -1391,7 +1391,7 @@ body.cc-fit .an-tbl.case-table td { padding-top: 4px; padding-bottom: 4px; verti
 <script>
 (function () {
   var el = document.getElementById('cc-busy'), msgEl = document.getElementById('cc-busy-msg'), n = 0, timer = null, live = [];
-  var M = { ccApprovalList: 'Loading approvals…', ccApprovalPending: 'Loading outwards…', ccApprovalGet: 'Making the PDF…', ccApprovalCreate: 'Creating the approval…', ccApprovalDraftSave: 'Saving the draft…', ccApprovalDraftGet: 'Loading…', ccApprovalDraftDelete: 'Discarding the draft…', ccInwardCreatePo: 'Creating the PO…', ccInwardPutawayDone: 'Saving…', ccInwardManualDone: 'Saving…' };
+  var M = { ccApprovalList: 'Loading approvals…', ccApprovalPending: 'Loading outwards…', ccApprovalGet: 'Making the PDF…', ccApprovalCreate: 'Creating the approval…', ccApprovalDraftSave: 'Saving the draft…', ccApprovalDraftGet: 'Loading…', ccApprovalDraftDelete: 'Discarding the draft…', ccInwardCreatePo: 'Creating the PO…', ccInwardPutawayDone: 'Saving…', ccInwardManualDone: 'Saving…', ccInwardRetry: 'Saving…' };
   var SKIP = /[?&]action=(ccVersion|validateSession|ccInwardList)\b/;   // ccInwardList = quiet 1-min Pending PO refresh
   function showMsg() { msgEl.textContent = live.length ? live[live.length - 1].t : ''; }
   function up() { if (++n === 1) timer = setTimeout(function () { el.classList.add('on'); }, 200); }
@@ -1741,6 +1741,7 @@ body.cc-fit .an-tbl.case-table td { padding-top: 4px; padding-bottom: 4px; verti
           var acts = '';
           // Same as Returns Upload: QC + putaway done in Uniware → click → SK's script verifies it in UC
           if (canEdit && b.uc_status === 'partial' && steps.grn === 'done') acts += '<button class="row-btn primary po-row-act" data-a="ccInwardPutawayDone" data-no="' + esc(b.batch_no) + '" title="Click after QC + putaway are finished in Uniware — UC is checked, then it moves to Done">Putaway done</button>';
+          if (canEdit && b.uc_status === 'failed' && !b.uc_po_code) acts += '<button class="row-btn primary po-row-act" data-a="ccInwardRetry" data-no="' + esc(b.batch_no) + '" title="PO was never made in UC — send it to SK\u2019s script again">Retry push</button>';
           if (canEdit && (b.uc_status === 'partial' || b.uc_status === 'failed')) acts += '<button class="row-btn po-row-act" data-a="ccInwardManualDone" data-no="' + esc(b.batch_no) + '" title="Failed lines were added by hand in Uniware">Finished by hand</button>';
           return '<span class="row-acts">' + acts + '<button class="row-btn po-row-pdf" data-no="' + esc(b.batch_no) + '">PDF</button></span>'; }, null, 1]]
         .map(function (c, i) { c.w = [14, 18, 7, 7, 30, 24][i]; return c; });
@@ -2221,7 +2222,7 @@ body.cc-fit .an-tbl.case-table td { padding-top: 4px; padding-bottom: 4px; verti
   window.CC_PO_reprint = reprint;   // PDF on a Completed PO row
   // Putaway done / Finished by hand on a Completed PO row (main panel) — same calls as the PO popup
   window.CC_PO_act = async function (a, no, btn) {
-    var ask = a === 'ccInwardPutawayDone' ? 'QC + putaway for ' + no + ' done in Uniware?\n\nSK\u2019s script will check it in UC (Bad units are moved to BAD after the check).' : 'Everything on ' + no + ' finished by hand in UC?';
+    var ask = a === 'ccInwardRetry' ? 'Send ' + no + ' to UC again?\n\nSame PO number, same units.' : a === 'ccInwardPutawayDone' ? 'QC + putaway for ' + no + ' done in Uniware?\n\nSK\u2019s script will check it in UC (Bad units are moved to BAD after the check).' : 'Everything on ' + no + ' finished by hand in UC?';
     if (!confirm(ask)) return;
     if (btn) btn.disabled = true;
     var r = await post(a, { batch_no: no }).catch(function (e) { return { error: e.message }; });
