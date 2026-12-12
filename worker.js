@@ -2151,7 +2151,7 @@ async function ensureWalimaTable(DB) {
 
 // ── FBA AUTO GATEPASS (SK's job, 11 Dec 2026) ─────────────────────────
 // One link, two jobs, signed in with SK's existing key (SK_UC_GP_KEY) as x-api-key:
-//   GET  ?action=fbaAutoGp&shipmentId=FBA…  → { swaps:[{amazonSku, ucSku}], existing }
+//   GET  ?action=fbaAutoGp&shipmentId=FBA…  → { swaps:[{amazonSku, ucSku}], skuMap:[{amazonSku, qty, ucSku, swapped, bundle}], existing }
 //   POST ?action=fbaAutoGp  { shipmentId, status:'created'|'skipped', g4_code, e3_code,
 //                             plan:[{sku, g4, e3, hold, ppc?, from?}], hold?, reason? }
 // 'created' is saved into fba_gp_push exactly like the tracker's Create Gatepass
@@ -2182,9 +2182,35 @@ async function handleFbaAutoGp(act, body, url, request, env) {
   if (request.method === 'GET') {
     const sid = String(url.searchParams.get('shipmentId') || '').trim().toUpperCase();
     if (!/^FBA[0-9A-Z]{9}$/.test(sid)) return json({ ok: false, error: 'Valid shipmentId required' }, 400);
-    const swaps = (await fbaSkuSwaps(env.DB, sid)).map(w => ({ amazonSku: w.seller_sku, ucSku: w.uc_sku }));
+    const swapRows = await fbaSkuSwaps(env.DB, sid);
+    const swaps = swapRows.map(w => ({ amazonSku: w.seller_sku, ucSku: w.uc_sku }));
     const ex = await env.DB.prepare('SELECT status, g4_code, e3_code FROM fba_gp_push WHERE shipment_id = ?').bind(sid).first();
-    return json({ ok: true, swaps, existing: ex || null });
+    // The tracker's own Amazon → UC SKU list for this shipment (same source as
+    // Create Gatepass: amz_uc_sku_map + per-shipment swaps), with bundle parts.
+    let skuMap = [];
+    try {
+      const lines = await supabaseGetAll(env, 'amz_inbound_shipment_items?select=seller_sku,quantity_shipped&shipment_id=eq.' + encodeURIComponent(sid));
+      const sellerSkus = [...new Set(lines.map(l => l.seller_sku).filter(Boolean))];
+      const mapRows = sellerSkus.length
+        ? await supabaseGetAll(env, 'rpc/amz_uc_sku_map?select=seller_sku,uniware_sku&seller_sku=in.(' +
+            sellerSkus.map(x => '"' + encodeURIComponent(x.replace(/"/g, '\\"')) + '"').join(',') + ')')
+        : [];
+      const ucOf = new Map(mapRows.map(m => [m.seller_sku, m.uniware_sku]));
+      const swapOf = new Map(swapRows.map(w => [w.seller_sku, w.uc_sku]));
+      const ucSkus = [...new Set(sellerSkus.map(x => swapOf.get(x) || ucOf.get(x)).filter(Boolean))];
+      const bRows = ucSkus.length
+        ? await supabaseGetAll(env, 'uc_bundle_composition?select=parent_sku,child_sku,quantity_per_unit&parent_sku=in.(' +
+            ucSkus.map(x => '"' + encodeURIComponent(x.replace(/"/g, '\\"')) + '"').join(',') + ')')
+        : [];
+      const kidsOf = new Map();
+      bRows.forEach(b => { if (!kidsOf.has(b.parent_sku)) kidsOf.set(b.parent_sku, []); kidsOf.get(b.parent_sku).push({ sku: b.child_sku, qty: Number(b.quantity_per_unit) || 1 }); });
+      skuMap = lines.map(l => {
+        const uc = swapOf.get(l.seller_sku) || ucOf.get(l.seller_sku) || null;
+        return { amazonSku: l.seller_sku, qty: Number(l.quantity_shipped) || 0, ucSku: uc,
+                 swapped: swapOf.has(l.seller_sku), bundle: (uc && kidsOf.get(uc)) || null };
+      });
+    } catch (e) { return json({ ok: false, error: 'SKU map read failed: ' + e.message }, 502); }
+    return json({ ok: true, swaps, skuMap, existing: ex || null });
   }
 
   if (request.method !== 'POST') return json({ ok: false, error: 'GET or POST only' }, 405);
