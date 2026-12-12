@@ -6,7 +6,7 @@
 const CORS = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-  'Access-Control-Allow-Headers': 'Content-Type, X-Tomahawk-Session, X-Customer-Session',
+  'Access-Control-Allow-Headers': 'Content-Type, X-Tomahawk-Session, X-Customer-Session, X-Otp-Key',
   'Content-Type': 'application/json'
 };
 
@@ -438,6 +438,173 @@ async function runStockAlertCheck(env, opts) {
       sentOk: sent ? rs.filter(r => r.ok).length : null, sentTotal: sent ? rs.length : null, errors: errs.join(' | ') });
   } catch (e) { console.warn('sa_wa_history write failed:', e.message); }
   return { count: list.length, newCount: newOnes.length, reason, sent };
+}
+
+// ══════════════════════════════════════════════════════════════════
+// RETURN OTP WATCHER — Amazon Seller Flex daily return OTPs → WhatsApp
+// (12-Dec-2026). The "Return OTP Watcher" Chrome extension (repo folder
+// /Return-OTP-Watcher/) reads the one-per-day return OTP from the logged-in
+// portals every 15 min and POSTs it here:
+//   VLDD → sellerflex.amazon.in/api/returns/otp
+//   XDQP → smarthub.amazon.in/api/returns/otp
+// When an OTP changes (normally once a day) we WhatsApp it to the gate
+// watchman with the Meta test number (same token as Stock Alert).
+// Auth: X-Otp-Key header must equal the Worker secret ROTP_KEY.
+// Recipients: sa_settings 'rotp_wa_recipients' (default = test number below).
+// ══════════════════════════════════════════════════════════════════
+const ROTP_LOCATIONS = ['VLDD', 'XDQP'];
+const ROTP_TEMPLATE = 'return_otp';
+const ROTP_DEFAULT_RECIPIENTS = '8411994164'; // test number for now (12-Dec-2026) — watchman later
+const ROTP_ERR_REPEAT_MS = 3 * 60 * 60 * 1000;   // repeat a "login expired" alert at most every 3 h
+
+async function ensureRotpTables(DB) {
+  await ensureWaAlertTables(DB); // creates sa_settings
+  await DB.prepare(`CREATE TABLE IF NOT EXISTS return_otp_log (
+    id       INTEGER PRIMARY KEY AUTOINCREMENT,
+    at       TEXT DEFAULT (datetime('now')),
+    location TEXT,
+    otp      TEXT,
+    event    TEXT,   -- 'new' (OTP changed) | 'error' (login expired / fetch failed) | 'sent' | 'send-failed'
+    detail   TEXT
+  )`).run();
+}
+async function rotpLog(DB, location, otp, event, detail) {
+  await DB.prepare(`INSERT INTO return_otp_log (at, location, otp, event, detail) VALUES (?, ?, ?, ?, ?)`)
+    .bind(new Date().toISOString(), location || '', otp || '', event, detail || '').run();
+  await DB.prepare(`DELETE FROM return_otp_log WHERE id NOT IN (SELECT id FROM return_otp_log ORDER BY id DESC LIMIT 300)`).run();
+}
+
+// Today's date in India time, e.g. "12 Dec".
+function rotpDateLabel() {
+  return new Date(Date.now() + 5.5 * 3600 * 1000)
+    .toLocaleDateString('en-GB', { day: 'numeric', month: 'short', timeZone: 'UTC' });
+}
+
+// Creates the return_otp template if it doesn't exist yet. Returns its status.
+async function ensureRotpTemplate(env) {
+  const existing = await getWaTemplateStatuses(env);
+  if (existing[ROTP_TEMPLATE]) return existing[ROTP_TEMPLATE];
+  const res = await fetch(META_GRAPH_URL + '/' + META_WA_WABA_ID + '/message_templates', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + env.META_WA_TOKEN },
+    body: JSON.stringify({
+      name: ROTP_TEMPLATE, language: META_WA_LANG, category: 'UTILITY', parameter_format: 'POSITIONAL',
+      components: [
+        { type: 'HEADER', format: 'TEXT', text: 'Amazon Return OTP' },
+        { type: 'BODY', text: 'Return OTP for {{1}}\n\nVLDD: {{2}}\nXDQP: {{3}}\n\nGive this OTP to the Amazon return delivery person only after checking the parcels.',
+          example: { body_text: [['12 Dec', '916450', '748136']] } },
+        { type: 'FOOTER', text: 'Do not reply to this message.' }
+      ]
+    })
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || data.error) {
+    const e = data.error || {};
+    throw new Error('Template create failed: ' + (e.error_user_msg || e.message || ('HTTP ' + res.status)));
+  }
+  return data.status || 'PENDING';
+}
+
+async function sendRotpWa(env, to, dateLabel, vldd, xdqp) {
+  const res = await fetch(META_GRAPH_URL + '/' + META_WA_PHONE_NUMBER_ID + '/messages', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + env.META_WA_TOKEN },
+    body: JSON.stringify({
+      messaging_product: 'whatsapp', to, type: 'template',
+      template: { name: ROTP_TEMPLATE, language: { code: META_WA_LANG },
+        components: [{ type: 'body', parameters: [
+          { type: 'text', text: dateLabel }, { type: 'text', text: vldd }, { type: 'text', text: xdqp }
+        ] }] }
+    })
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || data.error) {
+    const e = data.error || {};
+    throw new Error('Meta ' + res.status + ': ' + (e.message || 'send failed') + (e.error_data && e.error_data.details ? ' — ' + e.error_data.details : ''));
+  }
+  return data;
+}
+
+// body: { otps: { VLDD: '916450', XDQP: '748136' }, errors: { XDQP: 'login expired' } }
+async function handleReturnOtpSave(body, request, env) {
+  const want = String(env.ROTP_KEY || '');
+  if (!want || request.headers.get('X-Otp-Key') !== want) return json({ ok: false, error: 'Bad or missing X-Otp-Key' }, 401);
+  if (!env.META_WA_TOKEN) return json({ ok: false, error: 'META_WA_TOKEN Worker secret missing' }, 500);
+  const DB = env.DB;
+  await ensureRotpTables(DB);
+  const otps = (body && body.otps) || {};
+  const errors = (body && body.errors) || {};
+
+  let changed = false, errorAlert = false;
+  const cur = {};
+  for (const loc of ROTP_LOCATIONS) {
+    const last = (await saGetSetting(DB, 'rotp_last_' + loc)) || '';
+    const otp = String(otps[loc] || '').trim();
+    if (/^\d{4,8}$/.test(otp)) {
+      cur[loc] = otp;
+      await saSetSetting(DB, 'rotp_err_' + loc, '');            // healthy again
+      if (otp !== last) {
+        await saSetSetting(DB, 'rotp_last_' + loc, otp);
+        await saSetSetting(DB, 'rotp_last_at_' + loc, new Date().toISOString());
+        await rotpLog(DB, loc, otp, 'new', last ? 'was ' + last : 'first');
+        changed = true;
+      }
+    } else if (errors[loc]) {
+      cur[loc] = '⚠ Login expired – please log in to the portal';
+      const lastErrAt = Number((await saGetSetting(DB, 'rotp_err_' + loc)) || 0);
+      if (Date.now() - lastErrAt > ROTP_ERR_REPEAT_MS) {
+        await saSetSetting(DB, 'rotp_err_' + loc, String(Date.now()));
+        await rotpLog(DB, loc, '', 'error', String(errors[loc]).slice(0, 200));
+        errorAlert = true;
+      }
+    } else {
+      cur[loc] = last || '-';
+    }
+  }
+  // Fill any location without a fresh value with its last known OTP.
+  for (const loc of ROTP_LOCATIONS) if (!cur[loc]) cur[loc] = (await saGetSetting(DB, 'rotp_last_' + loc)) || '-';
+
+  // Also resend if the previous attempt failed (template still pending, etc.).
+  const pending = (await saGetSetting(DB, 'rotp_unsent')) === '1';
+  if (!changed && !errorAlert && !pending) return json({ ok: true, changed: false, otps: cur });
+
+  const result = { ok: true, changed, errorAlert, otps: cur, recipients: [] };
+  try {
+    const status = await ensureRotpTemplate(env);
+    if (status !== 'APPROVED') {
+      await saSetSetting(DB, 'rotp_unsent', '1');
+      result.templateStatus = status;
+      result.note = 'Template return_otp is ' + status + ' at Meta — will send once approved';
+      return json(result);
+    }
+    const recipients = parseWaRecipients((await saGetSetting(DB, 'rotp_wa_recipients')) || ROTP_DEFAULT_RECIPIENTS);
+    for (const to of recipients) {
+      try { await sendRotpWa(env, to, rotpDateLabel(), cur.VLDD, cur.XDQP); result.recipients.push({ to, ok: true }); }
+      catch (e) { result.recipients.push({ to, ok: false, error: e.message }); }
+    }
+    const okCount = result.recipients.filter(r => r.ok).length;
+    await saSetSetting(DB, 'rotp_unsent', okCount ? '' : '1');
+    await rotpLog(DB, '', cur.VLDD + ' / ' + cur.XDQP, okCount ? 'sent' : 'send-failed',
+      result.recipients.map(r => r.to + (r.ok ? ' ok' : ' ✗ ' + r.error)).join('; '));
+  } catch (e) {
+    await saSetSetting(DB, 'rotp_unsent', '1');
+    await rotpLog(DB, '', '', 'send-failed', e.message);
+    result.ok = false; result.error = e.message;
+  }
+  return json(result);
+}
+
+// Today's OTPs + recent log (for a portal card).
+async function handleReturnOtpToday(env) {
+  await ensureRotpTables(env.DB);
+  const out = { ok: true, otps: {}, updatedAt: {}, recipients: (await saGetSetting(env.DB, 'rotp_wa_recipients')) || ROTP_DEFAULT_RECIPIENTS };
+  for (const loc of ROTP_LOCATIONS) {
+    out.otps[loc] = (await saGetSetting(env.DB, 'rotp_last_' + loc)) || null;
+    out.updatedAt[loc] = (await saGetSetting(env.DB, 'rotp_last_at_' + loc)) || null;
+  }
+  const { results } = await env.DB.prepare('SELECT at, location, otp, event, detail FROM return_otp_log ORDER BY id DESC LIMIT 30').all();
+  out.log = results || [];
+  return json(out);
 }
 
 // ── Supabase API mirror — shared read helpers (SK's sync, ~15 min) ──
@@ -1398,6 +1565,8 @@ function parseCSVRow(row) {
 const ACTION_TIERS = {
   // — Public: no session needed —
   ping: 'public', login: 'public', logout: 'public', authStatus: 'public',
+  returnOtpSave: 'public', // Return OTP Watcher extension — checked by X-Otp-Key == env.ROTP_KEY inside the handler (12-Dec-2026)
+  returnOtpToday: 'viewer_read', // today's Seller Flex return OTPs + log
   isOpen: 'public', // WhatsApp bot (Zoho GC webhook) — is customer care open right now? No data, just true/false
   scannerLogin: 'public', // legacy phone-app login, not yet migrated to portal auth
   scannerListPickers: 'public', // phone app's name-picker list — read-only, usernames only
@@ -2694,6 +2863,10 @@ export default {
         }
         return json({ ok: false, error: 'Unknown CC gatepass action' }, 400);
       }
+
+      // ── RETURN OTP WATCHER — Seller Flex return OTPs → WhatsApp (12-Dec-2026) ──
+      if (request.method === 'POST' && act === 'returnOtpSave') return await handleReturnOtpSave(body, request, env);
+      if (request.method === 'GET' && act === 'returnOtpToday') return await handleReturnOtpToday(env);
 
       // ── CUSTOMER CARE OPEN CHECK — used by Chat Bot V1 (Zoho GC webhook) ──
       // Open Mon–Sat, 9:00 AM – 5:00 PM India time. Returns open: true/false

@@ -1,0 +1,66 @@
+// Tomahawk Return OTP Watcher — background service worker.
+// Every 15 min: read the day's return OTP from both Seller Flex portals
+// (uses this Chrome's login cookies), then POST both to the Worker.
+// The Worker decides whether anything changed and sends the WhatsApp.
+
+const WORKER_URL = 'https://tomahawk-returns.naimuddin.workers.dev/?action=returnOtpSave';
+const SOURCES = {
+  VLDD: 'https://sellerflex.amazon.in/api/returns/otp',
+  XDQP: 'https://smarthub.amazon.in/api/returns/otp'
+};
+const ALARM = 'rotp-check';
+const EVERY_MIN = 15;
+
+chrome.runtime.onInstalled.addListener(setupAlarm);
+chrome.runtime.onStartup.addListener(setupAlarm);
+chrome.alarms.onAlarm.addListener(a => { if (a.name === ALARM) runCheck('alarm'); });
+chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
+  if (msg && msg.type === 'checkNow') { runCheck('manual').then(reply); return true; }
+});
+
+function setupAlarm() {
+  chrome.alarms.create(ALARM, { periodInMinutes: EVERY_MIN, delayInMinutes: 0.1 });
+}
+
+// Returns the OTP string, or throws if the portal isn't logged in.
+async function readOtp(url) {
+  const res = await fetch(url, { credentials: 'include', cache: 'no-store' });
+  const text = (await res.text()).trim().replace(/^"|"$/g, '');
+  if (!res.ok) throw new Error('HTTP ' + res.status + ' (login expired?)');
+  if (!/^\d{4,8}$/.test(text)) throw new Error('No OTP in reply (login expired?)');
+  return text;
+}
+
+async function runCheck(trigger) {
+  const { otpKey } = await chrome.storage.local.get('otpKey');
+  const otps = {}, errors = {};
+  for (const [loc, url] of Object.entries(SOURCES)) {
+    try { otps[loc] = await readOtp(url); }
+    catch (e) { errors[loc] = e.message; }
+  }
+  const status = { at: new Date().toISOString(), trigger, otps, errors, worker: null };
+  if (!otpKey) {
+    status.worker = 'No key saved — open the extension and paste the key';
+  } else {
+    try {
+      const res = await fetch(WORKER_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Otp-Key': otpKey },
+        body: JSON.stringify({ action: 'returnOtpSave', otps, errors })
+      });
+      const data = await res.json().catch(() => ({}));
+      status.worker = data.ok
+        ? (data.note || (data.recipients && data.recipients.length
+            ? 'WhatsApp sent to ' + data.recipients.filter(r => r.ok).length + '/' + data.recipients.length
+            : 'Saved (no change)'))
+        : ('Worker error: ' + (data.error || res.status));
+    } catch (e) {
+      status.worker = 'Worker unreachable: ' + e.message;
+    }
+  }
+  await chrome.storage.local.set({ lastStatus: status });
+  const bad = Object.keys(errors).length > 0;
+  chrome.action.setBadgeText({ text: bad ? '!' : '' });
+  chrome.action.setBadgeBackgroundColor({ color: '#d93025' });
+  return status;
+}
