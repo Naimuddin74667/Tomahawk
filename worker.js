@@ -1642,7 +1642,7 @@ const ACTION_TIERS = {
   // — Reverse pickup: mark a parcel as received at the warehouse. —
   delhiveryMarkReceived: 'manager_up', delhiveryMarkRefunded: 'manager_up',
   // — CC inward (05-Dec-2026): received units → one UC PO a day (CCR/DDMMYY), made by hand from Approvals. —
-  ccInwardList: 'viewer_read', ccInwardSave: 'manager_up', ccInwardRemove: 'manager_up',
+  ccInwardList: 'viewer_read', ccInwardTrail: 'viewer_read', ccInwardSave: 'manager_up', ccInwardRemove: 'manager_up',
   ccInwardPutawayDone: 'manager_up', ccInwardManualDone: 'manager_up', ccInwardRetry: 'manager_up', ccInwardCreatePo: 'manager_up', ccInwardRunBatch: 'admin_only',
   // SK's UC script — gated by the X-Health-Token header inside each handler (like rsv_ucClaim).
   ccin_ucClaim: 'public', ccin_ucReport: 'public',
@@ -2378,6 +2378,31 @@ export default {
           const batches = url.searchParams.get('batches')
             ? ((await env.DB.prepare("SELECT * FROM cc_inward_batches WHERE uc_status <> 'empty' ORDER BY created_at DESC LIMIT 30").all()).results || []) : undefined;
           return json({ ok: true, items, batches, today_po: ccInwardCutoff(Date.now()).no });
+        }
+
+        // Stock trail for one case (12-Dec-2026): Request ID → returned unit → PO → added to BAD → outward → GP → Approval.
+        // ?order_id=<reverse leg>. Outwards = send-backs of the same request (claim_id / linked order / re-sends).
+        if (act === 'ccInwardTrail') {
+          const oid = String(url.searchParams.get('order_id') || '').trim();
+          const rv = await env.DB.prepare("SELECT order_id, claim_id, linked_order_id, received_at FROM delhivery_orders WHERE order_id = ? AND direction = 'reverse'").bind(oid).first();
+          if (!rv) return json({ ok: false, error: 'No case with that Order ID' }, 404);
+          const unit = await env.DB.prepare('SELECT i.*, bt.uc_status AS batch_status, bt.uc_po_code, bt.uc_grn_code, bt.uc_bad_json, bt.uc_pushed_at, bt.created_at AS po_at ' +
+            'FROM cc_inward_items i LEFT JOIN cc_inward_batches bt ON bt.batch_no = i.batch_no WHERE i.order_id = ?').bind(oid).first();
+          let bad = null;
+          if (unit && unit.uc_bad_json) { try { bad = (JSON.parse(unit.uc_bad_json) || []).find(x => x.sku === unit.uc_sku) || null; } catch (e) {} }
+          let outs = (await env.DB.prepare(
+            "SELECT id, order_id, job_type, created_at, track_stage, cancelled_at, gatepass_no, approval_no, prev_order_id FROM delhivery_orders " +
+            "WHERE COALESCE(direction, 'forward') <> 'reverse' AND delhivery_ok = 1 AND ((? IS NOT NULL AND claim_id = ?) OR order_id = ? OR linked_order_id = ?) ORDER BY created_at"
+          ).bind(rv.claim_id, rv.claim_id, rv.linked_order_id || '', oid).all()).results || [];
+          await ensureCcGpTables(env.DB);
+          const gps = {};
+          if (outs.length) {
+            const ids = outs.map(o => o.id);
+            ((await env.DB.prepare('SELECT g.row_id, g.gp_no, g.uc_sku, g.inv_type, b.uc_status, b.uc_gp_code FROM cc_gp_items g JOIN cc_gp_batches b ON b.gp_no = g.gp_no WHERE g.row_id IN (' +
+              ids.map(() => '?').join(',') + ')').bind(...ids).all()).results || []).forEach(g => { gps[g.row_id] = g; });
+          }
+          outs = outs.map(o => Object.assign({}, o, { gp: gps[o.id] || null }));
+          return json({ ok: true, claim_id: rv.claim_id, unit: unit || null, bad, outwards: outs });
         }
 
         // Create PO (Approvals page): the ticked units → a new PO. Any time of day, no daily limit (CCR/DDMMYY, then -02, -03 …).

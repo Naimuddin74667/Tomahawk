@@ -4182,7 +4182,9 @@ function drawCaseMark(PDFLib, page, font, mark, spot, rotation) {
       }
     }
     el.innerHTML = '<div class="cm-sec"><div class="cm-sec-title">UC inward (purchase &amp; putaway)</div></div><div class="cm-summary">' + html + '</div>' +
-      (acts ? '<div class="pay-row" style="margin:8px 0 4px">' + acts + '</div>' : '');
+      (acts ? '<div class="pay-row" style="margin:8px 0 4px">' + acts + '</div>' : '') +
+      '<div class="cm-sec"><div class="cm-sec-title">Stock trail</div></div><div id="cc-trail" class="cm-summary"><div class="cm-muted">Loading…</div></div>';
+    loadTrail(c);
     var on = function (id, fn) { var b = document.getElementById(id); if (b) b.addEventListener('click', fn); };
     on('iw-add', function () { inwardPanel(c, 'edit'); });
     on('iw-edit', function () { inwardPanel(c, 'edit', it); });
@@ -4198,6 +4200,41 @@ function drawCaseMark(PDFLib, page, font, mark, spot, rotation) {
     }; };
     on('iw-pa', batchAct('ccInwardPutawayDone', 'QC + putaway for ' + it.batch_no + ' done in Uniware?\n\nThis is for the whole PO (all cases on it). SK’s script will check it in UC.'));
     on('iw-man', batchAct('ccInwardManualDone', 'Everything on ' + it.batch_no + ' finished by hand in UC? Marks the PO done for all its cases.'));
+  }
+
+  // Stock trail (12-Dec-2026): Request ID → returned unit → PO → added to BAD → outward → GP → Approval
+  async function loadTrail(c) {
+    var r = c.reverse, res;
+    try { res = await api('ccInwardTrail&order_id=' + encodeURIComponent(r.order_id)); } catch (e) { res = null; }
+    var el = document.getElementById('cc-trail');
+    if (!el || openCaseId !== c.id) return;
+    if (!res || !res.ok) { el.innerHTML = '<div class="cm-muted">Couldn\u2019t load the stock trail</div>'; return; }
+    var dt = function (v) { if (!v) return ''; var t = Date.parse(String(v).replace(' ', 'T') + (/Z|[+-]\d\d:?\d\d$/.test(v) ? '' : 'Z'));
+      return isNaN(t) ? '' : new Date(t).toLocaleString('en-IN', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Kolkata' }); };
+    var ok = function (t) { return '<span style="color:var(--green)">' + t + '</span>'; };
+    var wait = function (t) { return '<span style="color:var(--accent)">' + t + '</span>'; };
+    var no = function (t) { return '<span class="cm-muted">' + t + '</span>'; };
+    var steps = [], u = res.unit;
+    steps.push(['Request ID', '<b>' + esc(res.claim_id || r.order_id) + '</b>']);
+    steps.push(['Returned unit', u ? esc(u.uc_sku) + ' \u00d7 ' + esc(u.qty) + ' \u00b7 ' + (u.inv_type === 'BAD' ? 'Bad' : 'Good') + ' \u00b7 received ' + esc(dt(r.received_at)) : no('Not recorded')]);
+    steps.push(['Purchase order', !u ? no('\u2014') : !u.batch_no ? wait('Not on a PO yet') :
+      '<b>' + esc(u.batch_no) + '</b> \u00b7 ' + (u.batch_status === 'pushed' ? ok('Done in UC') : wait(esc(u.batch_status || 'queued'))) + (u.uc_grn_code ? ' \u00b7 GRN ' + esc(u.uc_grn_code) : '')]);
+    if (u && u.inv_type === 'BAD') steps.push(['Added to BAD', res.bad && res.bad.status === 'added'
+      ? ok('Yes') + ' \u00b7 ' + esc(dt(res.bad.added_at)) + (res.bad.bad_before != null ? ' \u00b7 BAD ' + esc(res.bad.bad_before) + ' \u2192 ' + esc(res.bad.bad_after) : '')
+      : res.bad && res.bad.status === 'failed' ? '<span style="color:#dc2626">Failed \u2014 ' + esc(res.bad.error || '') + '</span>'
+      : u.batch_status === 'pushed' ? ok('Yes (via PO)') : wait('Not yet')]);
+    var outs = (res.outwards || []).filter(function (o) { return !o.cancelled_at && o.track_stage !== 'Cancelled'; });
+    if (!outs.length) steps.push(['Outward', no('Not booked yet')]);
+    outs.forEach(function (o, i) {
+      var tag = outs.length > 1 ? ' ' + (i + 1) : '';
+      steps.push(['Outward' + tag, '<b>' + esc(o.order_id) + '</b> \u00b7 ' + esc(o.job_type || '') + ' \u00b7 ' + esc(dt(o.created_at))]);
+      var g = o.gp, gp = g ? '<b>' + esc(g.gp_no) + '</b>' + (g.uc_gp_code ? ' \u00b7 UC ' + esc(g.uc_gp_code) : '') + ' \u00b7 ' + (g.uc_status === 'pushed' ? ok('Done in UC') : wait(esc(g.uc_status || 'queued'))) +
+        (g.inv_type ? ' \u00b7 from ' + (g.inv_type === 'BAD' ? 'BAD' : 'GOOD') : '')
+        : o.gatepass_no ? '<b>' + esc(o.gatepass_no) + '</b>' : wait('Not created yet');
+      steps.push(['Gatepass' + tag, gp]);
+      steps.push(['Approval' + tag, o.approval_no ? '<b>' + esc(o.approval_no) + '</b>' : wait('Pending')]);
+    });
+    el.innerHTML = steps.map(function (s) { return '<div><div class="cm-k">' + s[0] + '</div><div>' + s[1] + '</div></div>'; }).join('');
   }
 
   var ACTS = {
