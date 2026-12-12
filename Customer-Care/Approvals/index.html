@@ -1336,10 +1336,9 @@ body.cc-fit .an-tbl.case-table td { padding-top: 4px; padding-bottom: 4px; verti
   <div class="modal-backdrop" id="po-modal" hidden>
     <div class="modal" style="max-width:980px">
       <div class="modal-head">
-        <div><div class="modal-title">Purchase orders · units received back</div><div class="modal-sub" id="po-sub"></div></div>
+        <div><div class="modal-title">Create PO · units received back</div><div class="modal-sub" id="po-sub"></div></div>
         <button class="modal-close" id="po-close" title="Close">&#10005;</button>
       </div>
-      <div class="cw-steps"><button class="cw-step on" data-po="pending" style="cursor:pointer;background:none;font:inherit">Pending units</button><button class="cw-step" data-po="list" style="cursor:pointer;background:none;font:inherit">Purchase orders</button></div>
       <div id="po-body"></div>
       <div class="cw-foot" id="po-foot"></div>
     </div>
@@ -1840,7 +1839,7 @@ body.cc-fit .an-tbl.case-table td { padding-top: 4px; padding-bottom: 4px; verti
   }
   // Pending → one sheet marked PENDING (not an approval yet). Approved → one PDF per APR sheet in the list.
   async function downloadPdf() {
-    if (TAB_OF[view] === 'in') { if (window.CC_PO_open) window.CC_PO_open('list'); return; }
+    if (TAB_OF[view] === 'in') { var cc = document.querySelector('.ap-card[data-v="pocomp"]'); if (cc) cc.click(); return; }   // POs are listed on the Completed PO card
     if (TAB_OF[view] === 'out') { if (window.CC_GP_open) window.CC_GP_open('list'); return; }
     var list = rows[view];
     if (!list.length) { alert('Nothing to download.'); return; }
@@ -2074,7 +2073,7 @@ body.cc-fit .an-tbl.case-table td { padding-top: 4px; padding-bottom: 4px; verti
   }
 
   async function open(tab) {
-    modal.hidden = false; P.tab = tab || 'pending';
+    modal.hidden = false; P.tab = 'pending';   // popup is just: tick units → Create PO (12-Dec-2026); POs live on the Completed PO card
     body.innerHTML = '<p style="color:var(--text2)">Loading…</p>'; foot.innerHTML = '';
     if (!(await load())) { body.innerHTML = '<p style="color:#dc2626">Couldn’t load the units.</p>'; return; }
     P.sel = {}; P.items.forEach(function (it) { if (due(it)) P.sel[it.order_id] = true; });
@@ -2138,7 +2137,8 @@ body.cc-fit .an-tbl.case-table td { padding-top: 4px; padding-bottom: 4px; verti
       var r = await post('ccInwardCreatePo', { order_ids: ids });
       if (!r || !r.ok) throw new Error((r && r.error) || 'failed');
       // No PDF on create (12-Dec-2026) — it can still be downloaded from the PDF button on the PO row
-      await load(); P.tab = 'list'; render();
+      await load(); modal.hidden = true;
+      var cc = document.querySelector('.ap-card[data-v="pocomp"]'); if (cc) cc.click();   // show the new PO on the Completed PO card
       alert(r.batch_no + ' created for ' + r.units + ' unit(s).');
     } catch (e) { alert('PO not created: ' + e.message); go.disabled = false; go.textContent = 'Create PO'; }
   }
