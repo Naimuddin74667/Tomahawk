@@ -1720,9 +1720,23 @@ body.cc-fit .an-tbl.case-table td { padding-top: 4px; padding-bottom: 4px; verti
         ['Created', function (b) { return when(ts(b.created_at)) + (b.created_by ? ' · ' + esc(b.created_by) : ''); }, null],
         ['Units', function (b) { return esc(b.unit_count); }, null, 1],
         ['Qty', function (b) { return esc(b.total_qty); }, null, 1],
-        ['Status', function (b) { var st = PST[b.uc_status] || [b.uc_status || '—', '']; return '<span class="po-st ' + st[1] + '">' + esc(st[0]) + '</span>'; }, 'uc_message'],
-        ['', function (b) { return '<button class="an-csv po-row-pdf" data-no="' + esc(b.batch_no) + '">PDF</button>'; }, null, 1]]
-        .map(function (c, i) { c.w = [18, 26, 9, 9, 30, 8][i]; return c; });
+        ['Status', function (b) {
+          var steps = {}; try { steps = JSON.parse(b.uc_steps_json || '{}') || {}; } catch (e) {}
+          // "Putaway done" clicked → batch is re-queued; SK's script is checking UC (same as Returns Upload)
+          var st = (b.uc_steps_json && (b.uc_status === 'queued' || b.uc_status === 'pushing')) ? ['Checking putaway in UC…', 'amber'] : (PST[b.uc_status] || [b.uc_status || '—', '']);
+          var f = []; try { f = JSON.parse(b.uc_failed_json || '[]') || []; } catch (e) {}
+          return '<span class="po-st ' + st[1] + '">' + esc(st[0]) + '</span>' +
+            (b.uc_message && b.uc_status !== 'pushed' ? '<div style="font-size:11px;color:var(--text2)">' + esc(b.uc_message) + '</div>' : '') +
+            (f.length ? '<div style="font-size:11.5px;color:#dc2626;margin-top:4px"><b>Not added in UC:</b> ' + f.map(function (x) {
+              return esc(x.sku) + ' \u00d7 ' + esc(x.qty) + (x.error ? ' \u2014 ' + esc(x.error) : ''); }).join('<br>') + '</div>' : ''); }, 'uc_message'],
+        ['', function (b) {
+          var steps = {}; try { steps = JSON.parse(b.uc_steps_json || '{}') || {}; } catch (e) {}
+          var acts = '';
+          // Same as Returns Upload: QC + putaway done in Uniware → click → SK's script verifies it in UC
+          if (canEdit && b.uc_status === 'partial' && steps.grn === 'done') acts += '<button class="btn btn-sm btn-primary po-row-act" data-a="ccInwardPutawayDone" data-no="' + esc(b.batch_no) + '" title="Click after QC + putaway are finished in Uniware — UC is checked, then it moves to Done">Putaway done</button> ';
+          if (canEdit && (b.uc_status === 'partial' || b.uc_status === 'failed')) acts += '<button class="an-csv po-row-act" data-a="ccInwardManualDone" data-no="' + esc(b.batch_no) + '">Finished by hand</button> ';
+          return '<span style="white-space:nowrap">' + acts + '<button class="an-csv po-row-pdf" data-no="' + esc(b.batch_no) + '">PDF</button></span>'; }, null, 1]]
+        .map(function (c, i) { c.w = [14, 18, 7, 7, 30, 24][i]; return c; });
     }
     if (view === 'gp') {
       return [['Request', function (o) { return '<b>' + esc(o.claim_id || o.order_id) + '</b>'; }, 'claim_id'],
@@ -1864,6 +1878,8 @@ body.cc-fit .an-tbl.case-table td { padding-top: 4px; padding-bottom: 4px; verti
         .catch(function (err) { u.disabled = false; alert('Not moved: ' + err.message); });
       return;
     }
+    var pa = e.target.closest('.po-row-act');   // Completed PO: Putaway done / Finished by hand
+    if (pa) { if (window.CC_PO_act) window.CC_PO_act(pa.dataset.a, pa.dataset.no, pa); return; }
     var pp = e.target.closest('.po-row-pdf');
     if (pp) { if (window.CC_PO_reprint) window.CC_PO_reprint(pp.dataset.no); return; }
     var gpp = e.target.closest('.gp-row-pdf');
@@ -2196,6 +2212,15 @@ body.cc-fit .an-tbl.case-table td { padding-top: 4px; padding-bottom: 4px; verti
 
   window.CC_PO_open = open;   // "Purchase orders" link on the Pending PO panel
   window.CC_PO_reprint = reprint;   // PDF on a Completed PO row
+  // Putaway done / Finished by hand on a Completed PO row (main panel) — same calls as the PO popup
+  window.CC_PO_act = async function (a, no, btn) {
+    var ask = a === 'ccInwardPutawayDone' ? 'QC + putaway for ' + no + ' done in Uniware?\n\nSK\u2019s script will check it in UC (Bad units are moved to BAD after the check).' : 'Everything on ' + no + ' finished by hand in UC?';
+    if (!confirm(ask)) return;
+    if (btn) btn.disabled = true;
+    var r = await post(a, { batch_no: no }).catch(function (e) { return { error: e.message }; });
+    if (!r || !r.ok) { if (btn) btn.disabled = false; alert("Couldn't update: " + ((r && r.error) || 'failed')); return; }
+    await load();
+  };
   window.CC_SHEET_PDF = poPdf;      // gatepass sheet uses the same template
   document.getElementById('ap-po-create').addEventListener('click', function () { open('pending'); });
   document.getElementById('po-close').addEventListener('click', function () { modal.hidden = true; });
