@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>Amazon Return Handover</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Syne:wght@700;800&family=DM+Sans:wght@400;600&display=swap" rel="stylesheet">
+<style>
+  /* Return OTP page — opened from the WhatsApp "View details" button.
+     Shows today's Seller Flex return OTPs (VLDD + XDQP) in big digits.
+     The link's ?k= token is checked by the Worker (returnOtpView). */
+  :root {
+    --bg: #121418; --card: #1c1f25; --line: #2c3038; --text: #f1f1f1;
+    --muted: #9aa0a6; --amber: #F5A800; --red: #ff6b5e;
+    --radius: 14px; --gap: 16px;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; min-height: 100vh; background: var(--bg); color: var(--text);
+         font-family: 'DM Sans', system-ui, sans-serif; display: flex; justify-content: center; }
+  main { width: 100%; max-width: 440px; padding: 24px var(--gap); }
+  h1 { font-family: 'Syne', sans-serif; font-weight: 800; font-size: 22px; margin: 0 0 4px; }
+  h1 span { color: var(--amber); }
+  .date { color: var(--muted); margin-bottom: 20px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-left: 5px solid var(--amber);
+          border-radius: var(--radius); padding: 18px 20px; margin-bottom: var(--gap); }
+  .loc { font-family: 'Syne', sans-serif; font-weight: 700; font-size: 18px; color: var(--amber); }
+  .otp { font-family: 'Syne', sans-serif; font-weight: 800; font-size: 54px; letter-spacing: 6px; line-height: 1.1; margin: 6px 0; }
+  .sub { color: var(--muted); font-size: 13px; }
+  .warn { color: var(--red); font-weight: 600; font-size: 15px; margin-top: 6px; }
+  .note { color: var(--muted); font-size: 14px; line-height: 1.5; border-top: 1px solid var(--line); padding-top: 14px; }
+  .msg { text-align: center; color: var(--muted); padding: 40px 0; font-size: 16px; }
+  button { width: 100%; padding: 12px; margin-top: 4px; border: 0; border-radius: 10px;
+           background: var(--amber); color: #111; font-weight: 700; font-size: 15px; cursor: pointer; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Amazon Return <span>Handover</span></h1>
+  <div class="date" id="date"></div>
+  <div id="out"><div class="msg">Loading…</div></div>
+  <button id="refresh">Refresh</button>
+  <p class="note">Give the code to the Amazon return delivery person <b>only after checking the parcels</b>.
+    Do not forward this page.</p>
+</main>
+<script>
+  const API = 'https://tomahawk-returns.naimuddin.workers.dev/?action=returnOtpView&k=';
+  const token = new URLSearchParams(location.search).get('k') || '';
+  const out = document.getElementById('out');
+
+  document.getElementById('date').textContent =
+    new Date().toLocaleDateString('en-IN', { weekday: 'long', day: 'numeric', month: 'long', timeZone: 'Asia/Kolkata' });
+
+  function esc(s) { return String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])); }
+
+  function timeIST(iso) {
+    return iso ? new Date(iso).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit', timeZone: 'Asia/Kolkata' }) : '-';
+  }
+
+  async function load() {
+    if (!token) { out.innerHTML = '<div class="msg">Open this page from the WhatsApp message.</div>'; return; }
+    out.innerHTML = '<div class="msg">Loading…</div>';
+    try {
+      const res = await fetch(API + encodeURIComponent(token), { cache: 'no-store' });
+      const d = await res.json();
+      if (!d.ok) { out.innerHTML = '<div class="msg">' + esc(d.error || 'Could not load.') + '</div>'; return; }
+      out.innerHTML = ['VLDD', 'XDQP'].map(loc =>
+        '<div class="card"><div class="loc">' + loc + '</div>' +
+        '<div class="otp">' + esc(d.otps[loc] || '------') + '</div>' +
+        '<div class="sub">Updated ' + esc(timeIST(d.updatedAt[loc])) + '</div>' +
+        (d.errors[loc] ? '<div class="warn">⚠ Portal login expired — this code may be old. Tell the office.</div>' : '') +
+        '</div>').join('');
+    } catch (e) {
+      out.innerHTML = '<div class="msg">No internet or server problem. Try Refresh.</div>';
+    }
+  }
+
+  document.getElementById('refresh').onclick = load;
+  load();
+</script>
+</body>
+</html>
