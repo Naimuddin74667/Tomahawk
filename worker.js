@@ -2471,6 +2471,7 @@ export default {
         // SK's script: hand out queued batches (max 5), each marked 'pushing' in the same step.
         if (act === 'ccin_ucClaim') {
           if (!healthTokenOk(request, env)) return json({ ok: false, error: 'Invalid or missing health token' }, 401);
+          await ccInwardSweepBad(env, 'auto');   // any BAD unit not yet on a CCB batch → queue it now (don't wait for the Approvals page)
           const rows = (await env.DB.prepare("SELECT * FROM cc_inward_batches WHERE uc_status = 'queued' OR (uc_status = 'pushing' AND uc_claimed_at < datetime('now', '-15 minutes')) ORDER BY created_at LIMIT 5").all()).results || [];
           const out = [];
           for (const r of rows) {
