@@ -2456,6 +2456,13 @@ export default {
               const L = lines[k] || (lines[k] = { sku: it.uc_sku, qty: 0, inventory_type: it.inv_type === 'BAD' ? 'BAD_INVENTORY' : 'GOOD_INVENTORY', request_ids: [] });
               L.qty += it.qty; L.request_ids.push(it.claim_id || it.order_id);
             });
+            // Echo the last reported BAD status on each BAD line (SK's job never re-adds a line marked 'added')
+            let prevBad = []; try { prevBad = r.uc_bad_json ? JSON.parse(r.uc_bad_json) : []; } catch (e) {}
+            Object.values(lines).forEach(L => {
+              if (L.inventory_type !== 'BAD_INVENTORY') return;
+              const p = prevBad.find(x => x.sku === L.sku);
+              if (p) L.bad_status = p.status;
+            });
             out.push({
               batch_no: r.batch_no,
               mode: 'purchase_order',
