@@ -2390,7 +2390,7 @@ export default {
 
         // Add / change a unit that is still waiting (not yet on a batch). Also used after Received if it was skipped.
         if (act === 'ccInwardSave') {
-          const r = await ccInwardUpsert(env.DB, b.order_id, b, await who());
+          const r = await ccInwardUpsert(env.DB, b.order_id, b, await who(), env);
           return json(r, r.ok ? 200 : (r.status || 400));
         }
 
@@ -6532,7 +6532,7 @@ export default {
           let inward = null;
           if (body.inward) {
             await ensureCcInwardTables(env.DB);
-            inward = await ccInwardUpsert(env.DB, oid, body.inward, String(rcvUser.display_name || rcvUser.username || 'unknown'));
+            inward = await ccInwardUpsert(env.DB, oid, body.inward, String(rcvUser.display_name || rcvUser.username || 'unknown'), env);
           }
           // WhatsApp product_received for a service request (best effort, cron retries)
           try {
@@ -14372,9 +14372,17 @@ async function ensureCcInwardTables(DB) {
   )`).run();
 }
 
+// SKUs from the list that are NOT live enabled simple UC SKUs (bundles, combos, disabled).
+// If the live list can't be read, nothing is blocked (UC will still report a bad line).
+async function ccInwardNotSimple(env, skus) {
+  let live; try { live = await rsvLiveSimpleSkus(env); } catch (e) { return []; }
+  const set = new Set(live.skus || []);
+  return skus.filter(s => s && !set.has(s));
+}
+
 // Add / update the waiting unit for one reverse leg. Rules: FOC → none,
 // Repair → always BAD, Replacement / Refund → GOOD or BAD as chosen.
-async function ccInwardUpsert(DB, orderId, inp, who) {
+async function ccInwardUpsert(DB, orderId, inp, who, env) {
   const oid = String(orderId || '').trim();
   if (!oid) return { ok: false, error: 'order_id required' };
   const rv = await DB.prepare("SELECT order_id, claim_id, job_type, received_at FROM delhivery_orders WHERE order_id = ? AND direction = 'reverse' AND delhivery_ok = 1").bind(oid).first();
@@ -14385,6 +14393,10 @@ async function ccInwardUpsert(DB, orderId, inp, who) {
   const caseType = /^repair/.test(jt) ? 'Repair' : /^replace/.test(jt) ? 'Replacement' : jt === 'refund' ? 'Refund' : (rv.job_type || 'Other');
   const sku = String((inp && inp.uc_sku) || '').trim().slice(0, 120);
   if (!sku) return { ok: false, error: 'UC SKU required' };
+  // Same hard rule as Returns Upload (12-Dec-2026): only ENABLED SIMPLE UC SKUs — UC refuses a
+  // PO line on a bundle / combo ("vendor mapping rejected: Invalid item type skucode").
+  const bad = env ? await ccInwardNotSimple(env, [sku]) : [];
+  if (bad.length) return { ok: false, error: '"' + sku + '" is not an enabled simple UC SKU — bundles / combos can\'t be inwarded. Use the single SKU.', status: 400 };
   const qty = Math.max(1, Math.min(50, parseInt(inp && inp.qty, 10) || 1));
   let inv = String((inp && inp.inv_type) || '').toUpperCase();
   if (caseType === 'Repair') inv = 'BAD';
@@ -14424,6 +14436,10 @@ async function ccInwardBuildBatch(env, nowMs, opts) {
   if (o.orderIds) { where += ' AND order_id IN (' + o.orderIds.map(() => '?').join(',') + ')'; args = o.orderIds.slice(); }
   const agg = await DB.prepare('SELECT COUNT(*) AS n, COALESCE(SUM(qty), 0) AS q FROM cc_inward_items WHERE ' + where).bind(...args).first();
   if (!agg || !agg.n) return { ok: false, error: 'None of the ticked units are waiting for a PO' };
+  const lineSkus = ((await DB.prepare('SELECT DISTINCT uc_sku FROM cc_inward_items WHERE ' + where).bind(...args).all()).results || []).map(r => r.uc_sku);
+  const notSimple = await ccInwardNotSimple(env, lineSkus);
+  if (notSimple.length) return { ok: false, error: 'Not enabled simple UC SKUs (bundles / combos can\'t go on a PO): ' + notSimple.join(', ') +
+    ' — fix the SKU with Edit on the case in the Dashboard, or untick it.', bad_skus: notSimple };
   await DB.batch([
     DB.prepare('UPDATE cc_inward_items SET batch_no = ? WHERE ' + where).bind(no, ...args),
     DB.prepare("INSERT INTO cc_inward_batches (batch_no, cutoff_at, unit_count, total_qty, uc_status, uc_requested_at, created_by, mode) VALUES (?, ?, ?, ?, 'queued', datetime('now'), ?, 'manual') " +

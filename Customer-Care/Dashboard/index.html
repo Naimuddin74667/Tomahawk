@@ -4077,7 +4077,7 @@ function drawCaseMark(PDFLib, page, font, mark, spot, rotation) {
     var repair = baseType(c) === 'Repair', inv = repair ? 'BAD' : (it && it.inv_type) || '';
     return '<div class="pay-form">' +
       '<label for="iw-sku">UC SKU</label><div><input class="sb-input" id="iw-sku" list="iw-skus" autocomplete="off" value="' + esc((it && it.uc_sku) || inwardSku(c)) + '"><datalist id="iw-skus"></datalist>' +
-        '<div class="pay-hint" id="iw-sku-hint">Check the unit in hand — the SKU must match an enabled UC SKU.</div></div>' +
+        '<div class="pay-hint" id="iw-sku-hint">Check the unit in hand — the SKU must be an enabled simple UC SKU (no bundles / combos).</div></div>' +
       '<label for="iw-qty">Qty</label><input class="sb-input" id="iw-qty" type="number" min="1" max="50" style="max-width:90px" value="' + esc((it && it.qty) || 1) + '">' +
       '<label>Condition</label><div class="pay-row">' +
         ['GOOD', 'BAD'].map(function (v) {
@@ -4085,19 +4085,26 @@ function drawCaseMark(PDFLib, page, font, mark, spot, rotation) {
         (repair ? '<span class="pay-hint">Repair units always go in as Bad</span>' : '') + '</div>' +
       '</div>';
   }
+  // Inward SKUs = live ENABLED SIMPLE UC SKUs only (no bundles / combos) — same list and rule as
+  // Returns Upload (12-Dec-2026): UC refuses a PO line on a bundle ("Invalid item type skucode").
+  var inSkus = null;
+  async function loadInwardSkus() {
+    if (inSkus) return;
+    try { var r = await api('rsv_getLiveSkus'); if (r && r.ok && r.skus) inSkus = r.skus.slice().sort(); } catch (e) {}
+  }
   function wireInwardForm() {
     var el = document.getElementById('iw-sku'), hint = document.getElementById('iw-sku-hint');
-    function canon(v) { var k = skuKey(v); if (!k || !skuList) return null;
-      for (var i = 0; i < skuList.length; i++) if (skuKey(skuList[i]) === k) return skuList[i]; return null; }
+    function canon(v) { var k = skuKey(v); if (!k || !inSkus) return null;
+      for (var i = 0; i < inSkus.length; i++) if (skuKey(inSkus[i]) === k) return inSkus[i]; return null; }
     function state() {
       var v = el.value.trim(), m = canon(v);
-      if (!skuList || !skuList.length) { hint.textContent = 'UC SKU list not loaded — type the exact UC SKU.'; hint.style.color = 'var(--accent)'; }
+      if (!inSkus || !inSkus.length) { hint.textContent = 'UC SKU list not loaded — type the exact UC SKU.'; hint.style.color = 'var(--accent)'; }
       else if (m) { hint.innerHTML = '&#10003; UC SKU <b>' + esc(m) + '</b>'; hint.style.color = 'var(--green)'; }
-      else { hint.textContent = v ? 'Not an enabled UC SKU — pick one from the list.' : 'Enter the UC SKU.'; hint.style.color = '#dc2626'; }
+      else { hint.textContent = v ? 'Not an enabled simple UC SKU (bundles / combos aren\u2019t allowed) — pick one from the list.' : 'Enter the UC SKU.'; hint.style.color = '#dc2626'; }
     }
-    loadSkuSources().then(function () {
+    loadInwardSkus().then(function () {
       var dl = document.getElementById('iw-skus');
-      if (dl) dl.innerHTML = (skuList || []).map(function (x) { return '<option value="' + esc(x) + '">'; }).join('');
+      if (dl) dl.innerHTML = (inSkus || []).map(function (x) { return '<option value="' + esc(x) + '">'; }).join('');
       if (document.getElementById('iw-sku')) state();
     });
     el.addEventListener('input', state);
@@ -4105,7 +4112,7 @@ function drawCaseMark(PDFLib, page, font, mark, spot, rotation) {
     return function read() {
       var v = el.value.trim(), m = canon(v), sel = document.querySelector('input[name="iw-inv"]:checked');
       if (!v) { alert('Enter the UC SKU.'); return null; }
-      if (skuList && skuList.length && !m) { alert('"' + v + '" is not an enabled UC SKU — pick one from the list.'); return null; }
+      if (inSkus && inSkus.length && !m) { alert('"' + v + '" is not an enabled simple UC SKU — bundles / combos can\u2019t be inwarded. Pick the single SKU from the list.'); return null; }
       if (!sel) { alert('Choose Good or Bad.'); return null; }
       return { uc_sku: m || v, qty: parseInt(document.getElementById('iw-qty').value, 10) || 1, inv_type: sel.value };
     };
