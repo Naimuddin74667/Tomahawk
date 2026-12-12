@@ -14325,7 +14325,7 @@ async function ccGpPendingRows(DB) {
   const inw = {};
   for (let i = 0; i < keys.length; i += 45) {
     const part = keys.slice(i, i + 45), q = part.map(() => '?').join(',');
-    const rs = (await DB.prepare('SELECT i.order_id, i.claim_id, i.uc_sku, i.inv_type, i.batch_no, bt.uc_status FROM cc_inward_items i LEFT JOIN cc_inward_batches bt ON bt.batch_no = i.batch_no ' +
+    const rs = (await DB.prepare('SELECT i.order_id, i.claim_id, i.uc_sku, i.inv_type, i.batch_no, bt.uc_status, bt.uc_bad_json FROM cc_inward_items i LEFT JOIN cc_inward_batches bt ON bt.batch_no = i.batch_no ' +
       'WHERE i.claim_id IN (' + q + ') OR i.order_id IN (' + q + ')').bind(...part, ...part).all()).results || [];
     rs.forEach(x => { if (x.claim_id) inw[x.claim_id] = x; inw[x.order_id] = x; });
   }
@@ -14339,7 +14339,9 @@ async function ccGpPendingRows(DB) {
     let ready = true, wait = '';
     if (repair && !u) { ready = false; wait = 'Returned unit not inwarded yet (mark Received on the Dashboard)'; }
     else if (repair && !u.batch_no) { ready = false; wait = 'Returned unit not on a PO yet — Create PO first'; }
-    else if (repair && u.uc_status !== 'pushed') { ready = false; wait = 'PO ' + u.batch_no + ' not done in UC yet'; }
+    // 12-Dec-2026: BAD units are a direct add into E3 BAD — the Repair unit is ready for its GP as soon as
+    // its line is 'added', even if the rest of the PO (GOOD lines) is still waiting for putaway.
+    else if (repair && u.uc_status !== 'pushed' && !ccInwardBadAdded(u)) { ready = false; wait = 'Unit not in BAD inventory yet (' + u.batch_no + ' still being pushed to UC)'; }
     return {
       row_id: r.id, order_id: r.order_id, claim_id: r.claim_id || null, name: sh.name || '', case_type: type,
       booked_sku: booked, booked_qty: parseInt(sh.quantity, 10) || 1, out_at: r.direction === 'reverse' ? r.handed_over_at : r.created_at,
@@ -14347,6 +14349,12 @@ async function ccGpPendingRows(DB) {
       inv_type: repair ? 'BAD' : 'GOOD', po_no: u ? u.batch_no : null, ready, wait
     };
   }).filter(Boolean);
+}
+
+// True when SK's job reported this unit's SKU as 'added' to E3 BAD (direct stock add)
+function ccInwardBadAdded(u) {
+  if (!u || u.inv_type !== 'BAD' || !u.uc_bad_json) return false;
+  try { return (JSON.parse(u.uc_bad_json) || []).some(x => x.sku === u.uc_sku && x.status === 'added'); } catch (e) { return false; }
 }
 
 // Outwards that have a GP: made here (any status) or linked by hand — newest first.
