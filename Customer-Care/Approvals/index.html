@@ -1732,7 +1732,13 @@ body.cc-fit .an-tbl.case-table td { padding-top: 4px; padding-bottom: 4px; verti
           // "Putaway done" clicked → batch is re-queued; SK's script is checking UC (same as Returns Upload)
           var st = (b.uc_steps_json && (b.uc_status === 'queued' || b.uc_status === 'pushing')) ? ['Checking putaway in UC…', 'amber'] : (PST[b.uc_status] || [b.uc_status || '—', '']);
           var f = []; try { f = JSON.parse(b.uc_failed_json || '[]') || []; } catch (e) {}
-          return '<span class="po-st ' + st[1] + '">' + esc(st[0]) + '</span>' +
+          // BAD lines = direct add into E3 BAD (12-Dec-2026): no PO / putaway for them
+          var bl = []; try { bl = JSON.parse(b.uc_bad_json || '[]') || []; } catch (e) {}
+          var added = bl.filter(function (x) { return x.status === 'added'; });
+          if (b.uc_status === 'pushed' && steps.po === 'skipped') st = ['Done in UC \u2014 added to BAD', 'green'];
+          var badLine = bl.length ? '<div style="font-size:11.5px;margin-top:3px;color:' + (added.length === bl.length ? 'var(--green)' : 'var(--accent)') + '"><b>Added to BAD:</b> ' +
+            added.length + ' of ' + bl.length + ' line(s)' + (added.length ? ' \u2014 ' + added.map(function (x) { return esc(x.sku) + ' \u00d7 ' + esc(x.qty); }).join(', ') : '') + '</div>' : '';
+          return '<span class="po-st ' + st[1] + '">' + esc(st[0]) + '</span>' + badLine +
             (b.uc_message && b.uc_status !== 'pushed' ? '<div style="font-size:11px;color:var(--text2)">' + esc(b.uc_message) + '</div>' : '') +
             (f.length ? '<div style="font-size:11.5px;color:#dc2626;margin-top:4px"><b>Not added in UC:</b> ' + f.map(function (x) {
               return esc(x.sku) + ' \u00d7 ' + esc(x.qty) + (x.error ? ' \u2014 ' + esc(x.error) : ''); }).join('<br>') + '</div>' : ''); }, 'uc_message'],

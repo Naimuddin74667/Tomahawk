@@ -2470,6 +2470,9 @@ export default {
               units: items,                                  // per request, for reference
               resume: !!r.uc_steps_json,                     // true = PO/GRN already exist; continue / verify putaway only
               previous_steps: r.uc_steps_json ? JSON.parse(r.uc_steps_json) : null,
+              // BAD lines = direct stock add into E3 BAD (12-Dec-2026, approved card #981). Last reported
+              // bad_lines echoed back so a line already 'added' is never added twice.
+              bad_lines: r.uc_bad_json ? JSON.parse(r.uc_bad_json) : [],
               po_code: r.uc_po_code || null, grn_code: r.uc_grn_code || null
             });
           }
@@ -2483,18 +2486,28 @@ export default {
           if (!no || typeof b.ok !== 'boolean') return json({ ok: false, error: 'batch_no and ok (true/false) required' }, 400);
           const failed = (Array.isArray(b.failed_items) ? b.failed_items : []).map(f => ({
             sku: String((f && f.sku) || ''), qty: parseInt(f && f.qty, 10) || 0, error: String((f && f.error) || '').slice(0, 1000) })).filter(f => f.sku);
-          const clean = v => (['done', 'failed', 'manual'].includes(v) ? v : null);
+          const clean = v => (['done', 'failed', 'manual', 'skipped', 'partial'].includes(v) ? v : null);
           const si = (b.steps && typeof b.steps === 'object') ? b.steps : {};
-          const steps = { po: clean(si.po), grn: clean(si.grn), qc: clean(si.qc), putaway: clean(si.putaway) };
-          const status = (steps.po === 'done' && steps.grn === 'done' && steps.putaway === 'done' && !failed.length) ? 'pushed'
-                       : steps.po === 'done' ? 'partial' : 'failed';
+          const steps = { po: clean(si.po), grn: clean(si.grn), qc: clean(si.qc), putaway: clean(si.putaway), bad_adjust: clean(si.bad_adjust) };
+          // 12-Dec-2026: 'skipped' = step not needed (BAD-only batch has no PO/GRN/putaway; no BAD lines → no bad_adjust)
+          const fine = v => v === 'done' || v === 'skipped';
+          const badOk = steps.bad_adjust == null || fine(steps.bad_adjust);
+          const status = (fine(steps.po) && fine(steps.grn) && fine(steps.putaway) && badOk && !failed.length) ? 'pushed'
+                       : (steps.po === 'done' || steps.bad_adjust === 'done' || steps.bad_adjust === 'partial') ? 'partial' : 'failed';
+          const badLines = (Array.isArray(b.bad_lines) ? b.bad_lines : []).slice(0, 200).map(x => ({
+            sku: String((x && x.sku) || ''), qty: parseInt(x && x.qty, 10) || 0, request_ids: Array.isArray(x && x.request_ids) ? x.request_ids.map(String).slice(0, 50) : [],
+            status: ['added', 'failed', 'pending'].includes(x && x.status) ? x.status : 'pending',
+            bad_before: x && x.bad_before != null ? Number(x.bad_before) : null, bad_after: x && x.bad_after != null ? Number(x.bad_after) : null,
+            shelf: String((x && x.shelf) || '').slice(0, 60), remarks: String((x && x.remarks) || '').slice(0, 300),
+            added_at: String((x && x.added_at) || '').slice(0, 40), error: String((x && x.error) || '').slice(0, 1000) })).filter(x => x.sku);
           const res = await env.DB.prepare(
             "UPDATE cc_inward_batches SET uc_status = ?, uc_message = ?, uc_failed_json = ?, uc_steps_json = ?, " +
-            "uc_po_code = COALESCE(?, uc_po_code), uc_grn_code = COALESCE(?, uc_grn_code), " +
+            "uc_po_code = COALESCE(?, uc_po_code), uc_grn_code = COALESCE(?, uc_grn_code), uc_bad_json = COALESCE(?, uc_bad_json), " +
             "uc_pushed_at = CASE WHEN ? = 'pushed' THEN datetime('now') ELSE uc_pushed_at END WHERE batch_no = ? AND uc_status = 'pushing'"
           ).bind(status, String(b.message || (status === 'failed' ? 'Push failed (no error text returned)' : '')).slice(0, 4000),
                  failed.length ? JSON.stringify(failed) : null, JSON.stringify(steps),
-                 b.po_code ? String(b.po_code).slice(0, 100) : null, b.grn_code ? String(b.grn_code).slice(0, 100) : null, status, no).run();
+                 b.po_code ? String(b.po_code).slice(0, 100) : null, b.grn_code ? String(b.grn_code).slice(0, 100) : null,
+                 badLines.length ? JSON.stringify(badLines) : null, status, no).run();
           if (!res.meta || !res.meta.changes) return json({ ok: false, error: 'Batch not found or not pushing' }, 409);
           return json({ ok: true, status });
         }
@@ -14381,6 +14394,8 @@ async function ensureCcInwardTables(DB) {
     created_by      TEXT,               -- who clicked Create PO ('auto (7 PM)' if the cron made it)
     mode            TEXT                -- manual | auto
   )`).run();
+  // 12-Dec-2026: BAD lines are a direct stock add — last reported bad_lines (JSON) per batch
+  try { await DB.prepare('ALTER TABLE cc_inward_batches ADD COLUMN uc_bad_json TEXT').run(); } catch (e) { /* already there */ }
 }
 
 // SKUs from the list that are NOT live enabled simple UC SKUs (bundles, combos, disabled).
