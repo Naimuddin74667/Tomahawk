@@ -2042,7 +2042,7 @@ body.cc-fit .an-tbl.case-table td { padding-top: 4px; padding-bottom: 4px; verti
 // PURCHASE ORDERS (05-Dec-2026) — units received back from customers.
 // Dashboard "Received" records each unit (UC SKU, qty, Good/Bad; FOC none,
 // Repair always Bad). Create PO puts the ticked units on today's PO
-// (CCR/DDMMYY) any time of day — by hand only, one PO a day. SK's script then does PO → GRN in UC; QC +
+// (CCR/DDMMYY) any time of day — by hand only, any number of POs a day. SK's script then does PO → GRN in UC; QC +
 // putaway in Uniware, then "Putaway done" here lets the script check it.
 // ══════════════════════════════════════════════════════════════════
 (function () {
@@ -2081,7 +2081,7 @@ body.cc-fit .an-tbl.case-table td { padding-top: 4px; padding-bottom: 4px; verti
   }
   function render() {
     document.querySelectorAll('[data-po]').forEach(function (b) { b.classList.toggle('on', b.dataset.po === P.tab); });
-    document.getElementById('po-sub').textContent = 'Tick the units and create the PO any time · made by hand only · one PO a day (CCR/DDMMYY)';
+    document.getElementById('po-sub').textContent = 'Tick the units and create a PO any time · no daily limit (CCR/DDMMYY, then -02, -03 …)';
     var today = P.batches.filter(function (b) { return b.batch_no === P.todayNo; })[0];
     if (P.tab === 'pending') {
       var rows = P.items.slice().sort(function (a, b) { return (due(b) - due(a)) || (ts(a.created_at) - ts(b.created_at)); });
@@ -2095,9 +2095,9 @@ body.cc-fit .an-tbl.case-table td { padding-top: 4px; padding-bottom: 4px; verti
             '<td>' + when(ts(it.created_at)) + '</td></tr>'; }).join('') +
         '</tbody></table></div><div class="pay-hint" style="font-size:12px;color:var(--text2);margin-top:8px">Untick a unit to keep it for a later PO. To change SKU / Good-Bad, use Edit on the case in the Dashboard.</div>';
       var n = Object.keys(P.sel).filter(function (k) { return P.sel[k]; }).length;
-      var note = today ? 'Today’s PO ' + today.batch_no + ' is already created — the rest go on tomorrow’s' : n + ' unit(s) ticked';
+      var note = n + ' unit(s) ticked';   // no daily limit (12-Dec-2026)
       foot.innerHTML = '<span style="font-size:12px;color:var(--text2)">' + esc(note) + '</span><span style="flex:1"></span>' +
-        '<button class="btn-confirm-yes" id="po-go"' + (today || !n || !canEdit() ? ' disabled' : '') + '>Create PO</button>';
+        '<button class="btn-confirm-yes" id="po-go"' + (!n || !canEdit() ? ' disabled' : '') + '>Create PO</button>';
       var all = document.getElementById('po-all');
       if (all) { all.checked = n && n === rows.filter(due).length; all.addEventListener('change', function () { rows.filter(due).forEach(function (it) { P.sel[it.order_id] = all.checked; }); render(); }); }
       body.querySelectorAll('.po-sel').forEach(function (c) { c.addEventListener('change', function () { P.sel[c.dataset.id] = c.checked; render(); }); });
@@ -2131,7 +2131,7 @@ body.cc-fit .an-tbl.case-table td { padding-top: 4px; padding-bottom: 4px; verti
   }
   async function createPo() {
     var ids = Object.keys(P.sel).filter(function (k) { return P.sel[k]; });
-    if (!confirm('Create today’s purchase order with ' + ids.length + ' unit(s)?\n\nUnticked units stay for a later PO. Only one PO a day.')) return;
+    if (!confirm('Create a purchase order with ' + ids.length + ' unit(s)?\n\nUnticked units stay for a later PO.')) return;
     var go = document.getElementById('po-go'); go.disabled = true; go.textContent = 'Creating…';
     try {
       var r = await post('ccInwardCreatePo', { order_ids: ids });

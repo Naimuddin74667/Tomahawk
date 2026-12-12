@@ -2380,7 +2380,7 @@ export default {
           return json({ ok: true, items, batches, today_po: ccInwardCutoff(Date.now()).no });
         }
 
-        // Create PO (Approvals page): the ticked units → today's PO. Any time of day, once a day.
+        // Create PO (Approvals page): the ticked units → a new PO. Any time of day, no daily limit (CCR/DDMMYY, then -02, -03 …).
         if (act === 'ccInwardCreatePo') {
           const ids = (Array.isArray(b.order_ids) ? b.order_ids : []).map(x => String(x).trim()).filter(Boolean);
           if (!ids.length) return json({ ok: false, error: 'Tick at least one unit' }, 400);
@@ -14413,20 +14413,25 @@ async function ccInwardBuildBatch(env, nowMs, opts) {
   await ensureCcInwardTables(DB);
   if (!o.by) return { ok: true, skipped: 'manual only' };   // never automatic
   const c = ccInwardCutoff(nowMs);
-  const exists = await DB.prepare('SELECT uc_status FROM cc_inward_batches WHERE batch_no = ?').bind(c.no).first();
-  if (exists && exists.uc_status !== 'empty') return { ok: false, error: 'Today\'s PO ' + c.no + ' is already created — the rest go on tomorrow\'s PO', batch_no: c.no };
+  // No daily limit (12-Dec-2026): 1st PO of the day = CCR/DDMMYY, then CCR/DDMMYY-02, -03 …
+  // An 'empty' row (never pushed) can be reused.
+  const taken = {};
+  ((await DB.prepare("SELECT batch_no, uc_status FROM cc_inward_batches WHERE batch_no = ? OR batch_no LIKE ?").bind(c.no, c.no + '-%').all()).results || [])
+    .forEach(r => { if (r.uc_status !== 'empty') taken[r.batch_no] = 1; });
+  let no = c.no;
+  for (let k = 2; taken[no]; k++) no = c.no + '-' + String(k).padStart(2, '0');
   let where = 'batch_no IS NULL', args = [];
   if (o.orderIds) { where += ' AND order_id IN (' + o.orderIds.map(() => '?').join(',') + ')'; args = o.orderIds.slice(); }
   const agg = await DB.prepare('SELECT COUNT(*) AS n, COALESCE(SUM(qty), 0) AS q FROM cc_inward_items WHERE ' + where).bind(...args).first();
   if (!agg || !agg.n) return { ok: false, error: 'None of the ticked units are waiting for a PO' };
   await DB.batch([
-    DB.prepare('UPDATE cc_inward_items SET batch_no = ? WHERE ' + where).bind(c.no, ...args),
+    DB.prepare('UPDATE cc_inward_items SET batch_no = ? WHERE ' + where).bind(no, ...args),
     DB.prepare("INSERT INTO cc_inward_batches (batch_no, cutoff_at, unit_count, total_qty, uc_status, uc_requested_at, created_by, mode) VALUES (?, ?, ?, ?, 'queued', datetime('now'), ?, 'manual') " +
       "ON CONFLICT(batch_no) DO UPDATE SET cutoff_at = excluded.cutoff_at, unit_count = excluded.unit_count, total_qty = excluded.total_qty, uc_status = 'queued', " +
-      "uc_requested_at = datetime('now'), created_by = excluded.created_by, mode = 'manual'").bind(c.no, c.txt, agg.n, agg.q, o.by)
+      "uc_requested_at = datetime('now'), created_by = excluded.created_by, mode = 'manual'").bind(no, c.txt, agg.n, agg.q, o.by)
   ]);
-  const items = (await DB.prepare('SELECT order_id, claim_id, case_type, uc_sku, qty, inv_type FROM cc_inward_items WHERE batch_no = ? ORDER BY id').bind(c.no).all()).results || [];
-  return { ok: true, batch_no: c.no, units: agg.n, qty: agg.q, by: o.by, mode: 'manual', items };
+  const items = (await DB.prepare('SELECT order_id, claim_id, case_type, uc_sku, qty, inv_type FROM cc_inward_items WHERE batch_no = ? ORDER BY id').bind(no).all()).results || [];
+  return { ok: true, batch_no: no, units: agg.n, qty: agg.q, by: o.by, mode: 'manual', items };
 }
 
 async function ensureReturnsSlipsTable(DB) {
