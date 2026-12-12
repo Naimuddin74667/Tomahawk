@@ -453,7 +453,7 @@ async function runStockAlertCheck(env, opts) {
 // Recipients: sa_settings 'rotp_wa_recipients' (default = test number below).
 // ══════════════════════════════════════════════════════════════════
 const ROTP_LOCATIONS = ['VLDD', 'XDQP'];
-const ROTP_TEMPLATE = 'return_otp';
+const ROTP_TEMPLATE = 'return_handover_code'; // 'return_otp' was REJECTED by Meta (12-Dec-2026) — avoid the word OTP
 const ROTP_DEFAULT_RECIPIENTS = '8411994164'; // test number for now (12-Dec-2026) — watchman later
 const ROTP_ERR_REPEAT_MS = 3 * 60 * 60 * 1000;   // repeat a "login expired" alert at most every 3 h
 
@@ -490,8 +490,8 @@ async function ensureRotpTemplate(env) {
     body: JSON.stringify({
       name: ROTP_TEMPLATE, language: META_WA_LANG, category: 'UTILITY', parameter_format: 'POSITIONAL',
       components: [
-        { type: 'HEADER', format: 'TEXT', text: 'Amazon Return OTP' },
-        { type: 'BODY', text: 'Return OTP for {{1}}\n\nVLDD: {{2}}\nXDQP: {{3}}\n\nGive this OTP to the Amazon return delivery person only after checking the parcels.',
+        { type: 'HEADER', format: 'TEXT', text: 'Amazon Return Handover' },
+        { type: 'BODY', text: 'Amazon return handover codes for {{1}}\n\nVLDD: {{2}}\nXDQP: {{3}}\n\nShare the code with the Amazon return delivery person only after checking the parcels.',
           example: { body_text: [['12 Dec', '916450', '748136']] } },
         { type: 'FOOTER', text: 'Do not reply to this message.' }
       ]
@@ -503,6 +503,18 @@ async function ensureRotpTemplate(env) {
     throw new Error('Template create failed: ' + (e.error_user_msg || e.message || ('HTTP ' + res.status)));
   }
   return data.status || 'PENDING';
+}
+
+// Meta's stated reason for a rejected template (e.g. INCORRECT_CATEGORY).
+async function rotpRejectedReason(env) {
+  try {
+    const res = await fetch(META_GRAPH_URL + '/' + META_WA_WABA_ID + '/message_templates?name=' + ROTP_TEMPLATE + '&fields=name,status,rejected_reason,category', {
+      headers: { 'Authorization': 'Bearer ' + env.META_WA_TOKEN }
+    });
+    const data = await res.json().catch(() => ({}));
+    const t = (data.data || []).find(x => x.name === ROTP_TEMPLATE) || {};
+    return (t.rejected_reason || 'not given') + (t.category ? ' (category ' + t.category + ')' : '');
+  } catch (e) { return 'lookup failed: ' + e.message; }
 }
 
 async function sendRotpWa(env, to, dateLabel, vldd, xdqp) {
@@ -574,6 +586,14 @@ async function handleReturnOtpSave(body, request, env) {
     if (status !== 'APPROVED') {
       await saSetSetting(DB, 'rotp_unsent', '1');
       result.templateStatus = status;
+      if (status === 'REJECTED') {
+        result.rejectedReason = await rotpRejectedReason(env);
+        const lastLogged = await saGetSetting(DB, 'rotp_reject_logged');
+        if (lastLogged !== ROTP_TEMPLATE) {
+          await saSetSetting(DB, 'rotp_reject_logged', ROTP_TEMPLATE);
+          await rotpLog(DB, '', '', 'send-failed', 'Template ' + ROTP_TEMPLATE + ' REJECTED: ' + result.rejectedReason);
+        }
+      }
       result.note = 'Template return_otp is ' + status + ' at Meta — will send once approved';
       return json(result);
     }
