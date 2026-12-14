@@ -1904,11 +1904,14 @@ body.cc-fit .an-tbl.case-table td { padding-top: 4px; padding-bottom: 4px; verti
   function gpDetail(g, span) {
     var f = []; try { f = JSON.parse(g.uc_failed_json || '[]') || []; } catch (e) {}
     var bad = {}; f.forEach(function (x) { bad[x.sku] = x.error || 'not added'; });
+    // open / failed GP: a line that never made it onto the UC gatepass can go back to Pending GP (14-Dec-2026)
+    var canRel = g.gp_no && (g.uc_status === 'partial' || g.uc_status === 'failed') && (window.TM_ROLE === 'admin' || window.TM_ROLE === 'manager');
     return '<tr class="ap-sub"><td colspan="' + span + '" style="padding:6px 10px 12px 28px;background:var(--bg2,rgba(255,255,255,.03))">' +
       '<table class="an-tbl" style="width:100%"><thead><tr><th>Request</th><th>Customer</th><th>Type</th><th>UC SKU</th><th>Qty</th><th></th></tr></thead><tbody>' +
       g.items.map(function (o) {
         return '<tr><td><b>' + esc(o.claim_id || o.order_id) + '</b></td><td>' + esc(o.name || '—') + '</td><td>' + esc(o.case_type) + '</td><td>' + esc(o.uc_sku || '—') + '</td><td class="num">' + esc(o.qty || 1) + '</td>' +
-          '<td>' + (bad[o.uc_sku] ? '<span style="font-size:11.5px;color:#dc2626">' + esc(bad[o.uc_sku]) + '</span>' : '') + '</td></tr>';
+          '<td>' + (bad[o.uc_sku] ? '<span style="font-size:11.5px;color:#dc2626">' + esc(bad[o.uc_sku]) + '</span> ' : '') +
+          (canRel ? '<button class="row-btn gp-line-rel" data-no="' + esc(g.gp_no) + '" data-id="' + esc(o.row_id) + '" data-req="' + esc(o.claim_id || o.order_id) + '" title="This unit is not on the UC gatepass — send it back to Pending GP">Not on GP</button>' : '') + '</td></tr>';
       }).join('') + '</tbody></table></td></tr>';
   }
   function aprDetail(g, span) {
@@ -1996,6 +1999,8 @@ body.cc-fit .an-tbl.case-table td { padding-top: 4px; padding-bottom: 4px; verti
     if (pa) { if (window.CC_PO_act) window.CC_PO_act(pa.dataset.a, pa.dataset.no, pa); return; }
     var pp = e.target.closest('.po-row-pdf');
     if (pp) { if (window.CC_PO_reprint) window.CC_PO_reprint(pp.dataset.no); return; }
+    var gr = e.target.closest('.gp-line-rel');   // Completed GP line: not on the UC gatepass → back to Pending GP
+    if (gr) { if (window.CC_GP_release) window.CC_GP_release(gr.dataset.no, gr.dataset.id, gr.dataset.req, gr); return; }
     var ga = e.target.closest('.gp-row-act');   // Completed GP: Retry / Completed in UC
     if (ga) { if (window.CC_GP_act) window.CC_GP_act(ga.dataset.a, ga.dataset.no, ga.dataset.code, ga); return; }
     var gpp = e.target.closest('.gp-row-pdf');
@@ -2430,6 +2435,13 @@ body.cc-fit .an-tbl.case-table td { padding-top: 4px; padding-bottom: 4px; verti
     body.querySelectorAll('.gp-in').forEach(function (i) { i.addEventListener('input', function () { ed(byRow(i.dataset.id))[i.dataset.f] = i.value; i.classList.remove('bad'); }); });
     var go = document.getElementById('gp-go'); if (go) go.addEventListener('click', createGp);
   }
+  window.CC_GP_release = async function (no, rowId, req, btn) {
+    if (!confirm(req + ' is NOT on the UC gatepass of ' + no + '?\n\nIt goes back to Pending GP so you can put it on a new gatepass.')) return;
+    if (btn) btn.disabled = true;
+    var r = await post('ccGpReleaseLine', { gp_no: no, row_id: Number(rowId) }).catch(function (e) { return { error: e.message }; });
+    if (!r || !r.ok) { if (btn) btn.disabled = false; alert("Couldn't send back: " + ((r && r.error) || 'failed')); return; }
+    await load();
+  };
   // Retry / Completed in UC on a Completed GP row (main panel)
   window.CC_GP_act = async function (a, no, code, btn) {
     if (a === 'ccGpCancel') {

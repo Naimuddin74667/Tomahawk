@@ -1952,7 +1952,7 @@ const ACTION_TIERS = {
   // SK's UC script — gated by the X-Health-Token header inside each handler (like rsv_ucClaim).
   ccin_ucClaim: 'public', ccin_ucReport: 'public',
   // — CC outward gatepass (11-Dec-2026): Create GP on Approvals → SK's script makes the UC gatepass. —
-  ccGpList: 'viewer_read', ccGpBadStock: 'viewer_read', ccGpCreate: 'manager_up', ccGpAdminBad: 'admin_only', ccGpLink: 'manager_up', ccGpManualDone: 'manager_up', ccGpRetry: 'manager_up', ccGpCancel: 'manager_up',
+  ccGpList: 'viewer_read', ccGpBadStock: 'viewer_read', ccGpCreate: 'manager_up', ccGpAdminBad: 'admin_only', ccGpLink: 'manager_up', ccGpManualDone: 'manager_up', ccGpRetry: 'manager_up', ccGpCancel: 'manager_up', ccGpReleaseLine: 'manager_up',
   ccgp_ucClaim: 'public', ccgp_ucReport: 'public',
   delhiveryApproveRefund: 'manager_up', // + handler allows only admins and 'shikhar' (always enforced)
   delhiveryMarkInProcess: 'manager_up', delhiveryCancelCase: 'admin_only',
@@ -2892,12 +2892,8 @@ export default {
 
         if (act === 'ccGpList') {
           const out = { ok: true };
-          if (url.searchParams.get('pending')) {
-            out.items = await ccGpPendingRows(env.DB);
-            // 14-Dec-2026: flag SKUs with no unit price in UC — UC refuses such a GP line, so Create GP blocks them
-            const np = await ucSkusWithoutPrice(env, out.items.map(i => i.uc_sku).filter(Boolean));
-            out.items.forEach(i => { if (i.uc_sku && np.has(i.uc_sku)) i.no_price = true; });
-          }
+          // (14-Dec-2026: no unit-price block any more — SK's script puts Rs 100 on lines with no UC price)
+          if (url.searchParams.get('pending')) out.items = await ccGpPendingRows(env.DB);
           if (url.searchParams.get('done')) out.done = await ccGpDoneRows(env.DB);
           const bno = String(url.searchParams.get('batch') || '').trim();
           if (bno) out.lines = (await env.DB.prepare('SELECT * FROM cc_gp_items WHERE gp_no = ? ORDER BY id').bind(bno).all()).results || [];
@@ -2920,9 +2916,6 @@ export default {
             const qty = Math.max(1, Math.min(50, parseInt(w && w.qty, 10) || 1));
             lines.push(Object.assign({}, p, { uc_sku: sku, qty }));
           }
-          // 14-Dec-2026: block lines whose SKU has no unit price in UC (UC refuses the gatepass line)
-          const noPrice = await ucSkusWithoutPrice(env, lines.map(l => l.uc_sku));
-          if (noPrice.size) return json({ ok: false, no_price: [...noPrice], error: 'No unit price in UC for: ' + [...noPrice].join(', ') + ' — set the price in Uniware first, or untick that line' }, 400);
           const ist = new Date(Date.now() + 330 * 60000), p2 = n => String(n).padStart(2, '0');
           const prefix = 'CCG/' + p2(ist.getUTCDate()) + p2(ist.getUTCMonth() + 1) + String(ist.getUTCFullYear()).slice(2) + '-';
           const last = await env.DB.prepare('SELECT gp_no FROM cc_gp_batches WHERE gp_no LIKE ? ORDER BY gp_no DESC LIMIT 1').bind(prefix + '%').first();
@@ -3015,6 +3008,26 @@ export default {
           if (!res.meta || !res.meta.changes) return json({ ok: false, error: 'Only a failed GP with nothing made in UC can be cancelled' }, 409);
           const del = await env.DB.prepare('DELETE FROM cc_gp_items WHERE gp_no = ?').bind(no).run();
           return json({ ok: true, released: (del.meta && del.meta.changes) || 0 });
+        }
+
+        // 14-Dec-2026: a line that never made it onto the UC gatepass (GP open / failed / closed short) →
+        // take it off this GP so it goes back to Pending GP and can go on a new one.
+        if (act === 'ccGpReleaseLine') {
+          const no = String(b.gp_no || '').trim(), rowId = parseInt(b.row_id, 10), u = await who();
+          const bt = await env.DB.prepare('SELECT uc_status, uc_gp_code FROM cc_gp_batches WHERE gp_no = ?').bind(no).first();
+          if (!bt) return json({ ok: false, error: 'GP not found' }, 404);
+          if (!['partial', 'failed'].includes(bt.uc_status)) return json({ ok: false, error: 'Only a line on an open (partial) or failed GP can be sent back' }, 409);
+          const it = await env.DB.prepare('SELECT qty FROM cc_gp_items WHERE gp_no = ? AND row_id = ?').bind(no, rowId).first();
+          if (!it) return json({ ok: false, error: 'That line is not on ' + no }, 404);
+          await env.DB.batch([
+            env.DB.prepare('DELETE FROM cc_gp_items WHERE gp_no = ? AND row_id = ?').bind(no, rowId),
+            env.DB.prepare("UPDATE delhivery_orders SET gatepass_no = NULL WHERE id = ? AND (gatepass_no = ? OR gatepass_no = ?)").bind(rowId, no, bt.uc_gp_code || no),
+            env.DB.prepare("UPDATE cc_gp_batches SET unit_count = MAX(0, unit_count - 1), total_qty = MAX(0, total_qty - ?), " +
+              "uc_message = TRIM(COALESCE(uc_message, '') || ' · 1 line sent back to Pending GP by ' || ? || ' on ' || datetime('now')) WHERE gp_no = ?").bind(it.qty || 1, u, no)
+          ]);
+          const left = await env.DB.prepare('SELECT COUNT(*) n FROM cc_gp_items WHERE gp_no = ?').bind(no).first();
+          if (!left || !left.n) await env.DB.prepare("UPDATE cc_gp_batches SET uc_status = 'cancelled' WHERE gp_no = ?").bind(no).run();
+          return json({ ok: true, left: left ? left.n : 0 });
         }
 
         // SK's script: hand out queued GPs (max 5), each marked 'pushing' in the same step.
