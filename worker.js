@@ -2875,7 +2875,12 @@ export default {
         // ?batch=CCG/… → that GP's lines · ?batches=1 → last 30 GPs
         if (act === 'ccGpList') {
           const out = { ok: true };
-          if (url.searchParams.get('pending')) out.items = await ccGpPendingRows(env.DB);
+          if (url.searchParams.get('pending')) {
+            out.items = await ccGpPendingRows(env.DB);
+            // 14-Dec-2026: flag SKUs with no unit price in UC — UC refuses such a GP line, so Create GP blocks them
+            const np = await ucSkusWithoutPrice(env, out.items.map(i => i.uc_sku).filter(Boolean));
+            out.items.forEach(i => { if (i.uc_sku && np.has(i.uc_sku)) i.no_price = true; });
+          }
           if (url.searchParams.get('done')) out.done = await ccGpDoneRows(env.DB);
           const bno = String(url.searchParams.get('batch') || '').trim();
           if (bno) out.lines = (await env.DB.prepare('SELECT * FROM cc_gp_items WHERE gp_no = ? ORDER BY id').bind(bno).all()).results || [];
@@ -2898,6 +2903,9 @@ export default {
             const qty = Math.max(1, Math.min(50, parseInt(w && w.qty, 10) || 1));
             lines.push(Object.assign({}, p, { uc_sku: sku, qty }));
           }
+          // 14-Dec-2026: block lines whose SKU has no unit price in UC (UC refuses the gatepass line)
+          const noPrice = await ucSkusWithoutPrice(env, lines.map(l => l.uc_sku));
+          if (noPrice.size) return json({ ok: false, no_price: [...noPrice], error: 'No unit price in UC for: ' + [...noPrice].join(', ') + ' — set the price in Uniware first, or untick that line' }, 400);
           const ist = new Date(Date.now() + 330 * 60000), p2 = n => String(n).padStart(2, '0');
           const prefix = 'CCG/' + p2(ist.getUTCDate()) + p2(ist.getUTCMonth() + 1) + String(ist.getUTCFullYear()).slice(2) + '-';
           const last = await env.DB.prepare('SELECT gp_no FROM cc_gp_batches WHERE gp_no LIKE ? ORDER BY gp_no DESC LIMIT 1').bind(prefix + '%').first();
@@ -9412,6 +9420,23 @@ async function sendForwardOrderEmail(env, row, pdfBase64, filename) {
 const WARRANTY_MONTHS = 6;
 const WARRANTY_LOOKUPS_PER_HOUR = 20;
 
+// 14-Dec-2026: SKUs (from the list) whose UC item master has no unit price (price and basePrice empty / 0),
+// read from the Supabase mirror (uc_item_types.raw). An SKU not found there is NOT flagged (can't tell).
+// If Supabase can't be read, nothing is flagged.
+async function ucSkusWithoutPrice(env, skus) {
+  const out = new Set(), list = [...new Set((skus || []).map(s => String(s || '').trim()).filter(Boolean))];
+  if (!list.length || !env.SUPABASE_URL) return out;
+  try {
+    for (let i = 0; i < list.length; i += 40) {
+      const part = list.slice(i, i + 40).map(s => '"' + s.replace(/"/g, '') + '"').join(',');
+      const url = env.SUPABASE_URL.replace(/\/$/, '') + '/rest/v1/uc_item_types?select=sku,price:raw->>price,base:raw->>basePrice&sku=in.(' + encodeURIComponent(part) + ')';
+      const r = await fetch(url, { headers: supabaseHeaders(env) });
+      if (!r.ok) return new Set();
+      (await r.json()).forEach(x => { if (!(parseFloat(x.price) > 0) && !(parseFloat(x.base) > 0)) out.add(x.sku); });
+    }
+  } catch (e) { return new Set(); }
+  return out;
+}
 function supabaseHeaders(env) {
   return {
     'Content-Type': 'application/json',

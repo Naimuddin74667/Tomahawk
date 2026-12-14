@@ -1798,7 +1798,7 @@ body.cc-fit .an-tbl.case-table td { padding-top: 4px; padding-bottom: 4px; verti
         ['Qty', function (o) { return esc(o.booked_qty || 1); }, null, 1],
         ['Condition', function (o) { return o.inv_type === 'BAD' ? '<b style="color:#dc2626">Bad</b>' : '<b style="color:var(--green)">Good</b>'; }, null],
         ['Booked', function (o) { return when(ts(o.out_at)); }, null],
-        ['Status', function (o) { return o.ready ? 'Ready for GP' : '<span class="gp-wait">' + esc(o.wait) + '</span>'; }, 'wait'],
+        ['Status', function (o) { return !o.ready ? '<span class="gp-wait">' + esc(o.wait) + '</span>' : o.no_price ? '<span style="color:#dc2626">No unit price in UC</span>' : 'Ready for GP'; }, 'wait'],
         ['', function (o) {
           var h = canEdit ? '<button class="an-csv gp-link" data-id="' + o.row_id + '" data-type="' + esc(o.case_type) + '" data-req="' + esc(o.claim_id || o.order_id) + '" title="GP already made by hand in UC">Link GP</button>' : '';
           // 14-Dec-2026 admin only: old Repair never inwarded → put its unit in BAD from here
@@ -2349,6 +2349,15 @@ body.cc-fit .an-tbl.case-table td { padding-top: 4px; padding-bottom: 4px; verti
     window.dispatchEvent(new Event('ccgp'));
     return true;
   }
+  // 14-Dec-2026: an SKU with no unit price in UC can't go on a gatepass (UC refuses the line) → blocked here
+  G.noPrice = {};
+  function priceless(it) { var sku = String(ed(it).sku || '').trim(); return !!sku && (G.noPrice[sku] || (it.no_price && sku === it.uc_sku)); }
+  function canTick(it) { return it.ready && !priceless(it); }
+  function gpState(it) {
+    if (!it.ready) return '<span class="gp-wait">' + esc(it.wait) + '</span>';
+    if (priceless(it)) return '<span style="color:#dc2626">No unit price in UC — set it in Uniware first</span>';
+    return it.po_no ? 'PO ' + esc(it.po_no) : 'Ready';
+  }
   // Typed UC SKU / qty per outward (kept while the modal is open)
   function ed(it) { return G.edit[it.row_id] || (G.edit[it.row_id] = { sku: it.uc_sku || '', qty: String(it.booked_qty || 1) }); }
   function byRow(id) { return G.items.filter(function (it) { return String(it.row_id) === String(id); })[0]; }
@@ -2358,7 +2367,8 @@ body.cc-fit .an-tbl.case-table td { padding-top: 4px; padding-bottom: 4px; verti
     body.innerHTML = '<p style="color:var(--text2)">Loading…</p>'; foot.innerHTML = '';
     if (!(await load())) { body.innerHTML = '<p style="color:#dc2626">Couldn’t load the outwards.</p>'; return; }
     G.sel = {}; G.edit = {};
-    G.items.forEach(function (it) { if (it.ready && it.uc_sku) G.sel[it.row_id] = true; });   // FOC / spare start unticked (SKU to type)
+    G.noPrice = {};
+    G.items.forEach(function (it) { if (it.ready && it.uc_sku && !it.no_price) G.sel[it.row_id] = true; });   // FOC / spare start unticked (SKU to type)
     render();
   }
   function render() {
@@ -2367,19 +2377,19 @@ body.cc-fit .an-tbl.case-table td { padding-top: 4px; padding-bottom: 4px; verti
     var rows = G.items;
     body.innerHTML = !rows.length ? '<p>No outwards waiting — every outward has a gatepass.</p>' :
       '<div class="cw-scroll"><table class="cw-tbl"><thead><tr><th style="width:34px"><input type="checkbox" id="gp-all"></th><th>Request / Customer</th><th>Type</th><th>UC SKU</th><th style="width:60px">Qty</th><th>Condition</th><th>Status</th></tr></thead><tbody>' +
-      rows.map(function (it) { var x = ed(it), spare = it.case_type === 'FOC' || it.case_type === 'Spare part';
-        return '<tr><td><input type="checkbox" class="gp-sel" data-id="' + it.row_id + '"' + (G.sel[it.row_id] ? ' checked' : '') + (it.ready ? '' : ' disabled') + '></td>' +
+      rows.map(function (it) { var x = ed(it), spare = it.case_type === 'FOC' || it.case_type === 'Spare part', np = canTick(it) ? '' : ' disabled';
+        return '<tr><td><input type="checkbox" class="gp-sel" data-id="' + it.row_id + '"' + (G.sel[it.row_id] && !np ? ' checked' : '') + np + '></td>' +
           '<td><b>' + esc(it.claim_id || it.order_id) + '</b><div style="font-size:11px;color:var(--text2)">' + esc(it.name || '') + '</div></td>' +
           '<td>' + esc(it.case_type) + (spare && it.booked_sku ? '<div style="font-size:11px;color:var(--text2)">For ' + esc(it.booked_sku) + '</div>' : '') + '</td>' +
           '<td><input type="text" class="gp-in" data-id="' + it.row_id + '" data-f="sku" value="' + esc(x.sku) + '" placeholder="' + (spare ? 'Spare-part UC SKU' : 'UC SKU') + '"' + (it.ready ? '' : ' disabled') + '></td>' +
           '<td><input type="text" inputmode="numeric" class="gp-in" data-id="' + it.row_id + '" data-f="qty" value="' + esc(x.qty) + '"' + (it.ready ? '' : ' disabled') + '></td>' +
           '<td>' + (it.inv_type === 'BAD' ? '<b style="color:#dc2626">Bad</b>' : '<b style="color:var(--green)">Good</b>') + '</td>' +
-          '<td>' + (it.ready ? (it.po_no ? 'PO ' + esc(it.po_no) : 'Ready') : '<span class="gp-wait">' + esc(it.wait) + '</span>') + '</td></tr>'; }).join('') +
+          '<td>' + gpState(it) + '</td></tr>'; }).join('') +
       '</tbody></table></div><div style="font-size:12px;color:var(--text2);margin-top:8px">Repair goes out from the returned unit (Bad). For FOC / spare part, type the spare part’s UC SKU.</div>';
     var n = Object.keys(G.sel).filter(function (k) { return G.sel[k]; }).length;
     foot.innerHTML = '<span style="font-size:12px;color:var(--text2)">' + n + ' outward(s) ticked</span><span style="flex:1"></span>' +
       '<button class="btn-confirm-yes" id="gp-go"' + (!n || !canEdit() ? ' disabled' : '') + '>Create GP</button>';
-    var all = document.getElementById('gp-all'), ok = rows.filter(function (it) { return it.ready; });
+    var all = document.getElementById('gp-all'), ok = rows.filter(canTick);
     if (all) { all.checked = n && n === ok.length; all.addEventListener('change', function () { ok.forEach(function (it) { G.sel[it.row_id] = all.checked; }); render(); }); }
     body.querySelectorAll('.gp-sel').forEach(function (c) { c.addEventListener('change', function () { G.sel[c.dataset.id] = c.checked; render(); }); });
     body.querySelectorAll('.gp-in').forEach(function (i) { i.addEventListener('input', function () { ed(byRow(i.dataset.id))[i.dataset.f] = i.value; i.classList.remove('bad'); }); });
@@ -2406,6 +2416,11 @@ body.cc-fit .an-tbl.case-table td { padding-top: 4px; padding-bottom: 4px; verti
     var go = document.getElementById('gp-go'); go.disabled = true; go.textContent = 'Creating…';
     try {
       var r = await post('ccGpCreate', { rows: ids.map(function (id) { var x = ed(byRow(id)); return { row_id: Number(id), uc_sku: String(x.sku).trim(), qty: parseInt(x.qty, 10) || 1 }; }) });
+      if (r && r.no_price && r.no_price.length) {
+        r.no_price.forEach(function (k) { G.noPrice[k] = true; });
+        G.items.forEach(function (it) { if (priceless(it)) G.sel[it.row_id] = false; });
+        render(); alert(r.error); return;
+      }
       if (!r || !r.ok) throw new Error((r && r.error) || 'failed');
       // No PDF on create (14-Dec-2026, same as PO) — download it from the PDF button on the Completed GP row
       await load(); modal.hidden = true;
