@@ -1731,6 +1731,7 @@ const ACTION_TIERS = {
   ccLogisticsQuote: 'manager_up', // Out-of-warranty pickup + delivery quote (Delhivery + Ekart rates, Amazon dimensions)
   // Shikhar's Care Desk server — checked by the X-Care-Key header (env.CARE_KEY) inside the handler
   externalPickupRecord: 'public', warrantyRegistrations: 'public',
+  careListRequests: 'public', careGetRequest: 'public', // SK read-only customer care data (14-Dec-2026) — X-Care-Key checked in the handler
   careFindRequests: 'public', // SK's Bot Replies screen: a customer's requests by email / mobile / ID / order (07-Dec-2026)
   warrantyRegister: 'public', // public product-registration form (tomahawk.tools) — rate-limited
 
@@ -4039,6 +4040,17 @@ export default {
         if (!careKeyOk(request, env)) return json({ ok: false, error: 'Invalid or missing X-Care-Key' }, 401);
         try { const r = await careFindRequests(env, Object.fromEntries(url.searchParams)); return json(r, r.ok ? 200 : 400); }
         catch (e) { console.error('careFindRequests failed:', e.message); return json({ ok: false, error: 'Server error' }, 500); }
+      }
+      // SK read-only access to customer care requests (14-Dec-2026) — GET only, SELECTs only
+      if (request.method === 'GET' && action === 'careListRequests') {
+        if (!careKeyOk(request, env)) return json({ ok: false, error: 'Invalid or missing X-Care-Key' }, 401);
+        try { const r = await careListRequests(env, Object.fromEntries(url.searchParams)); return json(r, r.ok ? 200 : 400); }
+        catch (e) { console.error('careListRequests failed:', e.message); return json({ ok: false, error: 'Server error' }, 500); }
+      }
+      if (request.method === 'GET' && action === 'careGetRequest') {
+        if (!careKeyOk(request, env)) return json({ ok: false, error: 'Invalid or missing X-Care-Key' }, 401);
+        try { const r = await careGetRequest(env, url.searchParams.get('id')); return json(r, r.ok ? 200 : (r.notFound ? 404 : 400)); }
+        catch (e) { console.error('careGetRequest failed:', e.message); return json({ ok: false, error: 'Server error' }, 500); }
       }
 
       // ── Product registration form (public, tomahawk.tools) ──
@@ -13151,6 +13163,63 @@ function careKeyOk(request, env) {
   let diff = 0;
   for (let i = 0; i < want.length; i++) diff |= want.charCodeAt(i) ^ got.charCodeAt(i);
   return diff === 0;
+}
+
+// ── SK read-only customer care data (14-Dec-2026) ──
+// Same X-Care-Key as careFindRequests. Read only: nothing here writes to D1.
+// GET ?action=careListRequests[&status=new,approved][&type=WRN|SRN|DRN|NV]
+//      [&updated_since=2026-12-14 00:00:00 (UTC)][&days=90][&page=1]
+//   → 50 per page, newest change first. updated_since lets his script pull only changes.
+// GET ?action=careGetRequest&id=SRN-261214-01
+//   → one request in full: steps, history, courier legs, notes, remark, payments.
+const CARE_LIST_COLS = 'claim_id, prev_claim_id, request_type, created_at, updated_at, order_id, platform, product, confirmed_sku, confirmed_product, ' +
+  'name, phone, email, issue_type, issue_detail, description, address, pincode, city, state, warranty_status, order_date, warranty_until, ' +
+  'status, case_id, close_reason, closed_at, repeat_of, repeat_kind, spare_only, claim_not_used';
+
+async function careListRequests(env, q) {
+  await ensureServiceRequestCols(env.DB);
+  const where = [], binds = [];
+  const since = String(q.updated_since || '').trim();
+  if (since) {
+    if (!/^\d{4}-\d{2}-\d{2}([ T]\d{2}:\d{2}(:\d{2})?)?$/.test(since)) return { ok: false, error: 'updated_since must look like 2026-12-14 or 2026-12-14 09:30:00 (UTC)' };
+    where.push("COALESCE(updated_at, created_at) >= ?"); binds.push(since.replace('T', ' '));
+  } else {
+    const days = Math.min(365, Math.max(1, parseInt(q.days || '90', 10) || 90));
+    where.push("created_at > datetime('now', ?)"); binds.push('-' + days + ' days');
+  }
+  const statuses = String(q.status || '').split(',').map(x => x.trim()).filter(Boolean).slice(0, 10);
+  if (statuses.length) { where.push("COALESCE(status, 'new') IN (" + statuses.map(() => '?').join(',') + ')'); binds.push(...statuses); }
+  const type = String(q.type || '').trim().toUpperCase();
+  if (type) {
+    if (!['WRN', 'SRN', 'DRN', 'NV'].includes(type)) return { ok: false, error: 'type must be WRN, SRN, DRN or NV' };
+    where.push('UPPER(claim_id) LIKE ?'); binds.push(type + '-%');
+  }
+  const page = Math.max(1, parseInt(q.page || '1', 10) || 1), per = 50;
+  const wsql = where.map(w => '(' + w + ')').join(' AND ');
+  const total = ((await env.DB.prepare('SELECT COUNT(*) AS n FROM warranty_claims WHERE ' + wsql).bind(...binds).first()) || {}).n || 0;
+  const rows = (await env.DB.prepare('SELECT ' + CARE_LIST_COLS + ' FROM warranty_claims WHERE ' + wsql +
+    ' ORDER BY COALESCE(updated_at, created_at) DESC LIMIT ? OFFSET ?').bind(...binds, per, (page - 1) * per).all()).results || [];
+  return { ok: true, page, per_page: per, total, has_more: page * per < total, requests: rows.map(r => ({ ...r, status: r.status || 'new' })) };
+}
+
+async function careGetRequest(env, rawId) {
+  await ensureServiceRequestCols(env.DB);
+  const id = String(rawId || '').trim().toUpperCase().replace(/[\s#]/g, '');
+  if (!id) return { ok: false, error: 'Give id (Request ID, e.g. SRN-261214-01)' };
+  const row = await env.DB.prepare('SELECT * FROM warranty_claims WHERE UPPER(claim_id) = ? OR UPPER(prev_claim_id) = ?').bind(id, id).first();
+  if (!row) return { ok: false, notFound: true, error: 'No such request: ' + id };
+  // Keep internal-only fields out (IP, upload tokens, raw files)
+  ['ip', 'files_json', 'inv_token_hash', 'inv_token_expires', 'med_token_hash', 'med_token_expires', 'fb_token_hash', 'fb_token_expires'].forEach(k => delete row[k]);
+  const keys = [row.claim_id, row.prev_claim_id, row.case_id].filter(Boolean);
+  const marks = keys.map(() => '?').join(',');
+  const safe = async (sql, b) => { try { return (await env.DB.prepare(sql).bind(...b).all()).results || []; } catch (e) { return []; } };
+  const legs = await srCaseLegs(env.DB, row.case_id);
+  const notes = await safe('SELECT note, by_user, created_at FROM cc_notes WHERE case_key IN (' + marks + ') ORDER BY id', keys);
+  const remark = (await safe('SELECT remark, by_user, updated_at FROM cc_resolution WHERE case_key IN (' + marks + ') LIMIT 1', keys))[0] || null;
+  const payments = await safe('SELECT invoice_number, amount, total, description, status, created_at, paid_at FROM repair_payments WHERE claim_id IN (' + marks + ') ORDER BY id', keys);
+  const s = srSteps(row, legs);
+  return { ok: true, request: { ...row, status: row.status || 'new', events: srEvents(row), events_json: undefined },
+    steps: s.steps, final: s.final, legs, notes, remark, payments };
 }
 
 // ── Find a customer's requests (SK's Bot Replies screen, 07-Dec-2026) ──
