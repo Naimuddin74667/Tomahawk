@@ -459,7 +459,7 @@ const ROTP_LOCATIONS = ['VLDD', 'XDQP'];
 // opens only with the secret token in the link (new token on every send).
 const ROTP_TEMPLATE = 'return_handover_link';
 const ROTP_PAGE_URL = 'https://naimuddin74667.github.io/Tomahawk/Return-OTP/?k=';
-const ROTP_DEFAULT_RECIPIENTS = '8411994164'; // test number for now (12-Dec-2026) — watchman later
+const ROTP_DEFAULT_RECIPIENTS = '8411994164, 9373811820'; // WhatsApp recipients (14-Dec-2026) — each must be on the Meta test number's allowed list
 const ROTP_ERR_REPEAT_MS = 3 * 60 * 60 * 1000;   // repeat a "login expired" alert at most every 3 h
 
 async function ensureRotpTables(DB) {
@@ -547,82 +547,82 @@ async function sendRotpWa(env, to, dateLabel, token) {
 
 // body: { otps: { VLDD: '916450', XDQP: '748136' }, errors: { XDQP: 'login expired' } }
 async function handleReturnOtpSave(body, request, env) {
+  // Stores the OTPs only. The WhatsApp goes once a day at 1:00 PM IST from the
+  // cron (rotpDailySend) — 14-Dec-2026: "OTP message should go only once at 1 PM".
   const want = String(env.ROTP_KEY || '');
   if (!want || request.headers.get('X-Otp-Key') !== want) return json({ ok: false, error: 'Bad or missing X-Otp-Key' }, 401);
-  if (!env.META_WA_TOKEN) return json({ ok: false, error: 'META_WA_TOKEN Worker secret missing' }, 500);
   const DB = env.DB;
   await ensureRotpTables(DB);
   const otps = (body && body.otps) || {};
   const errors = (body && body.errors) || {};
-
-  let changed = false, errorAlert = false;
   const cur = {};
+  let changed = false;
   for (const loc of ROTP_LOCATIONS) {
     const last = (await saGetSetting(DB, 'rotp_last_' + loc)) || '';
     const otp = String(otps[loc] || '').trim();
     if (/^\d{4,8}$/.test(otp)) {
       cur[loc] = otp;
       await saSetSetting(DB, 'rotp_err_' + loc, '');            // healthy again
+      await saSetSetting(DB, 'rotp_seen_at_' + loc, new Date().toISOString());
       if (otp !== last) {
         await saSetSetting(DB, 'rotp_last_' + loc, otp);
         await saSetSetting(DB, 'rotp_last_at_' + loc, new Date().toISOString());
         await rotpLog(DB, loc, otp, 'new', last ? 'was ' + last : 'first');
         changed = true;
       }
-    } else if (errors[loc]) {
-      cur[loc] = '⚠ Login expired – please log in to the portal';
-      const lastErrAt = Number((await saGetSetting(DB, 'rotp_err_' + loc)) || 0);
-      if (Date.now() - lastErrAt > ROTP_ERR_REPEAT_MS) {
-        await saSetSetting(DB, 'rotp_err_' + loc, String(Date.now()));
-        await rotpLog(DB, loc, '', 'error', String(errors[loc]).slice(0, 200));
-        errorAlert = true;
-      }
     } else {
       cur[loc] = last || '-';
-    }
-  }
-  // Fill any location without a fresh value with its last known OTP.
-  for (const loc of ROTP_LOCATIONS) if (!cur[loc]) cur[loc] = (await saGetSetting(DB, 'rotp_last_' + loc)) || '-';
-
-  // Also resend if the previous attempt failed (template still pending, etc.).
-  const pending = (await saGetSetting(DB, 'rotp_unsent')) === '1';
-  if (!changed && !errorAlert && !pending) return json({ ok: true, changed: false, otps: cur });
-
-  const result = { ok: true, changed, errorAlert, otps: cur, recipients: [] };
-  try {
-    const status = await ensureRotpTemplate(env);
-    if (status !== 'APPROVED') {
-      await saSetSetting(DB, 'rotp_unsent', '1');
-      result.templateStatus = status;
-      if (status === 'REJECTED') {
-        result.rejectedReason = await rotpRejectedReason(env);
-        const lastLogged = await saGetSetting(DB, 'rotp_reject_logged');
-        if (lastLogged !== ROTP_TEMPLATE) {
-          await saSetSetting(DB, 'rotp_reject_logged', ROTP_TEMPLATE);
-          await rotpLog(DB, '', '', 'send-failed', 'Template ' + ROTP_TEMPLATE + ' REJECTED: ' + result.rejectedReason);
+      if (errors[loc]) {
+        const lastErrAt = Number((await saGetSetting(DB, 'rotp_err_' + loc)) || 0);
+        if (Date.now() - lastErrAt > ROTP_ERR_REPEAT_MS) {
+          await saSetSetting(DB, 'rotp_err_' + loc, String(Date.now()));
+          await rotpLog(DB, loc, '', 'error', String(errors[loc]).slice(0, 200));
         }
       }
-      result.note = 'Template ' + ROTP_TEMPLATE + ' is ' + status + ' at Meta — will send once approved';
-      return json(result);
     }
-    const recipients = parseWaRecipients((await saGetSetting(DB, 'rotp_wa_recipients')) || ROTP_DEFAULT_RECIPIENTS);
-    // Fresh page token for this message — older links stop working.
-    const token = Array.from(crypto.getRandomValues(new Uint8Array(12)), b => b.toString(16).padStart(2, '0')).join('');
-    await saSetSetting(DB, 'rotp_token', token);
-    for (const to of recipients) {
-      try { await sendRotpWa(env, to, rotpDateLabel(), token); result.recipients.push({ to, ok: true }); }
-      catch (e) { result.recipients.push({ to, ok: false, error: e.message }); }
-    }
-    const okCount = result.recipients.filter(r => r.ok).length;
-    await saSetSetting(DB, 'rotp_unsent', okCount ? '' : '1');
-    await rotpLog(DB, '', cur.VLDD + ' / ' + cur.XDQP, okCount ? 'sent' : 'send-failed',
-      result.recipients.map(r => r.to + (r.ok ? ' ok' : ' ✗ ' + r.error)).join('; '));
-  } catch (e) {
-    await saSetSetting(DB, 'rotp_unsent', '1');
-    await rotpLog(DB, '', '', 'send-failed', e.message);
-    result.ok = false; result.error = e.message;
   }
-  return json(result);
+  return json({ ok: true, changed, otps: cur, note: 'Saved — WhatsApp goes daily at 1:00 PM' });
+}
+
+// India-time date key, e.g. "2026-12-14".
+function rotpTodayIST() {
+  return new Date(Date.now() + 5.5 * 3600 * 1000).toISOString().slice(0, 10);
+}
+
+// Cron: true from 1:00 PM to 2:29 PM IST (07:30–08:59 UTC) — the */15 ticks in
+// that window retry if the 1:00 PM send failed. Sent at most once per day.
+function rotpIsSendWindow(ts) {
+  const d = new Date(ts);
+  const h = d.getUTCHours(), m = d.getUTCMinutes();
+  return (h === 7 && m >= 30) || h === 8;
+}
+
+// Sends the daily "View details" link to all recipients, once per IST day.
+async function rotpDailySend(env) {
+  const DB = env.DB;
+  await ensureRotpTables(DB);
+  const today = rotpTodayIST();
+  if ((await saGetSetting(DB, 'rotp_daily_sent')) === today) return { skipped: 'already sent today' };
+  const status = await ensureRotpTemplate(env);
+  if (status !== 'APPROVED') {
+    await rotpLog(DB, '', '', 'send-failed', 'Template ' + ROTP_TEMPLATE + ' is ' + status);
+    return { error: 'template ' + status };
+  }
+  const recipients = parseWaRecipients((await saGetSetting(DB, 'rotp_wa_recipients')) || ROTP_DEFAULT_RECIPIENTS);
+  // Fresh page token for this message — older links stop working.
+  const token = Array.from(crypto.getRandomValues(new Uint8Array(12)), b => b.toString(16).padStart(2, '0')).join('');
+  await saSetSetting(DB, 'rotp_token', token);
+  const res = [];
+  for (const to of recipients) {
+    try { await sendRotpWa(env, to, rotpDateLabel(), token); res.push({ to, ok: true }); }
+    catch (e) { res.push({ to, ok: false, error: e.message }); }
+  }
+  const okCount = res.filter(r => r.ok).length;
+  if (okCount) await saSetSetting(DB, 'rotp_daily_sent', today);
+  const otpTxt = [];
+  for (const l of ROTP_LOCATIONS) otpTxt.push(l + ' ' + ((await saGetSetting(DB, 'rotp_last_' + l)) || '-'));
+  await rotpLog(DB, '', otpTxt.join(' / '), okCount ? 'sent' : 'send-failed', res.map(r => r.to + (r.ok ? ' ok' : ' ✗ ' + r.error)).join('; '));
+  return { sent: okCount, total: res.length };
 }
 
 // GET ?action=returnOtpView&k=<token> — for the /Return-OTP/ page opened from
@@ -7543,6 +7543,10 @@ export default {
     }
     // Stock Alert — WhatsApp out-of-stock alerts, only at 9 AM / 12 PM / 4 PM IST.
     // A slot key in sa_settings guards against running twice in one slot.
+    // Return OTP — one WhatsApp a day at 1:00 PM IST (retries until 2:29 PM).
+    if (rotpIsSendWindow(event.scheduledTime || Date.now())) {
+      ctx.waitUntil(rotpDailySend(env).catch(err => console.error('return otp daily:', err.message)));
+    }
     const waSlot = waSlotForTick(event.scheduledTime || Date.now());
     if (waSlot) {
       ctx.waitUntil((async () => {
