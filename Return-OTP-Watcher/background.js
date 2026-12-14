@@ -4,9 +4,10 @@
 // The Worker decides whether anything changed and sends the WhatsApp.
 
 const WORKER_URL = 'https://tomahawk-returns.naimuddin.workers.dev/?action=returnOtpSave';
-const SOURCES = {
-  VLDD: 'https://sellerflex.amazon.in/api/returns/otp',
-  XDQP: 'https://smarthub.amazon.in/api/returns/otp'
+// Each portal: OTP endpoint + today's arriving returns list.
+const PORTALS = {
+  VLDD: 'https://sellerflex.amazon.in',
+  XDQP: 'https://smarthub.amazon.in'
 };
 const ALARM = 'rotp-check';
 const EVERY_MIN = 15;
@@ -31,14 +32,26 @@ async function readOtp(url) {
   return text;
 }
 
+// Today's arriving returns: [{ trackingId, orderId, ... }]. Empty list on failure.
+async function readReturns(base) {
+  const res = await fetch(base + '/api/returns/tracking-ids', { credentials: 'include', cache: 'no-store' });
+  if (!res.ok) throw new Error('returns HTTP ' + res.status);
+  const data = await res.json();
+  if (!Array.isArray(data)) throw new Error('returns: unexpected reply');
+  return data.map(r => ({ trackingId: r.trackingId, orderId: r.orderId }));
+}
+
 async function runCheck(trigger) {
   const { otpKey } = await chrome.storage.local.get('otpKey');
-  const otps = {}, errors = {};
-  for (const [loc, url] of Object.entries(SOURCES)) {
-    try { otps[loc] = await readOtp(url); }
-    catch (e) { errors[loc] = e.message; }
+  const otps = {}, errors = {}, returns = {};
+  for (const [loc, base] of Object.entries(PORTALS)) {
+    try { otps[loc] = await readOtp(base + '/api/returns/otp'); }
+    catch (e) { errors[loc] = e.message; continue; }
+    try { returns[loc] = await readReturns(base); } catch (e) { /* OTP still useful without the list */ }
   }
-  const status = { at: new Date().toISOString(), trigger, otps, errors, worker: null };
+  const counts = {};
+  Object.keys(returns).forEach(loc => { counts[loc] = returns[loc].length; });
+  const status = { at: new Date().toISOString(), trigger, otps, errors, counts, worker: null };
   if (!otpKey) {
     status.worker = 'No key saved — open the extension and paste the key';
   } else {
@@ -46,13 +59,11 @@ async function runCheck(trigger) {
       const res = await fetch(WORKER_URL, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'X-Otp-Key': otpKey },
-        body: JSON.stringify({ action: 'returnOtpSave', otps, errors })
+        body: JSON.stringify({ action: 'returnOtpSave', otps, errors, returns })
       });
       const data = await res.json().catch(() => ({}));
       status.worker = data.ok
-        ? (data.note || (data.recipients && data.recipients.length
-            ? 'WhatsApp sent to ' + data.recipients.filter(r => r.ok).length + '/' + data.recipients.length
-            : 'Saved (no change)'))
+        ? (data.note || 'Saved')
         : ('Worker error: ' + (data.error || res.status));
     } catch (e) {
       status.worker = 'Worker unreachable: ' + e.message;

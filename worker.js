@@ -581,7 +581,19 @@ async function handleReturnOtpSave(body, request, env) {
       }
     }
   }
-  return json({ ok: true, changed, otps: cur, note: 'Saved — WhatsApp goes daily at 1:00 PM' });
+  // Today's arriving returns per location (from /api/returns/tracking-ids).
+  const returns = (body && body.returns) || {};
+  const counts = {};
+  for (const loc of ROTP_LOCATIONS) {
+    if (!Array.isArray(returns[loc])) continue;
+    const list = returns[loc].slice(0, 500).map(r => ({
+      t: String((r && r.trackingId) || '').slice(0, 30), o: String((r && r.orderId) || '').slice(0, 30)
+    }));
+    counts[loc] = list.length;
+    await saSetSetting(DB, 'rotp_returns_' + loc, JSON.stringify(list));
+    await saSetSetting(DB, 'rotp_returns_at_' + loc, new Date().toISOString());
+  }
+  return json({ ok: true, changed, otps: cur, counts, note: 'Saved — WhatsApp goes daily at 1:00 PM' });
 }
 
 // India-time date key, e.g. "2026-12-14".
@@ -598,11 +610,22 @@ function rotpIsSendWindow(ts) {
 }
 
 // Sends the daily "View details" link to all recipients, once per IST day.
-async function rotpDailySend(env) {
+async function rotpDailySend(env, ts) {
   const DB = env.DB;
   await ensureRotpTables(DB);
   const today = rotpTodayIST();
   if ((await saGetSetting(DB, 'rotp_daily_sent')) === today) return { skipped: 'already sent today' };
+  // Wait for fresh data (both portals read in the last 60 min). If the office
+  // PC never reports, send anyway on the last tick (2:15 PM) — the page then
+  // shows "not checked recently".
+  let fresh = true;
+  for (const loc of ROTP_LOCATIONS) {
+    const seen = Date.parse((await saGetSetting(DB, 'rotp_seen_at_' + loc)) || '') || 0;
+    if (Date.now() - seen > 60 * 60 * 1000) fresh = false;
+  }
+  const d = new Date(ts || Date.now());
+  const lastTick = d.getUTCHours() === 8 && d.getUTCMinutes() >= 45;
+  if (!fresh && !lastTick) return { waiting: 'OTP data not fresh yet' };
   const status = await ensureRotpTemplate(env);
   if (status !== 'APPROVED') {
     await rotpLog(DB, '', '', 'send-failed', 'Template ' + ROTP_TEMPLATE + ' is ' + status);
@@ -620,7 +643,10 @@ async function rotpDailySend(env) {
   const okCount = res.filter(r => r.ok).length;
   if (okCount) await saSetSetting(DB, 'rotp_daily_sent', today);
   const otpTxt = [];
-  for (const l of ROTP_LOCATIONS) otpTxt.push(l + ' ' + ((await saGetSetting(DB, 'rotp_last_' + l)) || '-'));
+  for (const l of ROTP_LOCATIONS) {
+    let n = 0; try { n = JSON.parse((await saGetSetting(DB, 'rotp_returns_' + l)) || '[]').length; } catch (e) {}
+    otpTxt.push(l + ' ' + ((await saGetSetting(DB, 'rotp_last_' + l)) || '-') + ' (' + n + ' returns)');
+  }
   await rotpLog(DB, '', otpTxt.join(' / '), okCount ? 'sent' : 'send-failed', res.map(r => r.to + (r.ok ? ' ok' : ' ✗ ' + r.error)).join('; '));
   return { sent: okCount, total: res.length };
 }
@@ -632,11 +658,14 @@ async function handleReturnOtpView(url, env) {
   const k = String(url.searchParams.get('k') || '');
   const want = (await saGetSetting(env.DB, 'rotp_token')) || '';
   if (!want || k.length < 16 || k !== want) return json({ ok: false, error: 'This link has expired. Open the latest WhatsApp message.' }, 403);
-  const out = { ok: true, otps: {}, updatedAt: {}, errors: {} };
+  const out = { ok: true, otps: {}, updatedAt: {}, seenAt: {}, errors: {}, returns: {}, returnsAt: {} };
   for (const loc of ROTP_LOCATIONS) {
     out.otps[loc] = (await saGetSetting(env.DB, 'rotp_last_' + loc)) || null;
     out.updatedAt[loc] = (await saGetSetting(env.DB, 'rotp_last_at_' + loc)) || null;
+    out.seenAt[loc] = (await saGetSetting(env.DB, 'rotp_seen_at_' + loc)) || null;
     out.errors[loc] = !!(await saGetSetting(env.DB, 'rotp_err_' + loc));
+    try { out.returns[loc] = JSON.parse((await saGetSetting(env.DB, 'rotp_returns_' + loc)) || '[]'); } catch (e) { out.returns[loc] = []; }
+    out.returnsAt[loc] = (await saGetSetting(env.DB, 'rotp_returns_at_' + loc)) || null;
   }
   return json(out);
 }
@@ -7545,7 +7574,7 @@ export default {
     // A slot key in sa_settings guards against running twice in one slot.
     // Return OTP — one WhatsApp a day at 1:00 PM IST (retries until 2:29 PM).
     if (rotpIsSendWindow(event.scheduledTime || Date.now())) {
-      ctx.waitUntil(rotpDailySend(env).catch(err => console.error('return otp daily:', err.message)));
+      ctx.waitUntil(rotpDailySend(env, event.scheduledTime).catch(err => console.error('return otp daily:', err.message)));
     }
     const waSlot = waSlotForTick(event.scheduledTime || Date.now());
     if (waSlot) {

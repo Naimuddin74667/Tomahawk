@@ -6,7 +6,8 @@ function render(st) {
   $('otps').innerHTML = ['VLDD', 'XDQP'].map(loc => {
     const otp = st.otps && st.otps[loc];
     const err = st.errors && st.errors[loc];
-    return '<div class="otp"><span>' + loc + '</span>' +
+    const n = st.counts && st.counts[loc] != null ? ' · ' + st.counts[loc] + ' returns' : '';
+    return '<div class="otp"><span>' + loc + n + '</span>' +
       (otp ? '<b>' + otp + '</b>' : '<span class="err">' + (err || '-') + '</span>') + '</div>';
   }).join('');
   $('worker').textContent = st.worker || '';
