@@ -1952,7 +1952,7 @@ const ACTION_TIERS = {
   // SK's UC script — gated by the X-Health-Token header inside each handler (like rsv_ucClaim).
   ccin_ucClaim: 'public', ccin_ucReport: 'public',
   // — CC outward gatepass (11-Dec-2026): Create GP on Approvals → SK's script makes the UC gatepass. —
-  ccGpList: 'viewer_read', ccGpCreate: 'manager_up', ccGpAdminBad: 'admin_only', ccGpLink: 'manager_up', ccGpManualDone: 'manager_up', ccGpRetry: 'manager_up', ccGpCancel: 'manager_up',
+  ccGpList: 'viewer_read', ccGpBadStock: 'viewer_read', ccGpCreate: 'manager_up', ccGpAdminBad: 'admin_only', ccGpLink: 'manager_up', ccGpManualDone: 'manager_up', ccGpRetry: 'manager_up', ccGpCancel: 'manager_up',
   ccgp_ucClaim: 'public', ccgp_ucReport: 'public',
   delhiveryApproveRefund: 'manager_up', // + handler allows only admins and 'shikhar' (always enforced)
   delhiveryMarkInProcess: 'manager_up', delhiveryCancelCase: 'admin_only',
@@ -2874,6 +2874,22 @@ export default {
 
         // ?pending=1 → outwards still needing a GP (with suggested SKU / Good-Bad) · ?done=1 → outwards with a GP
         // ?batch=CCG/… → that GP's lines · ?batches=1 → last 30 GPs
+        // 14-Dec-2026: BAD inventory across UC (all facilities) from the Supabase mirror — read-only
+        if (act === 'ccGpBadStock') {
+          try {
+            const base = env.SUPABASE_URL.replace(/\/$/, '') + '/rest/v1/uc_inventory_current?select=facility,sku,sku_name,bad_qty,synced_at&bad_qty=gt.0&order=bad_qty.desc';
+            const rows = [];
+            for (let from = 0; from < 10000; from += 1000) {
+              const r = await fetch(base + '&limit=1000&offset=' + from, { headers: supabaseHeaders(env) });
+              if (!r.ok) throw new Error('Supabase HTTP ' + r.status);
+              const page = await r.json(); rows.push(...page);
+              if (page.length < 1000) break;
+            }
+            const synced = rows.reduce((m, x) => (x.synced_at > m ? x.synced_at : m), '');
+            return json({ ok: true, rows, synced_at: synced || null });
+          } catch (e) { return json({ ok: false, error: e.message }, 502); }
+        }
+
         if (act === 'ccGpList') {
           const out = { ok: true };
           if (url.searchParams.get('pending')) {

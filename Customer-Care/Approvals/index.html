@@ -1312,7 +1312,7 @@ body.cc-fit .an-tbl.case-table td { padding-top: 4px; padding-bottom: 4px; verti
   <div class="ap-cards">
     <button class="ap-card on" data-v="po" data-tab="in" id="ap-po-card"><b id="ap-n-po">—</b><span>Pending PO</span></button>
     <button class="ap-card" data-v="pocomp" data-tab="in"><b id="ap-n-pocomp">—</b><span>Completed PO</span></button>
-    <button class="ap-card" data-v="badin" data-tab="in"><b id="ap-n-badin">—</b><span>Added to BAD</span></button>
+    <button class="ap-card" data-v="badstock" data-tab="in"><b id="ap-n-badqty">—</b><span id="ap-l-bad">BAD in UC</span></button>
     <button class="ap-card ap-hide" data-v="gp" data-tab="out"><b id="ap-n-gp">—</b><span>Pending GP</span></button>
     <button class="ap-card ap-hide" data-v="gpcomp" data-tab="out"><b id="ap-n-gpcomp">—</b><span>Completed GP</span></button>
     <button class="ap-card ap-hide" data-v="pending" data-tab="apr"><b id="ap-n-pending">—</b><span>Approval Pending</span></button>
@@ -1389,6 +1389,10 @@ body.cc-fit .an-tbl.case-table td { padding-top: 4px; padding-bottom: 4px; verti
   </div>
   <div class="panel an-sec">
     <div class="panel-head-row"><div class="panel-title" id="ap-title">Pending PO</div><button class="an-csv" id="ap-pdf">Download PDF</button></div>
+    <div id="ap-badbar" style="display:none;margin:-6px 0 12px;font-size:12.5px;color:var(--text2)">
+      <span id="ap-badsum"></span>
+      <span style="display:inline-flex;gap:6px;margin-left:14px;vertical-align:middle"><button class="an-csv" data-bv="badstock">BAD stock</button><button class="an-csv" data-bv="badin">CCB entries (<span id="ap-n-badin">0</span>)</button></span>
+    </div>
     <div id="ap-list" class="table-wrap"></div>
     <div class="pager" id="pager">
       <button class="pager-btn" id="pager-prev">&#8592; Prev</button>
@@ -1440,7 +1444,7 @@ body.cc-fit .an-tbl.case-table td { padding-top: 4px; padding-bottom: 4px; verti
 // ("Generate Approval"); PDF here re-downloads a sheet via the Dashboard.
 // ══════════════════════════════════════════════════════════════════
 (function () {
-  var view = 'po', rows = { po: [], pocomp: [], badin: [], gp: [], gpcomp: [], pending: [], approved: [] }, all = [], page = 1, PAGE_SIZE = 10, cutLabel = '', batch = '';
+  var view = 'po', rows = { po: [], pocomp: [], badin: [], badstock: [], gp: [], gpcomp: [], pending: [], approved: [] }, all = [], page = 1, PAGE_SIZE = 10, cutLabel = '', batch = '';
   function ts(v) { if (!v) return null; var t = Date.parse(String(v).replace(' ', 'T') + (/Z|[+-]\d\d:?\d\d$/.test(v) ? '' : 'Z')); return isNaN(t) ? null : t; }
   function esc(s) { return String(s == null ? '' : s).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); }
   function when(t) { return t == null ? '—' : new Date(t).toLocaleString('en-IN', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Kolkata' }); }
@@ -1741,10 +1745,10 @@ body.cc-fit .an-tbl.case-table td { padding-top: 4px; padding-bottom: 4px; verti
   }
   var openApr = {}, openGp = {};   // approval nos. / gatepasses expanded in their lists   // approval nos. expanded in the Approved list
   // Tabs (11-Dec-2026): which tab each card belongs to, and the card a tab opens on
-  var TAB_OF = { po: 'in', pocomp: 'in', badin: 'in', gp: 'out', gpcomp: 'out', pending: 'apr', approved: 'apr' };
+  var TAB_OF = { po: 'in', pocomp: 'in', badin: 'in', badstock: 'in', gp: 'out', gpcomp: 'out', pending: 'apr', approved: 'apr' };
   var TAB_DEFAULT = { in: 'po', out: 'gp', apr: 'pending' };
-  var TITLES = { po: 'Pending PO', pocomp: 'Completed PO', badin: 'Added to BAD (direct, no PO)', gp: 'Pending GP', gpcomp: 'Completed GP', pending: 'Approval Pending', approved: 'Approved' };
-  var EMPTY = { po: 'Nothing pending — every Good unit is on a PO (Bad units go straight to BAD).', pocomp: 'No purchase orders yet.', badin: 'No Bad units yet — they appear here as soon as they are marked Received.', gp: 'Nothing pending — every outward has a gatepass.',
+  var TITLES = { po: 'Pending PO', pocomp: 'Completed PO', badin: 'Added to BAD (direct, no PO)', badstock: 'BAD inventory in UC', gp: 'Pending GP', gpcomp: 'Completed GP', pending: 'Approval Pending', approved: 'Approved' };
+  var EMPTY = { badstock: 'No BAD stock in UC (or the stock list could not be loaded).', po: 'Nothing pending — every Good unit is on a PO (Bad units go straight to BAD).', pocomp: 'No purchase orders yet.', badin: 'No Bad units yet — they appear here as soon as they are marked Received.', gp: 'Nothing pending — every outward has a gatepass.',
     gpcomp: 'No gatepasses yet.', pending: 'Nothing pending — every outward is approved.', approved: 'Nothing approved yet.' };
   function cols() {
     if (view === 'approved') {
@@ -1758,6 +1762,13 @@ body.cc-fit .an-tbl.case-table td { padding-top: 4px; padding-bottom: 4px; verti
         .map(function (c, i) { c.w = [18, 22, 9, 25, 9, 9, 8][i]; return c; });
     }
     var canEdit = window.TM_ROLE === 'admin' || window.TM_ROLE === 'manager';
+    if (view === 'badstock') {
+      return [['SKU', function (x) { return '<b>' + esc(x.sku) + '</b>'; }, 'sku'],
+        ['Name', function (x) { return esc(x.sku_name || '—'); }, 'sku_name'],
+        ['Facility', function (x) { return esc(x.facility || '—'); }, 'facility'],
+        ['BAD qty', function (x) { return esc(x.bad_qty); }, null, 1]]
+        .map(function (c, i) { c.w = [30, 46, 12, 12][i]; return c; });
+    }
     if (view === 'pocomp' || view === 'badin') {
       var PST = { queued: ['Waiting for UC push', 'amber'], pushing: ['Being pushed to UC', 'amber'], partial: ['PO + GRN done — putaway pending', 'amber'], pushed: ['Done in UC', 'green'], failed: ['UC push failed', 'red'] };
       return [['PO No.', function (b) { return '<b>' + esc(b.batch_no) + '</b>'; }, 'batch_no'],
@@ -1866,7 +1877,10 @@ body.cc-fit .an-tbl.case-table td { padding-top: 4px; padding-bottom: 4px; verti
     document.querySelectorAll('.ap-tab').forEach(function (t) { t.classList.toggle('on', t.dataset.tab === tab); });
     document.querySelectorAll('.ap-cards [data-tab]').forEach(function (el) { el.classList.toggle('ap-hide', el.dataset.tab !== tab); });
     document.getElementById('ap-batch').style.display = tab === 'apr' ? '' : 'none';   // day filter is for approvals
-    document.querySelectorAll('.ap-card[data-v]').forEach(function (c) { c.classList.toggle('on', c.dataset.v === view); });
+    document.querySelectorAll('.ap-card[data-v]').forEach(function (c) { c.classList.toggle('on', c.dataset.v === view || (view === 'badin' && c.dataset.v === 'badstock')); });
+    var isBad = view === 'badstock' || view === 'badin';
+    document.getElementById('ap-badbar').style.display = isBad ? '' : 'none';
+    document.querySelectorAll('[data-bv]').forEach(function (b) { b.style.borderColor = b.dataset.bv === view ? 'var(--hero)' : ''; b.style.color = b.dataset.bv === view ? 'var(--hero)' : ''; });
     document.getElementById('ap-title').textContent = TITLES[view];
     document.getElementById('ap-pdf').textContent = tab === 'in' ? 'Purchase orders' : tab === 'out' ? 'Gatepasses' : 'Download PDF';
     var all = rows[view], C = cols(), total = all.length, totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
@@ -1936,6 +1950,27 @@ body.cc-fit .an-tbl.case-table td { padding-top: 4px; padding-bottom: 4px; verti
   }
 
   document.querySelectorAll('.ap-card[data-v]').forEach(function (c) { c.addEventListener('click', function () { view = c.dataset.v; page = 1; show(); }); });
+  document.querySelectorAll('[data-bv]').forEach(function (b) { b.addEventListener('click', function () { view = b.dataset.bv; page = 1; show(); }); });
+  // BAD inventory across UC (14-Dec-2026) — Supabase mirror via the Worker, refreshed every minute
+  async function loadBad() {
+    var s = window.TM_getSession() || {};
+    var r = await fetch(window.TM_WORKER + '?action=ccGpBadStock', { headers: { 'X-Tomahawk-Session': s.token || '' } }).then(function (x) { return x.json(); }).catch(function () { return null; });
+    if (!r || !r.ok) { document.getElementById('ap-badsum').textContent = 'BAD stock could not be loaded'; return; }
+    rows.badstock = r.rows || [];
+    var fac = {}, skus = {}, qty = 0;
+    rows.badstock.forEach(function (x) { var q = Number(x.bad_qty) || 0; qty += q; skus[x.sku] = 1; var f = fac[x.facility] || (fac[x.facility] = { s: 0, q: 0 }); f.s++; f.q += q; });
+    var nSku = Object.keys(skus).length;
+    document.getElementById('ap-n-badqty').textContent = qty;
+    document.getElementById('ap-l-bad').textContent = 'BAD in UC \u00b7 ' + nSku + ' SKUs';
+    document.getElementById('ap-badsum').innerHTML = '<b style="color:var(--text)">BAD inventory in UC: ' + nSku + ' SKUs \u00b7 ' + qty + ' qty</b>' +
+      (Object.keys(fac).length ? ' (' + Object.keys(fac).sort().map(function (k) { return esc(k) + ' ' + fac[k].s + ' / ' + fac[k].q; }).join(' \u00b7 ') + ')' : '') +
+      (r.synced_at ? ' \u00b7 synced ' + when(ts(String(r.synced_at).replace(/\+00$/, 'Z'))) : '');
+    if (view === 'badstock') show();
+  }
+  (function badStart() {
+    if (!(window.TM_getSession && window.TM_getSession())) return setTimeout(badStart, 100);
+    loadBad(); setInterval(loadBad, 60000);
+  })();
   document.getElementById('pager-prev').addEventListener('click', function () { page--; show(); });
   document.getElementById('pager-next').addEventListener('click', function () { page++; show(); });
   document.getElementById('ap-pdf').addEventListener('click', downloadPdf);
