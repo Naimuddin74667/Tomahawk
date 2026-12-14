@@ -2733,6 +2733,25 @@ function fbaPackSections(s) {
   return [secs.G4, secs.E3];
 }
 
+// Total boxes for the Pack Sheet = the same count the Box Label button prints
+// (X-Box-Count from SK's box-label link). Only the header is read — the PDF
+// body is cancelled. Cached per shipment; null if it can't be read in 25 s.
+var _fbaBoxCount = {};
+function fbaBoxCountFor(shipmentId) {
+  if (_fbaBoxCount[shipmentId] != null) return Promise.resolve(_fbaBoxCount[shipmentId]);
+  var ctl = window.AbortController ? new AbortController() : null;
+  var timer = setTimeout(function () { if (ctl) ctl.abort(); }, 25000);
+  return fetch(getWorkerBase() + '/?action=fbaBoxLabels&countOnly=1&shipmentId=' + encodeURIComponent(shipmentId), ctl ? { signal: ctl.signal } : {})
+    .then(function (r) {
+      clearTimeout(timer);
+      var n = parseInt(r.headers.get('X-Box-Count') || '', 10);
+      try { if (r.body && r.body.cancel) r.body.cancel(); } catch (e) {}
+      if (n > 0) { _fbaBoxCount[shipmentId] = n; return n; }
+      return null;
+    })
+    .catch(function () { clearTimeout(timer); return null; });
+}
+
 function fbaPackSheet(shipmentId) {
   var s = _fbaRows.find(function (r) { return r.shipment_id === shipmentId; });
   if (!s) return;
@@ -2743,6 +2762,7 @@ function fbaPackSheet(shipmentId) {
   function go() {
     var logo;
     fbaLoadScript(FBA_JSPDF_URL, 'jspdf').then(fbaLogoPng).then(function (l) { logo = l; return fbaPackImages(s); })
+      .then(function (imgs) { return fbaBoxCountFor(s.shipment_id).then(function (bc) { s._boxCount = bc; return imgs; }); })
       .then(function (imgs) { fbaBuildPackPdf(s, sections, logo, imgs); })
       .catch(function (e) { toast(e.message, 'err'); });
   }
@@ -2863,10 +2883,11 @@ function fbaBuildPackPdf(s, sections, logo, imgs) {
   // Info strip: light amber band with an amber bar on the left
   doc.setFillColor(255, 245, 222); doc.rect(M, y - 2.5, CW, 16, 'F');
   doc.setFillColor(247, 166, 0); doc.rect(M, y - 2.5, 1.6, 16, 'F');
-  [['FBA Shipment ID', s.shipment_id], ['Appt. ID', apptId], ['Appt. Date', appt], ['Dest. FC', s.destination_fc || '—'], ['Total Units', n(s._shipped || 0)]]
+  var boxTotal = Number(s._boxCount || s.box_count) || 0;
+  [['Appt. ID', apptId], ['Appt. Date', appt], ['Dest. FC', s.destination_fc || '—'], ['Total Boxes', boxTotal ? n(boxTotal) : '—'], ['Total Units', n(s._shipped || 0)]]
     .forEach(function (f, k) {
       // column widths sized to the values (long IDs first) so nothing gets cut
-      var HW = [47, 44, 38, 24, 28], fx = M + 4 + HW.slice(0, k).reduce(function (a, b) { return a + b; }, 0);
+      var HW = [44, 44, 30, 32, 30], fx = M + 4 + HW.slice(0, k).reduce(function (a, b) { return a + b; }, 0);
       lab(f[0], fx, y + 3); T(f[1], fx, y + 10, 13.5, true);
     });
   y += 19;
@@ -3018,8 +3039,8 @@ function fbaBuildPackPdf(s, sections, logo, imgs) {
   doc.setLineWidth(0.2); doc.setDrawColor(0);
   T('SHIPMENT TOTAL', M + 2, y + 6.6, 11, true);
   T('Units:', M + 62, y + 6.6, 10, false); T(n(s._shipped || totUnits), M + 75, y + 6.6, 11, true);
-  T('Total boxes (as on Amazon):', M + 105, y + 6.6, 10, false);
-  if (Number(s.box_count) > 0) T(n(s.box_count), M + 155, y + 6.6, 11, true);
+  T('Total boxes:', M + 132, y + 6.6, 10, false);
+  if (boxTotal) T(n(boxTotal), M + 155, y + 6.6, 11, true);
   else doc.line(M + 155, y + 7.2, M + 178, y + 7.2);
   y += 14;
   if (y + 2 > BOTTOM) newPage();

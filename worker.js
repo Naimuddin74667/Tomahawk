@@ -16296,6 +16296,8 @@ async function fbaBoxLabelsProxy(env, url, kind) {  // kind: undefined = box lab
     : (env.SK_FBA_LABELS_URL || 'https://team.tomahawk.tools/uc/g4-gatepasses/fba-box-labels');
   let target = base + '?shipmentId=' + encodeURIComponent(sid);
   if (!isItem && boxes > 0 && boxes < 1000) target += '&boxes=' + boxes;
+  // Pack Sheet only needs the box count (X-Box-Count) — tell SK so it can skip the PDF if supported
+  if (!isItem && url.searchParams.get('countOnly') === '1') target += '&countOnly=1';
   if (isItem && sku) target += '&sku=' + encodeURIComponent(sku) + (qty > 0 ? '&qty=' + qty : '');
   // Product labels: format=single (50x25mm thermal, default) or a4 (A4 sheet)
   if (isItem && url.searchParams.get('format') === 'a4') target += '&format=a4';
