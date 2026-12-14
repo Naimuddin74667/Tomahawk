@@ -1922,7 +1922,7 @@ const ACTION_TIERS = {
   // SK's UC script — gated by the X-Health-Token header inside each handler (like rsv_ucClaim).
   ccin_ucClaim: 'public', ccin_ucReport: 'public',
   // — CC outward gatepass (11-Dec-2026): Create GP on Approvals → SK's script makes the UC gatepass. —
-  ccGpList: 'viewer_read', ccGpCreate: 'manager_up', ccGpLink: 'manager_up', ccGpManualDone: 'manager_up', ccGpRetry: 'manager_up',
+  ccGpList: 'viewer_read', ccGpCreate: 'manager_up', ccGpAdminBad: 'admin_only', ccGpLink: 'manager_up', ccGpManualDone: 'manager_up', ccGpRetry: 'manager_up',
   ccgp_ucClaim: 'public', ccgp_ucReport: 'public',
   delhiveryApproveRefund: 'manager_up', // + handler allows only admins and 'shikhar' (always enforced)
   delhiveryMarkInProcess: 'manager_up', delhiveryCancelCase: 'admin_only',
@@ -2891,6 +2891,39 @@ export default {
           if (/^not needed$/i.test(gp) && !/^(FOC|Spare part)$/.test(p.case_type)) return json({ ok: false, error: '"Not needed" is only for FOC / spare parts' }, 400);
           await env.DB.prepare("UPDATE delhivery_orders SET gatepass_no = ? WHERE id = ? AND COALESCE(TRIM(gatepass_no), '') = ''").bind(/^not needed$/i.test(gp) ? 'Not needed' : gp, id).run();
           return json({ ok: true });
+        }
+
+        // 14-Dec-2026 (admin only): old Repair whose returned unit was never inwarded (received before the
+        // Received → Good/Bad box existed) → put it in BAD from here, skipping the Received check.
+        //   mode 'uc'   → its own CCB batch, SK's script adds it into E3 BAD (same as Received → Bad)
+        //   mode 'hand' → admin already added it in UC by hand → CCB batch marked done straight away
+        if (act === 'ccGpAdminBad') {
+          const id = parseInt(b.row_id, 10), u = await who(), mode = b.mode === 'hand' ? 'hand' : 'uc';
+          const p = (await ccGpPendingRows(env.DB)).filter(r => r.row_id === id)[0];
+          if (!p) return json({ ok: false, error: 'This outward is not waiting for a GP' }, 409);
+          if (!/Repair/.test(p.case_type)) return json({ ok: false, error: 'Only for Repair outwards' }, 400);
+          if (p.po_no) return json({ ok: false, error: 'Returned unit is already inwarded (' + p.po_no + ')' }, 409);
+          const sku = String(b.uc_sku || '').trim().slice(0, 120);
+          if (!sku) return json({ ok: false, error: 'UC SKU required' }, 400);
+          const notSimple = await ccInwardNotSimple(env, [sku]);
+          if (notSimple.length) return json({ ok: false, error: '"' + sku + '" is not an enabled simple UC SKU — use the single SKU, not a bundle / combo.' }, 400);
+          const qty = Math.max(1, Math.min(50, parseInt(b.qty, 10) || 1));
+          const key = p.claim_id || p.order_id, oid = 'ADMBAD-' + key;
+          await env.DB.prepare(
+            "INSERT INTO cc_inward_items (order_id, claim_id, case_type, uc_sku, qty, inv_type, added_by) VALUES (?, ?, 'Repair', ?, ?, 'BAD', ?) " +
+            "ON CONFLICT(order_id) DO UPDATE SET uc_sku = excluded.uc_sku, qty = excluded.qty, added_by = excluded.added_by WHERE cc_inward_items.batch_no IS NULL"
+          ).bind(oid, key, sku, qty, u + ' (admin)').run();
+          const no = await ccInwardBadBatch(env, oid, u + ' (admin)');
+          if (!no) return json({ ok: false, error: 'Could not make the CCB entry — try again' }, 500);
+          if (mode === 'hand') {
+            await env.DB.prepare(
+              "UPDATE cc_inward_batches SET uc_status = 'pushed', uc_pushed_at = datetime('now'), mode = 'bad_hand', " +
+              "uc_message = 'Added to BAD by hand in UC by ' || ? || ' (admin)' WHERE batch_no = ?"
+            ).bind(u, no).run();
+          } else {
+            await env.DB.prepare("UPDATE cc_inward_batches SET uc_message = 'Sent by ' || ? || ' (admin, old unit)' WHERE batch_no = ?").bind(u, no).run();
+          }
+          return json({ ok: true, batch_no: no, mode });
         }
 
         // Failed / partial GP finished by hand in UC → mark done and save the UC GP code on its outwards.

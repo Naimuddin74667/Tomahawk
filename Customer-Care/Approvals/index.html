@@ -1364,6 +1364,28 @@ body.cc-fit .an-tbl.case-table td { padding-top: 4px; padding-bottom: 4px; verti
       <div class="cw-foot" id="gp-foot"></div>
     </div>
   </div>
+  <!-- Add to BAD (14-Dec-2026, admin only): old Repair units received before the Received → Bad box -->
+  <div class="modal-backdrop" id="ab-modal" hidden>
+    <div class="modal" style="max-width:460px">
+      <div class="modal-head">
+        <div><div class="modal-title">Add to BAD · <span id="ab-req"></span></div><div class="modal-sub">Admin only · for an old Repair whose returned unit was never inwarded</div></div>
+        <button class="modal-close" id="ab-close" title="Close">&#10005;</button>
+      </div>
+      <table class="cw-tbl"><tbody>
+        <tr><td style="width:90px">UC SKU</td><td><input type="text" id="ab-sku" placeholder="Single (simple) UC SKU"></td></tr>
+        <tr><td>Qty</td><td><input type="text" inputmode="numeric" id="ab-qty" style="width:80px"></td></tr>
+      </tbody></table>
+      <div style="font-size:12px;color:var(--text2);margin-top:10px">
+        <b>Send to UC</b> — SK’s script adds it into E3 BAD (CCB entry), usually 1–2 min.<br>
+        <b>Already in BAD</b> — you added it in Uniware by hand; it’s just marked done.
+      </div>
+      <div class="cw-foot">
+        <span style="flex:1"></span>
+        <button class="btn-confirm-no" id="ab-hand">Already in BAD (added by hand)</button>
+        <button class="btn-confirm-yes" id="ab-uc">Send to UC</button>
+      </div>
+    </div>
+  </div>
   <div class="panel an-sec">
     <div class="panel-head-row"><div class="panel-title" id="ap-title">Pending PO</div><button class="an-csv" id="ap-pdf">Download PDF</button></div>
     <div id="ap-list" class="table-wrap"></div>
@@ -1766,8 +1788,13 @@ body.cc-fit .an-tbl.case-table td { padding-top: 4px; padding-bottom: 4px; verti
         ['Condition', function (o) { return o.inv_type === 'BAD' ? '<b style="color:#dc2626">Bad</b>' : '<b style="color:var(--green)">Good</b>'; }, null],
         ['Booked', function (o) { return when(ts(o.out_at)); }, null],
         ['Status', function (o) { return o.ready ? 'Ready for GP' : '<span class="gp-wait">' + esc(o.wait) + '</span>'; }, 'wait'],
-        ['', function (o) { return canEdit ? '<button class="an-csv gp-link" data-id="' + o.row_id + '" data-type="' + esc(o.case_type) + '" data-req="' + esc(o.claim_id || o.order_id) + '" title="GP already made by hand in UC">Link GP</button>' : ''; }, null, 1]]
-        .map(function (c, i) { c.w = [12, 14, 11, 19, 5, 7, 10, 14, 8][i]; return c; });
+        ['', function (o) {
+          var h = canEdit ? '<button class="an-csv gp-link" data-id="' + o.row_id + '" data-type="' + esc(o.case_type) + '" data-req="' + esc(o.claim_id || o.order_id) + '" title="GP already made by hand in UC">Link GP</button>' : '';
+          // 14-Dec-2026 admin only: old Repair never inwarded → put its unit in BAD from here
+          if (window.TM_ROLE === 'admin' && /Repair/.test(o.case_type) && !o.po_no)
+            h += ' <button class="an-csv gp-addbad" data-id="' + o.row_id + '" data-req="' + esc(o.claim_id || o.order_id) + '" data-sku="' + esc(o.booked_sku || '') + '" data-qty="' + esc(o.booked_qty || 1) + '" title="Admin: add this returned unit to E3 BAD">Add to BAD</button>';
+          return h; }, null, 1]]
+        .map(function (c, i) { c.w = [12, 13, 10, 18, 4, 6, 9, 14, 14][i]; return c; });
     }
     if (view === 'gpcomp') {
       var GST = window.CC_GP_ST || {};
@@ -2372,6 +2399,30 @@ body.cc-fit .an-tbl.case-table td { padding-top: 4px; padding-bottom: 4px; verti
     if (!r || !r.ok) { alert('Not linked: ' + ((r && r.error) || 'failed')); return; }
     load();
   });
+  // "Add to BAD" (admin) on a Pending GP Repair row
+  var abModal = document.getElementById('ab-modal'), abRow = null;
+  document.getElementById('ap-list').addEventListener('click', function (e) {
+    var x = e.target.closest('.gp-addbad'); if (!x) return;
+    abRow = x.dataset.id;
+    document.getElementById('ab-req').textContent = x.dataset.req;
+    document.getElementById('ab-sku').value = x.dataset.sku || '';
+    document.getElementById('ab-qty').value = x.dataset.qty || '1';
+    abModal.hidden = false;
+  });
+  async function addBad(mode, btn) {
+    var sku = document.getElementById('ab-sku').value.trim(), qty = parseInt(document.getElementById('ab-qty').value, 10) || 1;
+    if (!sku) { alert('Type the UC SKU.'); return; }
+    if (mode === 'hand' && !confirm('Is ' + sku + ' × ' + qty + ' already added to E3 BAD in Uniware?\n\nNothing will be sent to UC.')) return;
+    btn.disabled = true;
+    var r = await post('ccGpAdminBad', { row_id: Number(abRow), uc_sku: sku, qty: qty, mode: mode }).catch(function (e) { return { error: e.message }; });
+    btn.disabled = false;
+    if (!r || !r.ok) { alert('Not added: ' + ((r && r.error) || 'failed')); return; }
+    abModal.hidden = true; await load();
+    alert(r.batch_no + (mode === 'hand' ? ' — marked as added to BAD. The Repair is ready for its GP.' : ' — sent to UC. The Repair becomes ready once SK’s script adds it (1–2 min).'));
+  }
+  document.getElementById('ab-uc').addEventListener('click', function () { addBad('uc', this); });
+  document.getElementById('ab-hand').addEventListener('click', function () { addBad('hand', this); });
+  document.getElementById('ab-close').addEventListener('click', function () { abModal.hidden = true; });
   window.CC_GP_open = open;
   window.CC_GP_reprint = reprint;
   document.getElementById('ap-gp-create').addEventListener('click', function () { open('pending'); });
