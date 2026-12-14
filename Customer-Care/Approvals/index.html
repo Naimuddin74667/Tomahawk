@@ -2025,7 +2025,10 @@ body.cc-fit .an-tbl.case-table td { padding-top: 4px; padding-bottom: 4px; verti
   //   GP = its UC gatepass (made on the Outward / Gatepass tab, or linked there) → o.gatepass_no
   //   PO = the PO of its returned unit (Inward / Purchase Order tab) → o.cc_inward_po
   // An outward missing either shows Pending GP / Pending PO and can't be ticked yet.
-  function cwSelected() { return CW.rows.filter(function (o) { return CW.sel[o.id] && !missing(o).length; }); }
+  // 14-Dec-2026: Admin may approve rows still waiting for PO / GP (they print as Pending on the sheet)
+  function isAdm() { return window.TM_ROLE === 'admin'; }
+  function tickable(o) { return isAdm() || !missing(o).length; }
+  function cwSelected() { return CW.rows.filter(function (o) { return CW.sel[o.id] && tickable(o); }); }
   var STEP_NAMES = { select: 'Select outwards', review: 'Review' };
   function cwSteps() { return ['select']; }   // one step only (14-Dec-2026): tick → Create Approval
   function d(o) { return { gp: String(o.gatepass_no || '').trim(), pa: String(o.cc_inward_po || o.putaway_no || '').trim() }; }
@@ -2053,7 +2056,7 @@ body.cc-fit .an-tbl.case-table td { padding-top: 4px; padding-bottom: 4px; verti
       document.getElementById('cw-sub').textContent = 'All pending outwards · PO and GP fetched by Request ID';
       if (!CW.rows.length) { cwBody.innerHTML = '<p>No outwards waiting for approval.</p>'; cwButtons(); return; }
       var dr = draftInfo && draftInfo.data, ids = CW.rows.map(function (o) { return String(o.id); });
-      CW.rows.forEach(function (o) { if (!missing(o).length) CW.sel[o.id] = true; });
+      CW.rows.forEach(function (o) { if (tickable(o)) CW.sel[o.id] = true; });
     } catch (e) { cwBody.innerHTML = '<p style="color:#dc2626">Couldn’t load: ' + esc(e.message) + '</p>'; return; }
     cwRender();
   }
@@ -2066,11 +2069,11 @@ body.cc-fit .an-tbl.case-table td { padding-top: 4px; padding-bottom: 4px; verti
       return '<span class="cw-step' + (i === CW.step ? ' on' : i < CW.step ? ' done' : '') + '">' + (i + 1) + '. ' + STEP_NAMES[k] + '</span>'; }).join('');
     var html = '', head = '<th>Request / Customer</th><th>Type</th><th>UC SKU</th><th>PO</th><th>Gatepass</th>';
     if (key === 'select') {
-      var ok = CW.rows.filter(function (o) { return !missing(o).length; }), n = cwSelected().length, wait = CW.rows.length - ok.length;
+      var ok = CW.rows.filter(tickable), n = cwSelected().length, wait = CW.rows.filter(function (o) { return missing(o).length; }).length;
       html = '<div class="cw-all"><label><input type="checkbox" id="cw-selall"' + (n && n === ok.length ? ' checked' : '') + '> Select all</label><span>' + n + ' of ' + ok.length + ' ready ticked' +
-        (wait ? ' · ' + wait + ' waiting for PO / GP (do them on the Inward and Outward tabs)' : '') + '</span></div>' +
+        (wait ? ' · ' + wait + ' waiting for PO / GP' + (isAdm() ? ' — Admin can approve them anyway (shown as Pending)' : ' (do them on the Inward and Outward tabs)') : '') + '</span></div>' +
         '<div class="cw-scroll"><table class="cw-tbl"><thead><tr><th style="width:34px"></th>' + head + '<th>Booked</th></tr></thead><tbody>' +
-        CW.rows.map(function (o) { var m = missing(o).length;
+        CW.rows.map(function (o) { var m = !tickable(o);
           return '<tr' + (m ? ' style="opacity:.75"' : '') + '><td><input type="checkbox" class="cw-sel" data-id="' + o.id + '"' + (CW.sel[o.id] && !m ? ' checked' : '') + (m ? ' disabled' : '') + '></td>' +
             rowHead(o) + nos(o) + '<td>' + when(ts(o.out_at || o.created_at)) + '</td></tr>'; }).join('') +
         '</tbody></table></div>';
@@ -2088,7 +2091,7 @@ body.cc-fit .an-tbl.case-table td { padding-top: 4px; padding-bottom: 4px; verti
   function cwBind() {
     cwBody.querySelectorAll('.cw-sel').forEach(function (c) { c.addEventListener('change', function () { CW.sel[c.dataset.id] = c.checked; cwRender(); }); });
     var all = document.getElementById('cw-selall');
-    if (all) all.addEventListener('change', function () { CW.rows.forEach(function (o) { if (!missing(o).length) CW.sel[o.id] = all.checked; }); cwRender(); });
+    if (all) all.addEventListener('change', function () { CW.rows.forEach(function (o) { if (tickable(o)) CW.sel[o.id] = all.checked; }); cwRender(); });
   }
   function cwButtons() {
     var empty = !CW.rows.length, n = empty ? 0 : cwSelected().length;
