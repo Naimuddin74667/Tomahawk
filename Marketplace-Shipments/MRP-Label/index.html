@@ -100,14 +100,26 @@ try { if (localStorage.getItem('tm_theme') === 'dark') document.documentElement.
     border-radius: var(--radius-lg); padding: 16px;
   }
   .panel label.title { display: block; font-weight: 600; margin-bottom: 8px; }
-  textarea {
-    width: 100%; min-height: 340px; resize: vertical;
-    font: 13px/1.55 Consolas, "Courier New", monospace;
+  .form { display: grid; gap: 12px; }
+  .form label { font-size: 13px; color: var(--text-secondary); display: block; font-weight: 500; }
+  .form input {
+    width: 100%; margin-top: 4px; padding: 9px 11px; font: inherit; font-size: 15px;
     color: var(--text-primary); background: var(--bg-base);
-    border: 1px solid var(--border-default); border-radius: var(--radius-md); padding: 10px;
+    border: 1px solid var(--border-default); border-radius: var(--radius-md);
   }
-  textarea::placeholder { color: var(--text-muted); }
-  textarea:focus, input:focus, button:focus-visible, a:focus-visible {
+  .form input.err { border-color: var(--danger); background: var(--danger-dim); }
+  .form .two { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  #f-commodity { text-transform: uppercase; }
+  /* no up/down spin arrows on number boxes */
+  input[type=number]::-webkit-outer-spin-button,
+  input[type=number]::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
+  input[type=number] { -moz-appearance: textfield; appearance: textfield; }
+  .sub { font-weight: 600; margin: 4px 0 8px; color: var(--text-secondary); font-size: 13px; }
+  .draft { margin-bottom: 22px; }
+  .card .row { margin-top: 10px; }
+  .card .lbl { font-weight: 600; margin-bottom: 8px; }
+  .card.editing { border-color: var(--accent); }
+  input:focus, button:focus-visible, a:focus-visible {
     outline: 2px solid var(--accent); outline-offset: 1px;
   }
   [hidden] { display: none !important; }
@@ -438,34 +450,39 @@ button { background: var(--hero) !important; color: #181818 !important; border-c
 
 <div class="intro">
   <h1>MRP Label</h1>
-  <p>Paste the label text, check the preview, download a 150 &times; 75 mm PDF.</p>
+  <p>Fill the details, add the label, download a 150 &times; 75 mm PDF.</p>
 </div>
 
 <main>
   <section class="panel">
-    <label class="title" for="src">Label text</label>
-    <textarea id="src" spellcheck="false" placeholder="Commodity: HANDSAW
-Model: 738-24
-MRP Rs. 499/-(inclusive of all taxes)
-Date of Manufacture: July-26
-Imported By&quot;Industrial Tools Corporation
-E,3,Parasnath complex,Valpada,Bhiwandi-421302
-District Thane,Maharashtra
-Country of Origin:P.R.C
-For Consumer Complaints write to the manager at
-the above address OR Call us on+9189289415 Or
-email us at care@bullet.co.in"></textarea>
-    <div class="row">
-      <button id="clear" class="ghost" type="button">Clear</button>
-    </div>
-    <p class="note">You can paste several labels one after another. Each new "Commodity:" line starts a new label.</p>
+    <label class="title" id="formTitle">New label</label>
+    <form class="form" id="form" autocomplete="off">
+      <label>Commodity<input id="f-commodity" placeholder="HANDSAW"></label>
+      <label>Model<input id="f-model" placeholder="738-24"></label>
+      <label>MRP (Rs.)<input id="f-mrp" type="number" inputmode="decimal" min="0" step="any" placeholder="499"></label>
+      <div class="two">
+        <label>Date of Manufacture<input id="f-date" placeholder="July-26"></label>
+        <label>Country of Origin<input id="f-country" placeholder="P.R.C"></label>
+      </div>
+      <div class="msg" id="formMsg" hidden></div>
+      <div class="row" style="margin-top:2px">
+        <button id="add" type="submit">Add label</button>
+        <button id="cancelEdit" class="ghost" type="button" hidden>Cancel edit</button>
+      </div>
+    </form>
+    <p class="note">Imported By, address and complaint lines are fixed and added automatically. Date and Country stay filled for the next label.</p>
   </section>
 
   <section>
+    <div class="draft">
+      <p class="sub">Preview</p>
+      <div id="draftPreview"></div>
+    </div>
     <p class="count" id="count"></p>
     <div id="out"></div>
     <div class="row" id="dlRow" hidden>
       <button id="dl" type="button">Download PDF</button>
+      <button id="clearAll" class="ghost" type="button">Clear all</button>
     </div>
   </section>
 </main>
@@ -487,27 +504,6 @@ var FIXED = {
 };
 
 function clean(s) { return (s || '').replace(/\s+/g, ' ').trim(); }
-
-function parseLabels(text) {
-  var lines = String(text || '').replace(/\r/g, '').split('\n');
-  var blocks = [], cur = null;
-  lines.forEach(function (ln) {
-    if (/^\s*Commodity\s*:/i.test(ln)) { cur = []; blocks.push(cur); }
-    if (cur) cur.push(ln);
-  });
-  return blocks.map(function (b) {
-    var t = b.join('\n');
-    var pick = function (re) { var m = t.match(re); return m ? clean(m[1]) : ''; };
-    var mrp = t.match(/MRP\s*:?\s*Rs\.?\s*:?\s*(\d[\d,]*(?:\.\d+)?)/i);
-    return {
-      commodity: pick(/^\s*Commodity\s*:\s*(.*)$/im),
-      model: pick(/^\s*Model\s*:\s*(.*)$/im),
-      mrp: mrp ? mrp[1] : '',
-      date: pick(/Date of Manufacture\s*:\s*(.*)$/im) || 'July-26',
-      country: pick(/Country of Origin\s*:\s*(.*)$/im) || 'P.R.C'
-    };
-  });
-}
 
 function problems(d) {
   var p = [];
@@ -563,8 +559,22 @@ function fileName(d) {
 // CORE-END
 
 /* ---------- UI ---------- */
-var labels = [];
-var $src = document.getElementById('src');
+var labels = [];          // added labels
+var editIdx = -1;         // index being edited, -1 = new label
+var PREF_KEY = 'mrp_form_v1';   // remembers Date + Country in this browser
+var $f = {
+  commodity: document.getElementById('f-commodity'),
+  model:     document.getElementById('f-model'),
+  mrp:       document.getElementById('f-mrp'),
+  date:      document.getElementById('f-date'),
+  country:   document.getElementById('f-country')
+};
+var $form = document.getElementById('form');
+var $formMsg = document.getElementById('formMsg');
+var $formTitle = document.getElementById('formTitle');
+var $add = document.getElementById('add');
+var $cancel = document.getElementById('cancelEdit');
+var $draft = document.getElementById('draftPreview');
 var $out = document.getElementById('out');
 var $count = document.getElementById('count');
 var $dlRow = document.getElementById('dlRow');
@@ -595,43 +605,76 @@ function previewSvg(d) {
          parts.join('') + '</svg>';
 }
 
+// Read the form into a label object (same shape the PDF code uses)
+function readForm() {
+  return {
+    commodity: clean($f.commodity.value).toUpperCase(),
+    model:     clean($f.model.value),
+    mrp:       clean($f.mrp.value),
+    date:      clean($f.date.value) || 'July-26',
+    country:   clean($f.country.value) || 'P.R.C'
+  };
+}
+
+function fillForm(d) {
+  ['commodity', 'model', 'mrp', 'date', 'country'].forEach(function (k) { $f[k].value = d[k] || ''; });
+}
+
+function updateDraft() {
+  $draft.innerHTML = previewSvg(readForm());
+}
+
+function savePrefs() {
+  try { localStorage.setItem(PREF_KEY, JSON.stringify({ date: clean($f.date.value), country: clean($f.country.value) })); } catch (e) {}
+}
+function loadPrefs() {
+  var p = null; try { p = JSON.parse(localStorage.getItem(PREF_KEY) || 'null'); } catch (e) {}
+  $f.date.value = (p && p.date) || 'July-26';
+  $f.country.value = (p && p.country) || 'P.R.C';
+}
+
+function setEditMode(i) {
+  editIdx = i;
+  var editing = i >= 0;
+  $formTitle.textContent = editing ? 'Edit label ' + (i + 1) : 'New label';
+  $add.textContent = editing ? 'Save changes' : 'Add label';
+  $cancel.hidden = !editing;
+}
+
+// Clear only the fields that change per label; keep Date + Country
+function resetForm() {
+  $f.commodity.value = ''; $f.model.value = ''; $f.mrp.value = '';
+  ['commodity', 'model', 'mrp'].forEach(function (k) { $f[k].classList.remove('err'); });
+  $formMsg.hidden = true;
+  setEditMode(-1);
+  updateDraft();
+  $f.commodity.focus();
+}
+
 function render() {
   if (!labels.length) {
     $count.textContent = '';
     $dlRow.hidden = true;
-    $out.innerHTML = '<div class="empty">Paste the label text on the left. The label preview appears here.</div>';
+    $out.innerHTML = '<div class="empty">Labels you add appear here.</div>';
     return;
   }
-  var okCount = labels.filter(function (d) { return !problems(d).length; }).length;
-  $count.textContent = labels.length + (labels.length === 1 ? ' label' : ' labels') +
-    (okCount !== labels.length ? ' (' + (labels.length - okCount) + ' need attention)' : '');
-
+  $count.textContent = labels.length + (labels.length === 1 ? ' label added' : ' labels added');
   $out.innerHTML = '<div class="cards">' + labels.map(function (d, i) {
-    var p = problems(d);
-    return '<div class="card' + (p.length ? ' bad' : '') + '" data-i="' + i + '">' +
+    return '<div class="card' + (i === editIdx ? ' editing' : '') + '" data-i="' + i + '">' +
+      '<div class="lbl">' + (i + 1) + '. ' + esc(d.commodity) + ' &middot; ' + esc(d.model) + ' &middot; Rs.' + esc(d.mrp) + '</div>' +
       previewSvg(d) +
-      '<div class="fields">' +
-        '<label>Commodity<input data-k="commodity" value="' + esc(d.commodity) + '"' + (d.commodity ? '' : ' class="err"') + '></label>' +
-        '<label>Model<input data-k="model" value="' + esc(d.model) + '"' + (d.model ? '' : ' class="err"') + '></label>' +
-        '<label>MRP (Rs.)<input data-k="mrp" value="' + esc(d.mrp) + '"' + (d.mrp ? '' : ' class="err"') + '></label>' +
-        '<label>Date of Manufacture<input data-k="date" value="' + esc(d.date) + '"></label>' +
+      '<div class="row">' +
+        '<button type="button" class="ghost" data-act="edit">Edit</button>' +
+        '<button type="button" class="ghost" data-act="del">Delete</button>' +
       '</div>' +
-      (p.length ? '<div class="msg">' + p.map(esc).join(' ') + '</div>' : '') +
     '</div>';
   }).join('') + '</div>';
-
   $dlRow.hidden = false;
-  $dl.disabled = okCount !== labels.length;
-}
-
-function reparse() {
-  labels = parseLabels($src.value);
-  render();
 }
 
 // One button: a single label saves as label-<model>.pdf, several save as one multi-page PDF
 function download() {
-  if (!labels.length || labels.some(function (d) { return problems(d).length; })) return;
+  if (!labels.length) return;
   var doc = newDoc();
   labels.forEach(function (d, i) {
     if (i > 0) doc.addPage([LABEL_W, LABEL_H], 'landscape');
@@ -640,37 +683,55 @@ function download() {
   doc.save(labels.length === 1 ? fileName(labels[0]) : 'mrp-labels-' + labels.length + '.pdf');
 }
 
-$src.addEventListener('input', reparse);
+Object.keys($f).forEach(function (k) {
+  $f[k].addEventListener('input', function () {
+    $f[k].classList.remove('err');
+    updateDraft();
+    if (k === 'date' || k === 'country') savePrefs();
+  });
+});
 
-document.getElementById('clear').addEventListener('click', function () {
-  $src.value = '';
-  reparse();
-  $src.focus();
+// Enter in any box (or the button) adds / saves the label
+$form.addEventListener('submit', function (e) {
+  e.preventDefault();
+  var d = readForm();
+  var p = problems(d);
+  ['commodity', 'model', 'mrp'].forEach(function (k) { $f[k].classList.toggle('err', !d[k]); });
+  if (p.length) {
+    $formMsg.textContent = p.join(' ').replace(/ Write it like.*$/, '');
+    $formMsg.hidden = false;
+    return;
+  }
+  if (editIdx >= 0) labels[editIdx] = d; else labels.push(d);
+  savePrefs();
+  resetForm();
+  render();
+});
+
+$cancel.addEventListener('click', function () { resetForm(); render(); });
+
+$out.addEventListener('click', function (e) {
+  var btn = e.target.closest('button[data-act]');
+  if (!btn) return;
+  var i = Number(btn.closest('.card').getAttribute('data-i'));
+  if (btn.getAttribute('data-act') === 'del') {
+    labels.splice(i, 1);
+    if (editIdx === i) resetForm(); else if (editIdx > i) setEditMode(editIdx - 1);
+  } else {
+    fillForm(labels[i]);
+    setEditMode(i);
+    updateDraft();
+    $f.commodity.focus();
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+  render();
 });
 
 $dl.addEventListener('click', download);
-
-// Edits in the small fields update just that label (no full re-render, so typing keeps focus)
-$out.addEventListener('input', function (e) {
-  var inp = e.target.closest('input[data-k]');
-  if (!inp) return;
-  var card = inp.closest('.card');
-  var i = Number(card.getAttribute('data-i'));
-  labels[i][inp.getAttribute('data-k')] = clean(inp.value);
-  var d = labels[i];
-  var p = problems(d);
-  card.classList.toggle('bad', p.length > 0);
-  card.querySelector('.preview').outerHTML = previewSvg(d);
-  inp.classList.toggle('err', !clean(inp.value) && inp.getAttribute('data-k') !== 'date');
-  var msg = card.querySelector('.msg');
-  if (p.length) {
-    if (!msg) { msg = document.createElement('div'); msg.className = 'msg'; card.querySelector('.fields').after(msg); }
-    msg.textContent = p.join(' ');
-  } else if (msg) { msg.remove(); }
-  var okCount = labels.filter(function (x) { return !problems(x).length; }).length;
-  $dl.disabled = okCount !== labels.length;
-  $count.textContent = labels.length + (labels.length === 1 ? ' label' : ' labels') +
-    (okCount !== labels.length ? ' (' + (labels.length - okCount) + ' need attention)' : '');
+document.getElementById('clearAll').addEventListener('click', function () {
+  labels = [];
+  resetForm();
+  render();
 });
 
 document.getElementById('theme-toggle').addEventListener('click', function () {
@@ -680,7 +741,10 @@ document.getElementById('theme-toggle').addEventListener('click', function () {
   try { localStorage.setItem('tm_theme', next); } catch (e) {}
 });
 
+loadPrefs();
+updateDraft();
 render();
+$f.commodity.focus();
 </script>
 </body>
 </html>
