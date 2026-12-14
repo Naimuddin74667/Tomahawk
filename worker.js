@@ -841,6 +841,62 @@ async function ensureFbaSettingsTables(DB) {
       discarded_by TEXT, discarded_at TEXT DEFAULT (datetime('now')))`)
   ]);
 }
+// ── FBA auto-discard (14 Dec 2026) ────────────────────────────────────
+// Every */15 tick: a shipment that is Cancelled/Deleted on Amazon (or marked
+// cancelled in the tracker) but still has DRAFT (CREATED) UC gatepasses
+// FBA-<id>-G4 / -E3(-n) → discard them through SK's API, same as ⚙ "Discard all".
+// CLOSED gatepasses are never touched (stock has left). Once every open one is
+// discarded, our auto-gatepass record is cleared so the shipment drops out of
+// Not Dispatched and sits under All as cancelled. Max 20 gatepasses per run.
+async function fbaAutoDiscardCancelled(env) {
+  if (!skPushUrl(env) || !env.SK_UC_API_KEY || !env.SUPABASE_URL) return;
+  await ensureFbaSettingsTables(env.DB);
+  await ensureFbaGpTable(env.DB);
+  const cancelled = new Set((await supabaseGetAll(env, 'amz_inbound_shipments?select=shipment_id&shipment_status=in.(CANCELLED,DELETED)'))
+    .map(r => String(r.shipment_id).toUpperCase()));
+  try {
+    ((await env.DB.prepare('SELECT shipment_id FROM fba_manual_cancel').all()).results || [])
+      .forEach(r => cancelled.add(String(r.shipment_id).toUpperCase()));
+  } catch (e) { /* table not created yet */ }
+  if (!cancelled.size) return;
+  const already = new Set(((await env.DB.prepare('SELECT gatepass_code FROM fba_gp_discarded').all()).results || [])
+    .map(r => String(r.gatepass_code).toUpperCase()));
+  const open = (await supabaseGetAll(env, 'uc_gatepass?select=gatepass_code,status&gatepass_code=like.FBA-FBA*&status=eq.CREATED'));
+  const todo = new Map();   // shipment → [{code, facility}]
+  open.forEach(g => {
+    const code = String(g.gatepass_code || '').toUpperCase();
+    const m = code.match(/^FBA-(FBA[0-9A-Z]{9})-(G4|E3)/);
+    if (!m || !cancelled.has(m[1]) || already.has(code)) return;
+    if (!todo.has(m[1])) todo.set(m[1], []);
+    if (!todo.get(m[1]).some(x => x.code === code)) todo.get(m[1]).push({ code, facility: m[2] });
+  });
+  let budget = 20;
+  for (const [sid, list] of todo) {
+    if (budget <= 0) break;
+    let allOk = true;
+    for (const g of list) {
+      if (budget-- <= 0) { allOk = false; break; }
+      try {
+        const r = await fetch(skPushUrl(env).replace(/\/push\/?$/, '/discard'), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + env.SK_UC_API_KEY },
+          body: JSON.stringify({ gatepassCode: g.code, facility: FBA_GP_FACILITY[g.facility] })
+        });
+        const d = await r.json().catch(() => ({}));
+        if (r.ok && d.ok) {
+          await env.DB.prepare(`INSERT INTO fba_gp_discarded (gatepass_code, shipment_id, facility, discarded_by)
+            VALUES (?, ?, ?, 'auto (shipment cancelled)') ON CONFLICT(gatepass_code) DO NOTHING`).bind(g.code, sid, g.facility).run();
+          await fbaSettingsLog(env.DB, sid, 'gp_discard', g.code + ' (auto: shipment cancelled)', 'auto');
+        } else {
+          allOk = false;
+          console.error('fba auto discard ' + g.code + ': ' + (d.error || d.message || ('HTTP ' + r.status)));
+        }
+      } catch (e) { allOk = false; console.error('fba auto discard ' + g.code + ': ' + e.message); }
+    }
+    if (allOk) await env.DB.prepare('DELETE FROM fba_gp_push WHERE shipment_id = ?').bind(sid).run();
+  }
+}
+
 async function fbaSettingsLog(DB, sid, action, detail, who) {
   try {
     await ensureFbaSettingsTables(DB);
@@ -7476,6 +7532,8 @@ export default {
     ctx.waitUntil(srWaProcessQueue(env).catch(err => console.error('wa queue:', err.message)));
     // Service requests — WhatsApp "Product received" / "Delivered" follow-ups. */15 ticks.
     ctx.waitUntil(srWaMilestones(env).catch(err => console.error('wa milestones:', err.message)));
+    // FBA Tracker — auto-discard draft UC gatepasses of cancelled FBA shipments. */15 ticks.
+    ctx.waitUntil(fbaAutoDiscardCancelled(env).catch(err => console.error('fba auto discard:', err.message)));
     // Service requests — log courier-cancelled pickups (with the reason) in the request history. */15 ticks.
     ctx.waitUntil(srPickupCancelSweep(env).catch(err => console.error('pickup cancel log:', err.message)));
     // Mail bot — automatic replies to new customer emails in Zoho Desk. */15 ticks.
