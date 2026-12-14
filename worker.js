@@ -459,7 +459,7 @@ const ROTP_LOCATIONS = ['VLDD', 'XDQP'];
 // opens only with the secret token in the link (new token on every send).
 const ROTP_TEMPLATE = 'return_handover_link';
 const ROTP_PAGE_URL = 'https://naimuddin74667.github.io/Tomahawk/Return-OTP/?k=';
-const ROTP_DEFAULT_RECIPIENTS = '8411994164, 9373811820'; // WhatsApp recipients (14-Dec-2026) — each must be on the Meta test number's allowed list
+const ROTP_DEFAULT_RECIPIENTS = '8411994164, 9373811820, 9029032385'; // WhatsApp recipients (14-Dec-2026) — each must be on the Meta test number's allowed list
 const ROTP_ERR_REPEAT_MS = 3 * 60 * 60 * 1000;   // repeat a "login expired" alert at most every 3 h
 
 async function ensureRotpTables(DB) {
