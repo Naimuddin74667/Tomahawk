@@ -1951,7 +1951,7 @@ const ACTION_TIERS = {
   // SK's UC script — gated by the X-Health-Token header inside each handler (like rsv_ucClaim).
   ccin_ucClaim: 'public', ccin_ucReport: 'public',
   // — CC outward gatepass (11-Dec-2026): Create GP on Approvals → SK's script makes the UC gatepass. —
-  ccGpList: 'viewer_read', ccGpCreate: 'manager_up', ccGpAdminBad: 'admin_only', ccGpLink: 'manager_up', ccGpManualDone: 'manager_up', ccGpRetry: 'manager_up',
+  ccGpList: 'viewer_read', ccGpCreate: 'manager_up', ccGpAdminBad: 'admin_only', ccGpLink: 'manager_up', ccGpManualDone: 'manager_up', ccGpRetry: 'manager_up', ccGpCancel: 'manager_up',
   ccgp_ucClaim: 'public', ccgp_ucReport: 'public',
   delhiveryApproveRefund: 'manager_up', // + handler allows only admins and 'shikhar' (always enforced)
   delhiveryMarkInProcess: 'manager_up', delhiveryCancelCase: 'admin_only',
@@ -2977,6 +2977,19 @@ export default {
           ).bind(u, no).run();
           if (!res.meta || !res.meta.changes) return json({ ok: false, error: 'Only a failed GP can be sent again' }, 409);
           return json({ ok: true });
+        }
+
+        // 14-Dec-2026: failed GP where NOTHING was made in UC → cancel it; its outwards go back to Pending GP
+        // so they can be re-created without the bad line. The batch row stays as 'cancelled' for history.
+        if (act === 'ccGpCancel') {
+          const no = String(b.gp_no || '').trim(), u = await who();
+          const res = await env.DB.prepare(
+            "UPDATE cc_gp_batches SET uc_status = 'cancelled', uc_message = TRIM(COALESCE(uc_message, '') || ' · Cancelled by ' || ? || ' on ' || datetime('now')) " +
+            "WHERE gp_no = ? AND uc_status = 'failed' AND COALESCE(TRIM(uc_gp_code), '') = ''"
+          ).bind(u, no).run();
+          if (!res.meta || !res.meta.changes) return json({ ok: false, error: 'Only a failed GP with nothing made in UC can be cancelled' }, 409);
+          const del = await env.DB.prepare('DELETE FROM cc_gp_items WHERE gp_no = ?').bind(no).run();
+          return json({ ok: true, released: (del.meta && del.meta.changes) || 0 });
         }
 
         // SK's script: hand out queued GPs (max 5), each marked 'pushing' in the same step.
@@ -14737,13 +14750,13 @@ function ccInwardBadAdded(u) {
 
 // Outwards that have a GP: made here (any status) or linked by hand — newest first.
 async function ccGpDoneRows(DB) {
-  const portal = (await DB.prepare('SELECT i.*, b.uc_status, b.uc_gp_code, b.uc_message, b.created_at AS gp_at, b.created_by FROM cc_gp_items i JOIN cc_gp_batches b ON b.gp_no = i.gp_no ORDER BY b.created_at DESC, i.id LIMIT 500').all()).results || [];
+  const portal = (await DB.prepare('SELECT i.*, b.uc_status, b.uc_gp_code, b.uc_message, b.uc_failed_json, b.created_at AS gp_at, b.created_by FROM cc_gp_items i JOIN cc_gp_batches b ON b.gp_no = i.gp_no ORDER BY b.created_at DESC, i.id LIMIT 500').all()).results || [];
   const hand = (await DB.prepare(
     "SELECT id, order_id, claim_id, job_type, direction, handed_over_at, created_at, gatepass_no, payload_json FROM delhivery_orders WHERE delhivery_ok = 1 " +
     "AND COALESCE(TRIM(gatepass_no), '') <> '' AND created_at >= '2026-11-30 18:30:00' AND id NOT IN (SELECT row_id FROM cc_gp_items) ORDER BY created_at DESC LIMIT 500"
   ).all()).results || [];
   return portal.map(x => ({ row_id: x.row_id, order_id: x.order_id, claim_id: x.claim_id, name: x.name, case_type: x.case_type, uc_sku: x.uc_sku, qty: x.qty, inv_type: x.inv_type,
-      gp_no: x.gp_no, uc_gp_code: x.uc_gp_code, uc_status: x.uc_status, uc_message: x.uc_message, gp_at: x.gp_at, by: x.created_by, source: 'portal' }))
+      gp_no: x.gp_no, uc_gp_code: x.uc_gp_code, uc_status: x.uc_status, uc_message: x.uc_message, uc_failed_json: x.uc_failed_json, gp_at: x.gp_at, by: x.created_by, source: 'portal' }))
     .concat(hand.map(r => { let sh = {}; try { sh = (JSON.parse(r.payload_json || '{}').shipments || [])[0] || {}; } catch (e) {}
       return { row_id: r.id, order_id: r.order_id, claim_id: r.claim_id, name: sh.name || '', case_type: ccGpType(r),
         uc_sku: String(sh.products_desc || '').replace(/^[A-Za-z ]+\s-\s/, '').split(' - ')[0], qty: parseInt(sh.quantity, 10) || 1, inv_type: null,

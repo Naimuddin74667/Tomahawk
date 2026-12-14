@@ -1805,12 +1805,22 @@ body.cc-fit .an-tbl.case-table td { padding-top: 4px; padding-bottom: 4px; verti
         ['UC SKU', function (o) { return esc(o.uc_sku || '—'); }, 'uc_sku'],
         ['Qty', function (o) { return esc(o.qty || 1); }, null, 1],
         ['GP No.', function (o) { return '<b>' + esc(o.uc_gp_code || '—') + '</b>' + (o.gp_no ? ' · ' + esc(o.gp_no) : ''); }, 'gp_no'],
-        ['Status', function (o) { var st = GST[o.uc_status] || [o.uc_status || '—', '']; return '<span class="po-st ' + st[1] + '">' + esc(st[0]) + '</span>'; }, 'uc_message'],
+        ['Status', function (o) {
+          var st = GST[o.uc_status] || [o.uc_status || '—', ''], h = '<span class="po-st ' + st[1] + '">' + esc(st[0]) + '</span>';
+          if (o.uc_status === 'failed' || o.uc_status === 'partial') {   // why it failed (14-Dec-2026)
+            var f = []; try { f = JSON.parse(o.uc_failed_json || '[]') || []; } catch (e) {}
+            var mine = f.filter(function (x) { return x.sku === o.uc_sku; })[0];
+            if (mine) h += '<div style="font-size:11px;color:#dc2626">This line: ' + esc(mine.error || 'not added') + '</div>';
+            else if (f.length) h += '<div style="font-size:11px;color:var(--text2)">Line OK — GP blocked by: ' + f.map(function (x) { return esc(x.sku); }).join(', ') + '</div>';
+            else if (o.uc_message) h += '<div style="font-size:11px;color:var(--text2)">' + esc(o.uc_message) + '</div>';
+          }
+          return h; }, 'uc_message'],
         ['Created', function (o) { return when(ts(o.gp_at)); }, null],
         ['', function (o) {
           if (!o.gp_no) return '';
           var acts = '';   // same buttons the old popup "Gatepasses" tab had (moved here 14-Dec-2026)
           if (canEdit && o.uc_status === 'failed') acts += '<button class="row-btn primary gp-row-act" data-a="ccGpRetry" data-no="' + esc(o.gp_no) + '" title="Send this gatepass to SK\u2019s script again">Retry</button>';
+          if (canEdit && o.uc_status === 'failed' && !o.uc_gp_code) acts += '<button class="row-btn gp-row-act" data-a="ccGpCancel" data-no="' + esc(o.gp_no) + '" title="Nothing was made in UC — cancel this GP; its outwards go back to Pending GP">Cancel GP</button>';
           if (canEdit && (o.uc_status === 'partial' || o.uc_status === 'failed')) acts += '<button class="row-btn gp-row-act" data-a="ccGpManualDone" data-no="' + esc(o.gp_no) + '" data-code="' + esc(o.uc_gp_code || '') + '">' + (o.uc_gp_code ? 'Completed in UC' : 'Finished by hand') + '</button>';
           return '<span class="row-acts">' + acts + '<button class="row-btn gp-row-pdf" data-no="' + esc(o.gp_no) + '">PDF</button></span>'; }, null, 1]]
         .map(function (c, i) { c.w = [11, 13, 9, 17, 4, 14, 11, 8, 13][i]; return c; });
@@ -2359,12 +2369,14 @@ body.cc-fit .an-tbl.case-table td { padding-top: 4px; padding-bottom: 4px; verti
   }
   // Retry / Completed in UC on a Completed GP row (main panel)
   window.CC_GP_act = async function (a, no, code, btn) {
-    if (a === 'ccGpRetry') {
+    if (a === 'ccGpCancel') {
+      if (!confirm('Cancel ' + no + '?\n\nNothing was made in UC. All its outwards go back to Pending GP, so you can create the GP again without the failed line.')) return;
+    } else if (a === 'ccGpRetry') {
       if (!confirm('Send ' + no + ' to UC again?\n\nFix the stock in E3 first — SK’s job checks it before creating the gatepass.')) return;
     } else if (code) { if (!confirm(no + ' = UC ' + code + '\n\nCompleted in Uniware (shows CLOSED)?')) return; }
     else { code = prompt('Everything on ' + no + ' finished by hand in UC?\n\nType the UC gatepass no.:'); if (!code || !code.trim()) return; }
     if (btn) btn.disabled = true;
-    var r = await post(a, a === 'ccGpRetry' ? { gp_no: no } : { gp_no: no, uc_gp_code: String(code).trim() }).catch(function (e) { return { error: e.message }; });
+    var r = await post(a, a !== 'ccGpManualDone' ? { gp_no: no } : { gp_no: no, uc_gp_code: String(code).trim() }).catch(function (e) { return { error: e.message }; });
     if (!r || !r.ok) { if (btn) btn.disabled = false; alert("Couldn't update: " + ((r && r.error) || 'failed')); return; }
     await load();
   };
