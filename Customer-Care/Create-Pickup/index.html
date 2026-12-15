@@ -2036,6 +2036,8 @@ function initDelhiveryApp() {
 
   // ── Self-ship rows (courier = 'Self-ship') ─────────────────────────
   function isSelfShipRow(o) { return o.courier === 'Self-ship'; }
+  // Booked outside our portal (Shadowfax, DTDC… — saved from the Dashboard, 15-Dec-2026): no label / live tracking here
+  function isOtherCourierRow(o) { return !!o.courier && ['Delhivery', 'Ekart', 'Self-ship'].indexOf(o.courier) === -1; }
   // "Speed Post (Self)" — what the Courier column shows.
   function courierLabel(o) { return isSelfShipRow(o) ? (o.self_courier || 'Other') + ' (Self)' : (o.courier || 'Delhivery'); }
   // Where the team checks a self-ship tracking no. These pages don't take
@@ -2195,10 +2197,10 @@ function initDelhiveryApp() {
       try { consignee = ((JSON.parse(o.payload_json || '{}').shipments || [])[0] || {}).name || ''; } catch (e) {}
       var isReverse = o.direction === 'reverse';
       // Reverse pickups: Delhivery collects from the customer — no label from us.
-      var canDownload = !!(o.delhivery_ok && o.waybill) && !isReverse;
+      var canDownload = !!(o.delhivery_ok && o.waybill) && !isReverse && !isOtherCourierRow(o);
       tr.innerHTML =
         '<td class="dl-cell"><button type="button" class="label-dl-btn"' + (canDownload ? '' : ' disabled') +
-          ' title="' + (canDownload ? 'Download shipping label (PDF)' : isReverse ? 'No label needed — the courier collects from the customer' : 'No label — order was not created') + '">' +
+          ' title="' + (canDownload ? 'Download shipping label (PDF)' : isReverse ? 'No label needed — the courier collects from the customer' : isOtherCourierRow(o) ? 'Booked outside — use the courier\'s own label' : 'No label — order was not created') + '">' +
           '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12"/><path d="M7 10l5 5 5-5"/><path d="M5 21h14"/></svg>' +
         '</button></td>' +
         '<td class="mono oid-cell">' + escapeHtml(o.order_id) +
@@ -2424,8 +2426,8 @@ function initDelhiveryApp() {
         o.remark ? omField('Remark', o.remark, { wide: true }) : ''
       ]) +
       '<div class="om-actions">' +
-        '<button type="button" class="om-btn primary" id="om-dl-btn"' + (o.delhivery_ok && o.waybill ? '' : ' disabled') + '>&#11015; Download label (4×6)</button>' +
-        '<button type="button" class="om-btn" id="om-track-btn"' + (o.delhivery_ok && o.waybill && !isSelfShipRow(o) ? '' : ' disabled title="No live tracking for self-ship — use the tracking link in the list"') + '>&#128205; Track now</button>' +
+        '<button type="button" class="om-btn primary" id="om-dl-btn"' + (o.delhivery_ok && o.waybill && !isOtherCourierRow(o) ? '' : ' disabled') + '>&#11015; Download label (4×6)</button>' +
+        '<button type="button" class="om-btn" id="om-track-btn"' + (o.delhivery_ok && o.waybill && !isSelfShipRow(o) && !isOtherCourierRow(o) ? '' : ' disabled title="No live tracking for this courier here"') + '>&#128205; Track now</button>' +
       '</div>' +
       '<div class="om-track" id="om-track" hidden></div>';
 

@@ -1984,6 +1984,8 @@ const ACTION_TIERS = {
   // Self-ship reverse case (customer sends it via Speed Post / any courier — no booking)
   // + update its tracking no. / mark it arrived at our warehouse.
   selfShipCreate: 'manager_up', selfShipUpdate: 'manager_up',
+  // Send back with another courier (Shadowfax, DTDC…) booked outside our portal (15-Dec-2026)
+  otherCourierCreate: 'manager_up', otherCourierUpdate: 'manager_up',
   // Self-ship case: customer collects the repaired product from us (14-Nov-2026)
   ccHandOver: 'manager_up',
   // Dashboard "Called" — team phoned the customer after a failed delivery attempt.
@@ -2033,7 +2035,7 @@ const ACTION_TIERS = {
 
 // Actions that need a valid session + role even when enforce_auth = '0'.
 // Only add actions whose frontend already sends X-Tomahawk-Session.
-const ALWAYS_GATED = new Set(['ccDeliveredDate', 'mailBotList', 'mailBotZohoOpen', 'mailBotThread', 'mailBotRefine', 'mailBotRedraft', 'mailBotLearn', 'mailBotLessons', 'mailBotLessonDelete', 'mailBotRate', 'mailBotTest', 'mailBotSend', 'mailBotTemplates', 'ccNotesList', 'ccNoteAdd', 'ccApprovalPending', 'ccApprovalCreate', 'ccApprovalList', 'ccApprovalGet', 'ccApprovalDraftGet', 'ccApprovalDraftSave', 'ccApprovalDraftDelete', 'ccResolutionGet', 'ccResolutionSave', 'ccSlipPrints', 'ccSlipPrinted', 'ccDrnToWrn', 'ccClaimsList', 'ccClaimGet', 'ccClaimFiles', 'ccClaimAction', 'ccInvoiceRequest', 'ccMediaRequest', 'ccCloseRequest', 'ccAnalyticsData',
+const ALWAYS_GATED = new Set(['ccDeliveredDate', 'mailBotList', 'mailBotZohoOpen', 'mailBotThread', 'mailBotRefine', 'mailBotRedraft', 'mailBotLearn', 'mailBotLessons', 'mailBotLessonDelete', 'mailBotRate', 'mailBotTest', 'mailBotSend', 'mailBotTemplates', 'ccNotesList', 'ccNoteAdd', 'ccApprovalPending', 'ccApprovalCreate', 'ccApprovalList', 'ccApprovalGet', 'ccApprovalDraftGet', 'ccApprovalDraftSave', 'ccApprovalDraftDelete', 'ccResolutionGet', 'ccResolutionSave', 'ccSlipPrints', 'ccSlipPrinted', 'otherCourierCreate', 'otherCourierUpdate', 'ccDrnToWrn', 'ccClaimsList', 'ccClaimGet', 'ccClaimFiles', 'ccClaimAction', 'ccInvoiceRequest', 'ccMediaRequest', 'ccCloseRequest', 'ccAnalyticsData',
   'ccPaymentInfo', 'ccPaymentCreate', 'ccPaymentGet', 'ccPaymentVoid', 'ccPaymentFinal', 'ccPaymentSkipRepair', 'ccPaymentWaive', 'ccLogisticsQuote', 'ccVersion',
   'shopShipList', 'shopShipRefresh', 'shopShipReceived', 'amzClaimList', 'amzClaimSet']);
 
@@ -7457,6 +7459,87 @@ export default {
           return json({ ok: true });
         }
 
+        // ── OTHER COURIER (15-Dec-2026) — a forward parcel (send back / re-send /
+        //   FOC / spare part) the team booked itself with another courier, e.g.
+        //   Shadowfax, because Delhivery and Ekart don't serve the PIN. Nothing is
+        //   booked here: the AWB is saved as a normal forward row (courier = the
+        //   name typed), so gatepass, approval and the steps work unchanged.
+        //   Delhivery / Ekart tracking refreshers skip it — stages are set by hand
+        //   with otherCourierUpdate.
+        //   Body: { order: { …same fields as delhiveryCreateOrder, courier_name, awb } }
+        if (act === 'otherCourierCreate') {
+          await ensureDelhiveryTable(env.DB);
+          const o = body.order || {};
+          if (o.direction === 'reverse') return json({ ok: false, error: 'Other courier is for parcels going out only' }, 400);
+          const required = ['name', 'add', 'pin', 'phone', 'order', 'products_desc', 'job_type'];
+          const missing = required.filter(f => o[f] === undefined || o[f] === null || String(o[f]).trim() === '');
+          if (missing.length) return json({ ok: false, error: 'Missing required field(s): ' + missing.join(', ') }, 400);
+          const name = cleanOtherCourier(o.courier_name), awb = cleanOtherAwb(o.awb);
+          if (!name) return json({ ok: false, error: 'Enter the courier name (not Delhivery / Ekart — book those normally)' }, 400);
+          if (!awb) return json({ ok: false, error: 'Enter a valid AWB no. (5-40 letters / numbers)' }, 400);
+          const dup = await env.DB.prepare('SELECT 1 FROM delhivery_orders WHERE order_id = ? AND delhivery_ok = 1 LIMIT 1').bind(o.order).first();
+          if (dup) return json({ ok: false, error: 'Order ID already exists (duplicate)' }, 409);
+          const used = await otherAwbUsed(env.DB, awb, '');
+          if (used) return json({ ok: false, error: 'AWB ' + awb + ' is already saved on ' + used }, 409);
+          if (o.linked_order_id && !o.resend_of) {   // send back: repair done, and not sent already
+            const rv = await env.DB.prepare("SELECT repair_done_at, linked_order_id FROM delhivery_orders WHERE order_id = ? AND direction = 'reverse' AND delhivery_ok = 1 ORDER BY id DESC LIMIT 1").bind(o.linked_order_id).first();
+            if (!rv) return json({ ok: false, error: 'No case found for ' + o.linked_order_id }, 404);
+            if (!rv.repair_done_at) return json({ ok: false, error: 'Mark Repair done first' }, 400);
+            const live = rv.linked_order_id && await env.DB.prepare("SELECT order_id FROM delhivery_orders WHERE order_id = ? AND delhivery_ok = 1 AND cancelled_at IS NULL AND COALESCE(track_stage, '') <> 'Cancelled' LIMIT 1").bind(rv.linked_order_id).first();
+            if (live) return json({ ok: false, error: 'This case is already sent back as ' + live.order_id }, 409);
+          }
+          const payload = { shipments: [{
+            name: o.name, phone: o.phone, add: o.add, pin: o.pin, city: o.city || '', state: o.state || '',
+            order: o.order, payment_mode: 'Prepaid', products_desc: o.products_desc,
+            quantity: o.quantity || '1', total_amount: o.total_amount || '', hsn_code: o.hsn_code || '',
+            weight: o.weight || '', shipment_length: o.length || '', shipment_width: o.width || '', shipment_height: o.height || ''
+          }] };
+          const who = ((await resolveSession(request, env.DB)) || {}).username || 'unauthenticated';
+          // rtd_at = now: the courier's own label is already on the parcel
+          await env.DB.prepare(`
+            INSERT INTO delhivery_orders (order_id, waybill, status, delhivery_ok, payload_json, response_json, created_by, job_type, remark,
+                                          courier, direction, track_stage, track_status, rtd_at, tracked_at, created_at)
+            VALUES (?, ?, 'created', 1, ?, '{}', ?, ?, ?, ?, 'forward', 'Created', ?, datetime('now'), datetime('now'), datetime('now'))
+          `).bind(o.order, awb, JSON.stringify(payload), who, o.job_type, String(o.remark || '').trim(), name, 'Booked with ' + name + ' by ' + who).run();
+          if (o.linked_order_id) await linkSendBack(env.DB, o.order, o.linked_order_id);
+          if (o.resend_of) await linkResend(env.DB, o.order, o.resend_of);
+          if (o.market_order_id) await saveMarketOrderId(env.DB, o.order, o.market_order_id);
+          return json({ ok: true, waybill: awb });
+        }
+
+        // Body: { order_id, awb?, courier_name? } → fix the AWB / courier (until delivered), or
+        //       { order_id, stage } → move it on by hand. Only the steps below are allowed.
+        if (act === 'otherCourierUpdate') {
+          await ensureDelhiveryTable(env.DB);
+          const oid = String(body.order_id || '').trim();
+          if (!oid) return json({ ok: false, error: 'order_id required' }, 400);
+          const who = ((await resolveSession(request, env.DB)) || {}).username || 'unknown';
+          const row = await env.DB.prepare(
+            "SELECT id, courier, waybill, track_stage FROM delhivery_orders WHERE order_id = ? AND COALESCE(direction, 'forward') = 'forward' AND delhivery_ok = 1 AND cancelled_at IS NULL " +
+            "AND COALESCE(courier, 'Delhivery') NOT IN ('Delhivery', 'Ekart', 'Self-ship') ORDER BY id DESC LIMIT 1").bind(oid).first();
+          if (!row) return json({ ok: false, error: 'No other-courier shipment with that Order ID' }, 404);
+          const cur = row.track_stage || 'Created';
+          if (body.stage) {
+            const NEXT = { 'Created': ['In Transit'], 'In Transit': ['Delivered', 'RTO'], 'RTO': ['RTO Delivered'] };
+            const TXT = { 'In Transit': 'Picked up', 'Delivered': 'Delivered', 'RTO': 'RTO', 'RTO Delivered': 'RTO reached us' };
+            const to = String(body.stage);
+            if (!(NEXT[cur] || []).includes(to)) return json({ ok: false, error: 'Shipment is at "' + cur + '" — refresh and try again' }, 409);
+            const r = await env.DB.prepare(
+              "UPDATE delhivery_orders SET track_stage = ?, track_status = ?, tracked_at = datetime('now'), delivered_at = CASE WHEN ? = 'Delivered' THEN ? ELSE delivered_at END WHERE id = ? AND COALESCE(track_stage, 'Created') = ?"
+            ).bind(to, TXT[to] + ' (marked by ' + who + ')', to, new Date().toISOString(), row.id, cur).run();
+            if (!r.meta || !r.meta.changes) return json({ ok: false, error: 'Someone else just updated it — refresh' }, 409);
+            return json({ ok: true, stage: to });
+          }
+          if (['Delivered', 'RTO Delivered', 'Cancelled', 'Lost'].includes(cur)) return json({ ok: false, error: 'This shipment is finished — the AWB can\'t be changed' }, 400);
+          const name = body.courier_name === undefined ? row.courier : cleanOtherCourier(body.courier_name), awb = cleanOtherAwb(body.awb);
+          if (!name) return json({ ok: false, error: 'Enter the courier name (not Delhivery / Ekart)' }, 400);
+          if (!awb) return json({ ok: false, error: 'Enter a valid AWB no. (5-40 letters / numbers)' }, 400);
+          const used = await otherAwbUsed(env.DB, awb, oid);
+          if (used) return json({ ok: false, error: 'AWB ' + awb + ' is already saved on ' + used }, 409);
+          await env.DB.prepare('UPDATE delhivery_orders SET waybill = ?, courier = ? WHERE id = ?').bind(awb, name, row.id).run();
+          return json({ ok: true, waybill: awb });
+        }
+
         // ── Customer collects (14-Nov-2026) — self-ship case, repair done, the
         //   customer takes the product from us: no send-back, no delivery charge.
         //   Body: { order_id }. Closes the case; out-of-warranty → final invoice
@@ -8560,6 +8643,21 @@ async function autoDelhiveryUcPickup(env, trigger, dryRun) {
     // Refused for this date (too late, holiday…) — try the next date.
   }
   return { ok: false, status: 'failed', error: String(lastErr || 'No pickup date accepted'), ...summary };
+}
+
+// Other courier (15-Dec-2026) — names / AWBs typed by the team. Delhivery, Ekart and
+// Self-ship are refused as names: those rows are tracked / handled by their own code.
+function cleanOtherCourier(v) {
+  const n = String(v || '').replace(/\s+/g, ' ').trim().slice(0, 40);
+  return !n || /delhivery|ekart|self.?ship/i.test(n) ? '' : n;
+}
+function cleanOtherAwb(v) {
+  const a = String(v || '').replace(/\s+/g, '').toUpperCase();
+  return /^[A-Z0-9-]{5,40}$/.test(a) ? a : '';
+}
+async function otherAwbUsed(DB, awb, exceptOrderId) {
+  const r = await DB.prepare('SELECT order_id FROM delhivery_orders WHERE waybill = ? AND order_id <> ? AND delhivery_ok = 1 AND cancelled_at IS NULL LIMIT 1').bind(awb, exceptOrderId).first();
+  return r ? r.order_id : null;
 }
 
 // Links a re-send (after an RTO) to the shipment that came back (06-Nov-2026):
@@ -17695,6 +17793,7 @@ async function mbLiveTrack(env, awb, courier, direction) {
     const list = (j.track.details || []).map(x => ({ t: Number(x.ctime) || 0, s: String(x.desc || x.status || ''), l: String(x.location || '') })).sort((a, b) => b.t - a.t);
     return { stage: d.stage, status: d.rawStatus, last: list[0] || null };
   }
+  if (courier && !/delhivery/i.test(courier)) return null;   // other couriers (Shadowfax…): no API, stages set by hand
   if (!env.DELHIVERY_API_TOKEN) return null;
   const base = env.DELHIVERY_BASE_URL || 'https://track.delhivery.com';
   const r = await fetch(base + '/api/v1/packages/json/?waybill=' + encodeURIComponent(awb), { headers: { 'Authorization': 'Token ' + env.DELHIVERY_API_TOKEN } });

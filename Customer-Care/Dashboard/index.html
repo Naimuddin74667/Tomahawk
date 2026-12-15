@@ -573,6 +573,9 @@ html[data-theme="light"] .bt-red   { color: #dc2626; }
 .sb-chip.on { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); background: color-mix(in srgb, var(--accent) 8%, transparent); }
 .sb-chip.off { cursor: not-allowed; opacity: .6; }
 .sb-chip.off span { color: var(--red); }
+.sb-other { display: grid; grid-template-columns: repeat(3, minmax(0, 220px)); gap: 12px; margin-top: 12px; }
+.sb-other [hidden] { display: none; }
+@media (max-width: 640px) { .sb-other { grid-template-columns: 1fr; } }
 /* Label download button — same as Create Parcel Pickup's Recent orders */
 .label-dl-btn { width: 28px; height: 28px; border-radius: 6px; border: 1px solid var(--border); background: var(--surface2); color: var(--accent); cursor: pointer; display: inline-flex; align-items: center; justify-content: center; transition: border-color .15s, opacity .15s; }
 .label-dl-btn:hover:not(:disabled) { border-color: var(--accent); }
@@ -2138,6 +2141,10 @@ function drawCaseMark(PDFLib, page, font, mark, spot, rotation) {
   function isSelfShip(o) { return !!o && o.courier === 'Self-ship'; }
   function courierName(o) { return isSelfShip(o) ? (o.self_courier || 'Other') + ' (Self)' : (o.courier || 'Delhivery'); }
 
+  // Other courier (15-Dec-2026): forward parcel booked outside our portal (Shadowfax,
+  // DTDC…). courier = its name; no API → no live tracking / label, stages set by hand.
+  function isOtherCourier(o) { return !!o && o.direction !== 'reverse' && !!o.courier && ['Delhivery', 'Ekart', 'Self-ship'].indexOf(o.courier) === -1; }
+
   // Courier-side stage of one leg (same as Create-Pickup).
   function legStage(o) {
     if (!o) return '';
@@ -2442,7 +2449,7 @@ function drawCaseMark(PDFLib, page, font, mark, spot, rotation) {
   //   followup — raised earlier, problem still there → back in Needs attention
   function caseEscalation(c) {
     var o = liveLeg(c);
-    if (!o || !o.waybill || isSelfShip(o)) return null;   // self-ship: no courier to escalate to
+    if (!o || !o.waybill || isSelfShip(o) || isOtherCourier(o)) return null;   // self-ship / other courier: no portal to escalate on
     var is = legIssue(o);
     if (!is) return null;
     if (ekartReturnWindow(o, is)) return null;   // Ekart won't act on a return within 15 days of pickup
@@ -2640,7 +2647,7 @@ function drawCaseMark(PDFLib, page, font, mark, spot, rotation) {
   // Manual ticket from the case popup when no rule has flagged the case yet.
   function manualEsc(c) {
     var o = liveLeg(c);
-    if (!o || !o.waybill) return null;
+    if (!o || !o.waybill || isOtherCourier(o)) return null;
     var rev = o.direction === 'reverse';
     return { code: 'MANUAL', short: 'Delay in shipment', facts: [], leg: o, courier: o.courier || 'Delhivery', raised: false, followup: false,
       ask: 'Please share the current status and expedite delivery ' + (rev ? 'to our Bhiwandi warehouse.' : 'to the customer.') };
@@ -3048,6 +3055,13 @@ function drawCaseMark(PDFLib, page, font, mark, spot, rotation) {
     var r = c.reverse, f = c.forward;
     var btn = function (act, label) { return '<button class="case-act primary" data-act="' + act + '">' + label + '</button>'; };
     var fs = f && f.delhivery_ok ? legStage(f) : '';
+    // Other courier (15-Dec-2026): no tracking feed → the team moves it on by hand
+    if (f && f.delhivery_ok && !f.cancelled_at && isOtherCourier(f)) {
+      var awbBtn = '<button class="case-act" data-act="ocawb">Edit AWB</button>';
+      if (fs === 'Created' || fs === 'RTD') return btn('ocpick', 'Picked up by courier') + awbBtn;
+      if (fs === 'In Transit') return btn('ocdlv', 'Delivered') + '<button class="case-act" data-act="ocrto">RTO (coming back)</button>' + awbBtn;
+      if (fs === 'RTO') return btn('ocrtoin', 'RTO reached us') + awbBtn;
+    }
     // RTO came back (06-Nov-2026): Received → Send back again / Close case. Any case type.
     if (isRtoLeg(f)) {
       if (f.rto_closed_at) return '';
@@ -3130,6 +3144,23 @@ function drawCaseMark(PDFLib, page, font, mark, spot, rotation) {
     };
   }
   var COURIERS = ['Delhivery', 'Ekart'];
+  // "Other courier" chip (forward only): the parcel is already booked with another
+  // courier — we only save its name + AWB (otherCourierCreate). 15-Dec-2026
+  var OTHER_COURIERS = ['Shadowfax', 'Speed Post', 'DTDC', 'Blue Dart', 'Professional', 'Other'];
+  function bookShipment(order) {
+    var o = Object.assign({}, order), name = o._ocName === 'Other' ? o._ocOther : o._ocName, awb = o._ocAwb;
+    delete o._ocName; delete o._ocOther; delete o._ocAwb;
+    if (o.courier !== 'Other') return post(o.courier === 'Ekart' ? 'ekartCreateOrder' : 'delhiveryCreateOrder', { order: o });
+    delete o.courier; o.courier_name = name; o.awb = awb;
+    return post('otherCourierCreate', { order: o });
+  }
+  // Name + AWB filled in? (true for Delhivery / Ekart)
+  function otherCourierOk(o) {
+    if (o.courier !== 'Other') return true;
+    if (o._ocName === 'Other' && !o._ocOther) { alert('Enter the courier name.'); return false; }
+    if (!/^[A-Za-z0-9-]{5,40}$/.test(String(o._ocAwb || '').replace(/\s+/g, ''))) { alert('Enter the AWB no. given by the courier.'); return false; }
+    return true;
+  }
   function ckey(name) { return name === 'Ekart' ? 'ekart' : 'delhivery'; }
 
   // ── Send-back confirm panel (editable) ─────────────────────────────
@@ -3363,6 +3394,7 @@ function drawCaseMark(PDFLib, page, font, mark, spot, rotation) {
           sb.refused[order.courier] = true; sb.sv[order.courier] = { ok: false, text: 'Refused this PIN' };
           var alt = COURIERS.filter(function (x) { return sb.sv[x] && sb.sv[x].ok; })[0];
           sb.note = order.courier + ' refused PIN ' + o.pin + (alt ? ' — switched to ' + alt + '.' : '.');
+          if (!alt && sb.sv.Other) { alt = 'Other'; sb.autoOther = true; sb.note = o.courier + ' refused PIN ' + o.pin + ' — neither courier delivers there.'; }
           if (alt) o.courier = alt;
           renderSendBack(); return;
         }
@@ -3509,7 +3541,8 @@ function drawCaseMark(PDFLib, page, font, mark, spot, rotation) {
     var o = sb.o, r = sb.r, spare = sb.mode === 'spare', what = spare ? 'spare part dispatch' : 'FOC dispatch';
     if (!o._sku) { alert('Enter the part being sent.'); return; }
     if (!(parseFloat(o.total_amount) > 0)) { alert('Enter the value of the part (₹).'); return; }
-    if (!confirm('Book ' + what + '?\n\nPart: ' + o._sku + '\nTo: ' + o.name + ', ' + o.pin + '\nCourier: ' + o.courier + '\n\n' +
+    if (!otherCourierOk(o)) return;
+    if (!confirm('Book ' + what + '?\n\nPart: ' + o._sku + '\nTo: ' + o.name + ', ' + o.pin + '\nCourier: ' + (o.courier === 'Other' ? (o._ocName === 'Other' ? o._ocOther : o._ocName) + ' · ' + o._ocAwb : o.courier) + '\n\n' +
       (spare ? 'Paid by the customer — nothing is picked up; they repair it themselves. The final invoice is made right after.' : 'The part goes free of cost — nothing is picked up from the customer.'))) return;
     yesBtn.disabled = true; yesBtn.textContent = 'Booking…';
     try {
@@ -3524,7 +3557,7 @@ function drawCaseMark(PDFLib, page, font, mark, spot, rotation) {
       if (cs.state) order.state = cs.state;
       var res, attempts = 0;
       while (true) {                 // same duplicate-ID retry as Create Parcel Pickup
-        res = await post(order.courier === 'Ekart' ? 'ekartCreateOrder' : 'delhiveryCreateOrder', { order: order });
+        res = await bookShipment(order);
         if (res.ok) break;
         var pkg = res.response && res.response.packages && res.response.packages[0];
         var remarks = [res.error].concat(pkg && pkg.remarks ? [].concat(pkg.remarks) : []);
@@ -3541,6 +3574,7 @@ function drawCaseMark(PDFLib, page, font, mark, spot, rotation) {
           sb.refused[order.courier] = true; sb.sv[order.courier] = { ok: false, text: 'Refused this PIN' };
           var alt = COURIERS.filter(function (x) { return sb.sv[x] && sb.sv[x].ok; })[0];
           sb.note = order.courier + ' refused PIN ' + o.pin + (alt ? ' — switched to ' + alt + '.' : '.');
+          if (!alt && sb.sv.Other) { alt = 'Other'; sb.autoOther = true; sb.note = o.courier + ' refused PIN ' + o.pin + ' — neither courier delivers there.'; }
           if (alt) o.courier = alt;
           renderSendBack(); return;
         }
@@ -3594,12 +3628,20 @@ function drawCaseMark(PDFLib, page, font, mark, spot, rotation) {
       if (sb.refused[name]) { st.ok = false; st.text = 'Refused this PIN'; }
       sb.sv[name] = st;
     }));
+    // Going out: "Other courier" is always possible, and picked when neither serves the PIN.
+    if (!rev) {
+      sb.sv.Other = { ok: true, text: 'Already booked elsewhere' };
+      if (!o._ocName) o._ocName = OTHER_COURIERS[0];
+      var serves = COURIERS.filter(function (x) { return sb.sv[x] && sb.sv[x].ok; });
+      if (!serves.length) { if (o.courier !== 'Other') { o.courier = 'Other'; sb.autoOther = true; } }
+      else if (o.courier === 'Other' && sb.autoOther) { o.courier = serves[0]; sb.autoOther = false; }
+    }
     // Book Pickup: pre-select the cheapest serviceable courier, unless the
     // user has already clicked a chip themselves (03-Nov-2026).
     if ((sb.mode === 'pickup' || sb.mode === 'foc' || sb.mode === 'spare') && !sb.manual) {
       var best = COURIERS.filter(function (x) { return sb.sv[x] && sb.sv[x].ok && isFinite(sb.sv[x].amt); })
         .sort(function (x, y) { return sb.sv[x].amt - sb.sv[y].amt; })[0];
-      if (best) sb.o.courier = best;
+      if (best && !(sb.o.courier === 'Other' && !sb.autoOther)) sb.o.courier = best;
     }
   }
 
@@ -3613,12 +3655,14 @@ function drawCaseMark(PDFLib, page, font, mark, spot, rotation) {
   function renderSendBack() {
     var o = sb.o, panel = document.getElementById('cm-confirm');
     var anyOk = COURIERS.some(function (x) { return sb.sv[x] && sb.sv[x].ok; });
-    var chips = COURIERS.map(function (name) {
+    var pk = sb.mode === 'pickup', other = !pk && o.courier === 'Other';
+    if (!pk) anyOk = true;   // Other courier is always there
+    var chips = COURIERS.concat(pk ? [] : ['Other']).map(function (name) {
       var st = sb.sv[name] || { text: '…' };
       return '<button type="button" class="sb-chip' + (o.courier === name ? ' on' : '') + (st.ok ? '' : ' off') + '" data-courier="' + name + '"' + (st.ok ? '' : ' disabled') + '>' +
-        '<b>' + name + '</b><span>' + (st.ok ? '&#10003; ' : '&#10007; ') + esc(st.text) + (st.cost ? ' · ' + esc(st.cost) : '') + '</span></button>';
+        '<b>' + (name === 'Other' ? 'Other courier' : name) + '</b><span>' + (st.ok ? '&#10003; ' : '&#10007; ') + esc(st.text) + (st.cost ? ' · ' + esc(st.cost) : '') + '</span></button>';
     }).join('');
-    var pk = sb.mode === 'pickup', spare = sb.mode === 'spare', foc = sb.mode === 'foc' || spare;
+    var spare = sb.mode === 'spare', foc = sb.mode === 'foc' || spare;
     panel.innerHTML =
       '<div class="cm-sec-title" style="margin-bottom:8px">' + (pk ? 'Confirm pickup' : spare ? 'Confirm spare part dispatch · paid by customer, no pickup' : foc ? 'Confirm FOC dispatch · free part, no pickup' : sb.mode === 'resend' ? 'Confirm send back again · ' + ordinal(o._attempt) + ' attempt' : 'Confirm send back') + '</div>' +
       '<div class="cm-summary">' +
@@ -3648,17 +3692,23 @@ function drawCaseMark(PDFLib, page, font, mark, spot, rotation) {
       '</div>' +
       '<div class="cm-k" style="margin:12px 0 6px">Courier partner &amp; serviceability for ' + esc(o.pin) + '</div>' +
       '<div class="sb-chips">' + chips + '</div>' +
+      (other ? '<div class="sb-other"><div><div class="cm-k">Courier</div><select class="sb-input" id="sb-ocname">' +
+          OTHER_COURIERS.map(function (x) { return '<option' + (x === o._ocName ? ' selected' : '') + '>' + x + '</option>'; }).join('') + '</select></div>' +
+        '<div' + (o._ocName === 'Other' ? '' : ' hidden') + ' id="sb-ocother-w"><div class="cm-k">Courier name</div><input class="sb-input" id="sb-ocother" maxlength="40" autocomplete="off" value="' + esc(o._ocOther || '') + '"></div>' +
+        '<div><div class="cm-k">AWB no.</div><input class="sb-input mono" id="sb-ocawb" maxlength="44" autocomplete="off" placeholder="e.g. SF1234567890AB" value="' + esc(o._ocAwb || '') + '"></div></div>' : '') +
       '<div class="cm-acts" style="border-top:none;padding-top:0;margin-top:12px">' +
-        '<button class="case-act primary" id="sb-yes"' + (anyOk ? '' : ' disabled') + '>' + (pk ? 'Book pickup' : spare ? 'Book spare part dispatch' : foc ? 'Book FOC dispatch' : 'Book send back') + '</button>' +
+        '<button class="case-act primary" id="sb-yes"' + (anyOk ? '' : ' disabled') + '>' + (pk ? 'Book pickup' : other ? 'Save ' + (spare ? 'spare part dispatch' : foc ? 'FOC dispatch' : 'send back') : spare ? 'Book spare part dispatch' : foc ? 'Book FOC dispatch' : 'Book send back') + '</button>' +
         '<button class="case-act" id="sb-no">Cancel</button>' +
         '<span class="cm-muted" style="margin-left:auto">' + (sb.note ? '<b style="color:var(--accent)">' + esc(sb.note) + '</b> ' : '') +
-          (anyOk ? 'Nothing is booked until you confirm.' : pk ? 'Neither courier picks up here — use Self-ship in Create Parcel Pickup.' : 'Neither courier delivers here — send it another way.') + '</span>' +
+          (other ? 'Saves the AWB only — book the parcel with the courier yourself first.' : anyOk ? 'Nothing is booked until you confirm.' : 'Neither courier picks up here — use Self-ship in Create Parcel Pickup.') + '</span>' +
       '</div>';
     panel.hidden = false;
 
     panel.querySelectorAll('.sb-chip').forEach(function (ch) {
-      ch.addEventListener('click', function () { o.courier = ch.dataset.courier; sb.manual = true; sb.note = ''; readInputs(); renderSendBack(); });
+      ch.addEventListener('click', function () { readInputs(); o.courier = ch.dataset.courier; sb.manual = true; sb.autoOther = false; sb.note = ''; renderSendBack(); });
     });
+    var ocn = document.getElementById('sb-ocname');
+    if (ocn) ocn.addEventListener('change', function () { o._ocName = ocn.value; document.getElementById('sb-ocother-w').hidden = ocn.value !== 'Other'; });
     // Product / value change → refresh package from listing data and re-check estimates.
     var t = null;
     function changed(e) {
@@ -3680,6 +3730,7 @@ function drawCaseMark(PDFLib, page, font, mark, spot, rotation) {
         await checkCouriers();
         if (!sb.sv[o.courier] || !sb.sv[o.courier].ok) {
           var alt = COURIERS.filter(function (x) { return sb.sv[x] && sb.sv[x].ok; })[0];
+          if (!alt && sb.sv.Other) { alt = 'Other'; sb.autoOther = true; sb.note = o.courier + ' refused PIN ' + o.pin + ' — neither courier delivers there.'; }
           if (alt) o.courier = alt;
         }
         renderSendBack();
@@ -3732,6 +3783,9 @@ function drawCaseMark(PDFLib, page, font, mark, spot, rotation) {
     });
     var kgEl = document.getElementById('sb-kg'), g = kgEl && Math.round(parseFloat(kgEl.value) * 1000);
     if (g > 0) sb.o.weight = g;
+    ['sb-ocname:_ocName', 'sb-ocother:_ocOther', 'sb-ocawb:_ocAwb'].forEach(function (x) {
+      var k = x.split(':'), e = document.getElementById(k[0]); if (e) sb.o[k[1]] = e.value.trim();
+    });
     var jb = document.getElementById('sb-job');
     if (jb && jb.value) sb.o.job_type = jb.value;
     sb.o.products_desc = sb.o.job_type + ' - ' + sb.o._sku;
@@ -3740,6 +3794,7 @@ function drawCaseMark(PDFLib, page, font, mark, spot, rotation) {
   async function bookSendBack(yesBtn) {
     var c = sb.c, o = sb.o;
     if (!o._sku) { alert('Enter the product being sent.'); return; }
+    if (!otherCourierOk(o)) return;
     yesBtn.disabled = true; yesBtn.textContent = 'Booking…';
     try {
       var rv = c.reverse;   // request case → F + request ID (FWRN-…), else FRPR/FRPL serial
@@ -3759,7 +3814,7 @@ function drawCaseMark(PDFLib, page, font, mark, spot, rotation) {
       if (cs.state) order.state = cs.state;
       var res, attempts = 0;
       while (true) {                 // same duplicate-ID retry as Create Parcel Pickup
-        res = await post(order.courier === 'Ekart' ? 'ekartCreateOrder' : 'delhiveryCreateOrder', { order: order });
+        res = await bookShipment(order);
         if (res.ok) break;
         var pkg = res.response && res.response.packages && res.response.packages[0];
         var remarks = [res.error].concat(pkg && pkg.remarks ? [].concat(pkg.remarks) : []);
@@ -3783,6 +3838,7 @@ function drawCaseMark(PDFLib, page, font, mark, spot, rotation) {
           sb.sv[order.courier] = { ok: false, text: 'Refused this PIN' };
           var alt = COURIERS.filter(function (x) { return sb.sv[x] && sb.sv[x].ok; })[0];
           sb.note = order.courier + ' refused PIN ' + o.pin + (alt ? ' — switched to ' + alt + '.' : '.');
+          if (!alt && sb.sv.Other) { alt = 'Other'; sb.autoOther = true; sb.note = o.courier + ' refused PIN ' + o.pin + ' — neither courier delivers there.'; }
           if (alt) o.courier = alt;
           renderSendBack();
           return;
@@ -3810,7 +3866,7 @@ function drawCaseMark(PDFLib, page, font, mark, spot, rotation) {
       if (fresh) openCase(fresh); else closeCase();
     } catch (e) {
       alert("Couldn't book the send back: " + e.message);
-      yesBtn.disabled = false; yesBtn.textContent = 'Book send back';
+      yesBtn.disabled = false; yesBtn.textContent = sb && sb.o.courier === 'Other' ? 'Save send back' : 'Book send back';
     }
   }
 
@@ -4418,6 +4474,33 @@ function drawCaseMark(PDFLib, page, font, mark, spot, rotation) {
     } catch (e) { alert("Couldn't update: " + e.message); btn.disabled = false; }
   }
 
+  // Other courier: fix the AWB, or move the parcel to its next stage by hand.
+  var OC_STEP = {
+    ocpick: ['In Transit', 'has the courier picked up the parcel from us?'],
+    ocdlv: ['Delivered', 'has the customer received the parcel?\n\nThis closes the case and the customer gets the "delivered" WhatsApp message.'],
+    ocrto: ['RTO', 'is the parcel coming back to us (RTO)?'],
+    ocrtoin: ['RTO Delivered', 'has the returned parcel reached our warehouse?']
+  };
+  async function otherCourierAction(c, btn) {
+    var f = c.forward, st = OC_STEP[btn.dataset.act], body = { order_id: f.order_id };
+    if (st) {
+      if (!confirm(c.caseNo + ' · ' + f.courier + ' ' + f.waybill + ': ' + st[1])) return;
+      body.stage = st[0];
+    } else {
+      var t = prompt(f.courier + ' AWB no. for ' + f.order_id + ':', f.waybill || '');
+      if (t === null || !t.trim() || t.trim() === f.waybill) return;
+      body.awb = t.trim();
+    }
+    btn.disabled = true;
+    try {
+      var res = await post('otherCourierUpdate', body);
+      if (!res.ok) throw new Error(res.error || 'failed');
+      await load(false);
+      var fresh = cases.filter(function (x) { return x.id === c.id; })[0];
+      if (fresh) openCase(fresh); else closeCase();
+    } catch (e) { alert("Couldn't update: " + e.message); btn.disabled = false; }
+  }
+
   // Step 5 done / reopened (Repair done). Paid repairs: Payments Step 2 must be
   // paid or "Not repaired" first — checked here and again by the Worker.
   async function repairDoneAction(c, btn, undo) {
@@ -4507,6 +4590,7 @@ function drawCaseMark(PDFLib, page, font, mark, spot, rotation) {
     if (btn.dataset.act === 'ticket') return ticketPanel(c);
     if (btn.dataset.act === 'addtrk' || btn.dataset.act === 'arrived') return selfShipAction(c, btn);
     if (btn.dataset.act === 'handover') return handOverAction(c, btn);
+    if (/^oc/.test(btn.dataset.act)) return otherCourierAction(c, btn);
     // Received → confirm box with the UC inward details (05-Dec-2026); FOC keeps the plain confirm.
     if ((btn.dataset.act === 'recv' || btn.dataset.act === 'recvearly') && !isFocCase(c)) return inwardPanel(c, btn.dataset.act);
     var a = ACTS[btn.dataset.act];
@@ -4542,7 +4626,7 @@ function drawCaseMark(PDFLib, page, font, mark, spot, rotation) {
     if (window.TM_ROLE !== 'admin' && window.TM_ROLE !== 'manager') return null;
     var r = c.reverse, f = c.forward;
     if (r && r.delhivery_ok && !r.received_at && legStage(r) === 'Delivered' && !isSelfShip(r)) return r;
-    if (f && f.delhivery_ok && legStage(f) === 'Delivered') return f;
+    if (f && f.delhivery_ok && legStage(f) === 'Delivered' && !isOtherCourier(f)) return f;
     return null;
   }
 
@@ -5110,7 +5194,7 @@ function drawCaseMark(PDFLib, page, font, mark, spot, rotation) {
     // Bottom row: next-step button(s), then Track now per leg on the right.
     var trackBtns = legs.map(function (l, i) {
       var o = l[0];
-      if (!o.delhivery_ok || !o.waybill || isSelfShip(o)) return '';
+      if (!o.delhivery_ok || !o.waybill || isSelfShip(o) || isOtherCourier(o)) return '';
       var lbl = legs.length > 1 ? (o.direction === 'reverse' ? 'Track pickup' : c.attempt > 1 ? 'Track #' + ((c.prev || []).indexOf(o) + 1 || c.attempt) : 'Track send-back') : 'Track now';
       return '<button class="track-btn" data-leg="' + i + '">' + lbl + '</button>';
     }).join('');
@@ -5118,7 +5202,7 @@ function drawCaseMark(PDFLib, page, font, mark, spot, rotation) {
     // has an AWB (first download → Ready To Dispatch; later ones = reprint).
     var fl = c.forward;
     // Not once the parcel has finished its trip (delivered, back to us, lost, cancelled).
-    var labelBtn = fl && fl.delhivery_ok && fl.waybill && ['Cancelled', 'Delivered', 'RTO Delivered', 'Lost'].indexOf(legStage(fl)) === -1
+    var labelBtn = fl && fl.delhivery_ok && fl.waybill && !isOtherCourier(fl) && ['Cancelled', 'Delivered', 'RTO Delivered', 'Lost'].indexOf(legStage(fl)) === -1
       ? '<button class="case-act primary" data-act="label">&#11015; Download Label</button>' : '';
     var tkBtn = ticketLeg(c) ? '<button class="case-act" data-act="ticket">Not received &#8211; raise ticket</button>' : '';
     // Courier escalation ticket — same popup as the list's Raise ticket button.
