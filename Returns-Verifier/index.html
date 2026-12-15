@@ -279,6 +279,11 @@ html:not([data-theme="light"]) .input { color-scheme: dark; }
 .line-row.is-bad .line-sku { border-color: #f87171; }
 .line-row.is-bad .line-note { color: #f87171; }
 .line-row.is-dup .line-note { color: var(--c-orange); }
+/* 15-Dec-2026: SKU with no E3 record yet — a warning, not an error */
+.line-row.is-noe3 .line-note { color: var(--c-orange); }
+.line-row.is-noe3:not(.is-ok) .line-sku { border-color: var(--c-orange-border); }
+.use-anyway { font: 600 12.5px var(--font-body); background: var(--c-orange-dim); border: 1px solid var(--c-orange-border); color: var(--c-orange); border-radius: 20px; padding: 3px 10px; cursor: pointer; }
+.use-anyway:hover { border-color: var(--c-orange); }
 .line-row.is-check { background: var(--c-orange-dim); box-shadow: inset 3px 0 0 var(--c-orange); }
 .line-row.is-bad { box-shadow: inset 3px 0 0 #f87171; }
 .line-state { display: flex; align-items: center; height: 38px; }
@@ -1024,7 +1029,7 @@ html .site-header { background: var(--tmh-bg); }
   // sugg = up to 3 suggested UC SKUs shown as chips under the line.
   function newLine(sku, qty, extra) {
     var l = { id: nextId++, sku: sku || '', qty: qty == null ? '' : qty, raw: '', qtyRaw: '', check: false, sugg: [] };
-    if (extra) { l.raw = extra.raw || ''; l.qtyRaw = extra.qtyRaw || ''; l.check = !!extra.check; l.sugg = extra.sugg || []; }
+    if (extra) { l.e3ok = extra.e3ok || ''; l.raw = extra.raw || ''; l.qtyRaw = extra.qtyRaw || ''; l.check = !!extra.check; l.sugg = extra.sugg || []; }
     return l;
   }
 
@@ -1043,12 +1048,14 @@ html .site-header { background: var(--tmh-bg); }
     return false;
   }
 
-  // Line state: empty | ok | bad (not an enabled UC SKU) ; dup flag separate
+  // Line state: empty | ok | bad (not an enabled UC SKU) | noe3 (E3 has no
+  // record of it yet — warning) ; dup flag separate.
+  // l.e3ok = the SKU the person chose "Use anyway" for (a new SKU asks again).
   function lineStatus(l) {
     if (!l.sku.trim()) return 'empty';
     if (!ucSet[l.sku]) return 'bad';
     // 30-Nov-2026: UC can only receive a return into E3 against a SKU E3 holds
-    if (e3Set && !e3Set[l.sku]) return 'noe3';
+    if (e3Set && !e3Set[l.sku] && l.e3ok !== l.sku) return 'noe3';
     return 'ok';
   }
   // E3's twin of a SKU E3 never stocked — same first part, most words in common.
@@ -1096,7 +1103,7 @@ html .site-header { background: var(--tmh-bg); }
           '<div class="line-note"></div>' +
           '<div class="sugg e3-sugg"></div>' +
           '<div class="line-read-m">' + (l.raw ? 'Slip reads “' + esc(l.raw) + '”' : '') + '</div>' +
-          '<div class="sugg">' + (l.check && l.sugg.length ? l.sugg.map(function (s) { return '<button class="sugg-chip" data-sku="' + esc(s) + '">' + esc(s) + '</button>'; }).join('') : '') + '</div>' +
+          '<div class="sugg scan-sugg">' + (l.check && l.sugg.length ? l.sugg.map(function (s) { return '<button class="sugg-chip" data-sku="' + esc(s) + '">' + esc(s) + '</button>'; }).join('') : '') + '</div>' +
         '</div>' +
         '<input class="input line-qty" type="number" min="1" step="1" inputmode="numeric" value="' + esc(l.qty) + '" aria-label="Qty line ' + (i + 1) + '">' +
         '<div class="line-state"><span class="state-pill"></span></div>' +
@@ -1118,25 +1125,28 @@ html .site-header { background: var(--tmh-bg); }
       var idx = lines.indexOf(l) + 1;
       var note = '';
       row.classList.toggle('is-ok', st === 'ok');
-      row.classList.toggle('is-bad', st === 'bad' || st === 'noe3');
+      row.classList.toggle('is-bad', st === 'bad');
+      var accepted = st === 'ok' && !!e3Set && !e3Set[l.sku];   // "Use anyway" chosen
+      row.classList.toggle('is-noe3', st === 'noe3' || accepted);
       row.classList.toggle('is-check', !!l.check);
       var dupOf = dups[l.sku] ? dups[l.sku].filter(function (n) { return n !== idx; }) : null;
       row.classList.toggle('is-dup', !!(dupOf && dupOf.length) && st === 'ok');
       if (st === 'bad') note = ucSkus.length ? 'Not an enabled simple UC SKU (bundles aren\'t allowed) — pick one from the list' : 'UC SKU list not loaded';
-      else if (st === 'noe3') note = 'E3 has never stocked this SKU — UC will reject it. Use E3\'s SKU' + (e3Twins(l.sku).length ? ':' : ' (none similar found — check the product)');
-      // Twin chips for E3-never-stocked SKUs (rebuilt only when the SKU changes)
-      var tw = row.querySelector('.e3-sugg');
-      if (tw && tw.dataset.for !== (st === 'noe3' ? l.sku : '')) {
-        tw.dataset.for = st === 'noe3' ? l.sku : '';
-        tw.innerHTML = st === 'noe3' ? e3Twins(l.sku).map(function (s) { return '<button class="sugg-chip" data-sku="' + esc(s) + '">' + esc(s) + '</button>'; }).join('') : '';
+      else if (st === 'noe3') note = 'E3 has no record of this SKU yet — UC may not accept it in the push. Use E3\'s SKU if it is the same product, or use this one anyway:';
+      else if (accepted) note = 'New to E3 — if the push can\'t add this line, add it by hand in UC';
+      if (dupOf && dupOf.length && (!note || accepted)) note += (note ? ' · ' : '') + 'Also on line ' + dupOf.join(', ') + ' — will be merged in the CSV';
+      // Twin chips + "Use anyway" (rebuilt only when the SKU or its state changes)
+      var tw = row.querySelector('.e3-sugg'), twFor = st === 'noe3' ? l.sku : '';
+      if (tw && (tw.dataset.for || '') !== twFor) {
+        tw.dataset.for = twFor;
+        tw.innerHTML = twFor ? e3Twins(l.sku).map(function (s) { return '<button class="sugg-chip" data-sku="' + esc(s) + '">' + esc(s) + '</button>'; }).join('') + '<button class="use-anyway">Use anyway</button>' : '';
       }
-      else if (dupOf && dupOf.length) note = 'Also on line ' + dupOf.join(', ') + ' — will be merged in the CSV';
       row.querySelector('.line-note').textContent = note;
       var pill = row.querySelector('.state-pill');
       var qOk = parseInt(l.qty, 10) > 0;
       if (st === 'empty' || st === 'typing') { pill.textContent = ''; pill.className = 'state-pill'; }
-      else if (st === 'bad' || st === 'noe3' || !qOk) { pill.textContent = 'Fix'; pill.className = 'state-pill st-fix'; }
-      else if (l.check) { pill.textContent = 'Check'; pill.className = 'state-pill st-check'; }
+      else if (st === 'bad' || !qOk) { pill.textContent = 'Fix'; pill.className = 'state-pill st-fix'; }
+      else if (l.check || st === 'noe3') { pill.textContent = 'Check'; pill.className = 'state-pill st-check'; }
       else { pill.textContent = 'OK'; pill.className = 'state-pill st-ok'; }
     });
     refreshTotals();
@@ -1251,7 +1261,7 @@ html .site-header { background: var(--tmh-bg); }
   function clearCheck(l, el) {
     // Always drop the chips once a pick/edit is made, even if the line
     // was already unchecked (chips could otherwise linger).
-    var row = el.closest('.line-row'); if (row) row.querySelector('.sugg').innerHTML = '';
+    var row = el.closest('.line-row'); if (row) row.querySelector('.scan-sugg').innerHTML = '';
     if (!l.check) return;
     l.check = false; l.sugg = [];
   }
@@ -1262,7 +1272,15 @@ html .site-header { background: var(--tmh-bg); }
     var row = e.target.closest('.line-row'); if (!row) return;
     if (e.relatedTarget && row.contains(e.relatedTarget)) return;   // still inside this line
     var l = getLine(+row.dataset.id); if (!l || l.check) return;
-    if (lineStatus(l) === 'ok') row.querySelector('.sugg').innerHTML = '';
+    if (lineStatus(l) === 'ok') row.querySelector('.scan-sugg').innerHTML = '';
+  });
+
+  // "Use anyway" — keep a SKU that E3 has no record of yet.
+  listEl.addEventListener('click', function (e) {
+    if (!e.target.classList.contains('use-anyway')) return;
+    var l = rowOf(e.target); if (!l) return;
+    l.e3ok = l.sku;
+    clearCheck(l, e.target); refreshStates(); saveDraft();
   });
 
   listEl.addEventListener('mousedown', function (e) {
