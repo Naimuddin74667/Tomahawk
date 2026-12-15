@@ -272,7 +272,7 @@ html[data-theme="light"]       .icon-moon { display: none; }
      BLOCK 4 — STAT CARDS
 ============================================================ -->
 <style>
-.stats-row { display: grid; grid-template-columns: repeat(5, 1fr); gap: 12px; margin-bottom: 24px; }
+.stats-row { display: grid; grid-template-columns: repeat(6, 1fr); gap: 12px; margin-bottom: 24px; }
 .stat-card {
   background: var(--bg-surface); border: 1px solid var(--border-subtle);
   border-radius: var(--radius-lg); padding: 16px 18px;
@@ -1093,6 +1093,11 @@ html .site-header { background: var(--tmh-bg); }
       <div class="stat-value" id="stat-bundle-sku">—</div>
       <div class="stat-sub">master SKUs from Item Master · click to view</div>
     </div>
+    <div class="stat-card" id="card-stock-taken">
+      <div class="stat-label">Stock Taken</div>
+      <div class="stat-value" id="stat-stock-taken">—</div>
+      <div class="stat-sub">E3 physical count done · date + days ago · click to view</div>
+    </div>
     <div class="stat-card" id="card-archived">
       <div class="stat-label">Archived SKUs</div>
       <div class="stat-value" id="stat-archived">—</div>
@@ -1618,6 +1623,8 @@ html .site-header { background: var(--tmh-bg); }
       // BUNDLE_MASTER_DATA above) — independent of G4/E3 stock, since
       // bundle SKUs are compositions, not warehouse-stocked items.
       baseRows = bundleMasterRows;
+    } else if (currentView === 'stocktaken') {
+      baseRows = stockTakenRows();
     } else {
       baseRows = idleRows.filter(function (r) {
         var isArchivedRow = archivedSkus.hasOwnProperty(r.skuCode);
@@ -1642,6 +1649,12 @@ html .site-header { background: var(--tmh-bg); }
 
     if (isBundleView) {
       visibleRows.sort(function (a, b) { return a.skuCode.localeCompare(b.skuCode); });
+    } else if (currentView === 'stocktaken') {
+      // Newest count first, then SKU A–Z
+      visibleRows.sort(function (a, b) {
+        if (a.stockTake.date !== b.stockTake.date) return a.stockTake.date < b.stockTake.date ? 1 : -1;
+        return a.skuCode.localeCompare(b.skuCode);
+      });
     } else {
       visibleRows.sort(function (a, b) {
         var field = (currentView === 'idealstock') ? 'E3_stock' : 'G4_stock';
@@ -1694,6 +1707,7 @@ html .site-header { background: var(--tmh-bg); }
     document.getElementById('stat-ideal-stock').textContent = idealStockCount;
     document.getElementById('stat-bundle-sku').textContent = bundleSkuCount;
     document.getElementById('stat-archived').textContent = archivedCount;
+    document.getElementById('stat-stock-taken').textContent = stockTakenRows().length;
   }
 
   // Qty/Box = UC "Pieces Per Carton" (live from the Supabase mirror). Read
@@ -1940,8 +1954,56 @@ html .site-header { background: var(--tmh-bg); }
       });
   }
 
+  // ---- STOCK TAKEN (E3 physical count log) --------------------------------
+  // Confirmed E3 stock takes. Add one line per SKU when a count is confirmed:
+  //   date = count date (YYYY-MM-DD), uc = UC qty at count time (incl.
+  //   reserved), physical = counted qty. Full notes: project doc
+  //   claude/e3-stock-take-log.md
+  var STOCK_TAKEN = [
+    { sku: 'TCS-12A_Bare-Tool',       date: '2026-11-12', uc: 51, physical: 50 },
+    { sku: 'TCS-8A_Bare-Tool',        date: '2026-11-12', uc: 52, physical: 72 },
+    { sku: 'TCS-401-Chainsaw-CL',     date: '2026-11-12', uc: 34, physical: 93 },
+    { sku: 'SAW-6001-Chiansaw-CL',    date: '2026-11-12', uc: 26, physical: 27 },
+    { sku: 'O-32-A-4-Chainsaw-CL',    date: '2026-11-12', uc: 15, physical: 4 },
+    { sku: 'TCS-1660-Chainsaw-16-CL', date: '2026-11-12', uc: 11, physical: 9 },
+    { sku: 'TCS-8A_TPER-A-Combo',     date: '2026-11-12', uc: 7,  physical: 7 },
+    { sku: 'TCS-401_TPER-A-Combo',    date: '2026-11-12', uc: 6,  physical: 6 },
+    { sku: 'TSPB-Rod-6M',             date: '2026-12-15', uc: 8,  physical: 16 },
+    { sku: 'TSPB-Rod-4M',             date: '2026-12-15', uc: 6,  physical: 6 },
+    { sku: 'TSPB-Brush-Water',        date: '2026-12-15', uc: 2,  physical: 8 },
+    { sku: 'TSPB-Wiper',              date: '2026-12-15', uc: 0,  physical: 15 }
+  ];
+
+  // Whole days between a YYYY-MM-DD date and today (local time).
+  function daysSince(ymd) {
+    var p = ymd.split('-');
+    var then = new Date(+p[0], +p[1] - 1, +p[2]);
+    var now = new Date(); now.setHours(0, 0, 0, 0);
+    return Math.round((now - then) / 86400000);
+  }
+  function fmtDate(ymd) {
+    var p = ymd.split('-');
+    var m = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'][+p[1] - 1];
+    return p[2] + '-' + m + '-' + p[0];
+  }
+
+  // Rows for the Stock Taken view: live SKU row (category, E3 now) merged
+  // with the count entry. If a SKU appears twice, the latest count wins.
+  function stockTakenRows() {
+    var latest = {};
+    STOCK_TAKEN.forEach(function (e) {
+      if (!latest[e.sku] || e.date > latest[e.sku].date) latest[e.sku] = e;
+    });
+    return Object.keys(latest).map(function (sku) {
+      var live = findRow(sku) || { skuCode: sku, name: '', categoryCode: '', E3_stock: 0, G4_stock: 0 };
+      var r = Object.assign({}, live);
+      r.stockTake = latest[sku];
+      return r;
+    });
+  }
+
   // ---- VIEW SWITCHING (driven by the stat cards, no separate tab bar) --------
-  var CARD_FOR_VIEW = { idle: 'card-idle-skus', lowstock: 'card-low-stock-e3', idealstock: 'card-ideal-stock', bundlesku: 'card-bundle-sku', archived: 'card-archived' };
+  var CARD_FOR_VIEW = { idle: 'card-idle-skus', lowstock: 'card-low-stock-e3', idealstock: 'card-ideal-stock', bundlesku: 'card-bundle-sku', stocktaken: 'card-stock-taken', archived: 'card-archived' };
   function setView(view) {
     currentView = view;
     Object.keys(CARD_FOR_VIEW).forEach(function (v) {
@@ -1958,6 +2020,10 @@ html .site-header { background: var(--tmh-bg); }
     if (currentView === 'bundlesku') {
       cols = ['<th>Bundle / Master SKU</th>', '<th>Category</th>', '<th>Linked simple SKUs</th>',
               '<th>Component stock</th>', '<th class="num">Combo Qty</th>'];
+    } else if (currentView === 'stocktaken') {
+      cols = ['<th>SKU</th>', '<th>Category</th>', '<th class="num">UC at count</th>',
+              '<th class="num">Physical</th>', '<th class="num">Diff</th>', '<th class="num">E3 now</th>',
+              '<th>Stock take date</th>', '<th class="num">Days ago</th>'];
     } else {
       var sortField = currentView === 'idealstock' ? 'E3' : 'G4';
       var arrow = sortDesc ? '↓' : '↑';
@@ -1991,6 +2057,8 @@ html .site-header { background: var(--tmh-bg); }
         emptyMsg = 'No SKUs currently have E3 stock with no listing of their own or via a linked bundle.';
       } else if (currentView === 'bundlesku') {
         emptyMsg = 'No bundle/master SKUs match this search.';
+      } else if (currentView === 'stocktaken') {
+        emptyMsg = 'No stock-taken SKUs match this search.';
       } else {
         emptyMsg = 'No SKUs match this view.<br>Everything in G4 either has E3 stock, or your filters are hiding it.';
       }
@@ -2012,6 +2080,28 @@ html .site-header { background: var(--tmh-bg); }
         html += '<td class="linked-sku-cell">' + formatLinkedSkus(r.components) + '</td>';
         html += '<td class="linked-sku-cell">' + formatComponentStocks(r.components) + '</td>';
         html += '<td class="num"><span class="mag-value" title="Complete bundles sellable now, limited by the scarcest component">' + computeComboQty(r.components) + '</span></td>';
+        html += '</tr>';
+      });
+      tableBody.innerHTML = html;
+      return;
+    }
+
+    if (currentView === 'stocktaken') {
+      visibleRows.forEach(function (r) {
+        var t = r.stockTake;
+        var diff = t.physical - t.uc;
+        var diffHtml = diff === 0 ? '<span style="color:var(--text-muted)">OK</span>'
+          : '<span style="color:' + (diff > 0 ? '#2e9e5b' : '#d64545') + ';font-weight:600">' + (diff > 0 ? '+' : '') + diff + '</span>';
+        var d = daysSince(t.date);
+        html += '<tr data-sku="' + escapeHtml(r.skuCode) + '">';
+        html += skuCell(r);
+        html += '<td class="cat-cell">' + escapeHtml(r.categoryCode || '—') + '</td>';
+        html += '<td class="num">' + t.uc + '</td>';
+        html += '<td class="num"><span class="mag-value">' + t.physical + '</span></td>';
+        html += '<td class="num">' + diffHtml + '</td>';
+        html += '<td class="num"><span class="stock-e3' + ((Number(r.E3_stock) || 0) === 0 ? ' is-zero' : '') + '">' + (Number(r.E3_stock) || 0) + '</span></td>';
+        html += '<td>' + fmtDate(t.date) + '</td>';
+        html += '<td class="num">' + (d === 0 ? 'Today' : d + (d === 1 ? ' day' : ' days')) + '</td>';
         html += '</tr>';
       });
       tableBody.innerHTML = html;
