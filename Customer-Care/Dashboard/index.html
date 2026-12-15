@@ -1028,6 +1028,21 @@ table, .tile-n, .pay-total, .money { font-variant-numeric: tabular-nums; }
 .badge.st-ofd, .badge.st-rtd { background: var(--warn-soft); color: var(--warn); }
 .req-chip.on, .sb-chip.on { background: var(--hero-soft); border-color: var(--hero); color: var(--hero-deep); }
 
+/* Print Repair Slip (15-Dec-2026) */
+.log-refresh#rs-btn { margin-right: 14px; color: var(--text); font-weight: 600; }
+.log-refresh#rs-btn:hover { color: var(--accent); }
+.rs-bar { display: flex; gap: 12px; align-items: center; margin-bottom: 10px; }
+.rs-bar .sb-input { flex: 1; margin-top: 0; }
+.rs-bar label { display: flex; gap: 7px; align-items: center; font-size: 12px; font-weight: 600; white-space: nowrap; cursor: pointer; }
+.rs-list { border: 1px solid var(--border); border-radius: 10px; max-height: 52vh; overflow-y: auto; }
+.rs-row { display: grid; grid-template-columns: 18px 118px 1fr 1.3fr 104px; gap: 12px; align-items: center; padding: 9px 12px; font-size: 12.5px; cursor: pointer; border-bottom: 1px solid var(--border); }
+.rs-row:last-child { border-bottom: 0; }
+.rs-row:hover { background: var(--surface2); }
+.rs-row > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rs-row input, .rs-bar input[type="checkbox"] { accent-color: var(--hero); width: 15px; height: 15px; margin: 0; }
+.rs-done { color: var(--text2); font-size: 11px; text-align: right; }
+@media (max-width: 640px) { .rs-row { grid-template-columns: 18px 1fr 1fr; } .rs-row .rs-prod { grid-column: 2 / 4; } .rs-done { text-align: left; grid-column: 2 / 4; } }
+
 /* ── Links: ink text + yellow underline (no blue links) ── */
 .log-refresh#apr-btn { margin-right: 14px; color: var(--text); font-weight: 600; }
 .log-refresh#apr-btn:hover { color: var(--accent); }
@@ -1294,7 +1309,7 @@ html[data-theme="light"] { --todo: #ECECE6; --todo-ink: #8A8A83; }
       <div class="panel-title" id="panel-title">All cases</div>
       <div class="tools">
         <input type="search" id="q" placeholder="Search order ID, customer, waybill, product…">
-        <span class="log-refresh cc-upd" title="Updates by itself while this tab is open"></span><a class="log-refresh" id="apr-btn" href="../Approvals/?create=1" style="text-decoration:none" title="Create the daily outward approval (opens Approvals)">&#9113; Create Approval</a><span class="log-refresh" id="refresh-btn">&#8635; Refresh</span>
+        <span class="log-refresh cc-upd" title="Updates by itself while this tab is open"></span><a class="log-refresh" id="apr-btn" href="../Approvals/?create=1" style="text-decoration:none" title="Create the daily outward approval (opens Approvals)">&#9113; Create Approval</a><span class="log-refresh" id="rs-btn" title="Print 4×6 repair slips for the Repair cases with us" hidden>&#128424; Print Repair Slip</span><span class="log-refresh" id="refresh-btn">&#8635; Refresh</span>
       </div>
     </div>
     <div class="table-wrap">
@@ -1323,6 +1338,20 @@ html[data-theme="light"] { --todo: #ECECE6; --todo-ink: #8A8A83; }
   </div>
 </div>
 
+
+<!-- Print Repair Slip: tick Request IDs → one PDF, 4×6 thermal, 1 slip per label (15-Dec-2026) -->
+<div class="modal-backdrop" id="rs-modal" hidden>
+  <div class="modal" style="max-width:760px">
+    <div class="modal-head">
+      <div><div class="modal-title">Print Repair Slip</div><div class="modal-sub">Repair cases with us, oldest first &middot; 4&times;6 label, one slip per request</div></div>
+      <button class="modal-close" id="rs-close" title="Close">&#10005;</button>
+    </div>
+    <div class="rs-bar"><label><input type="checkbox" id="rs-all"> Select all</label>
+      <input class="sb-input" type="search" id="rs-q" placeholder="Search request ID, customer, product…"></div>
+    <div class="rs-list" id="rs-list"></div>
+    <div class="cm-acts"><button type="button" class="case-act primary" id="rs-go" disabled>Download slips</button><span class="cm-muted" id="rs-msg" style="font-size:12px"></span></div>
+  </div>
+</div>
 
 <!-- Case details + live tracking popup -->
 <div class="modal-backdrop" id="case-modal" hidden>
@@ -1818,6 +1847,109 @@ async function buildRefundFormPdf(d) {
   doc.text('System-generated from Customer Care Dashboard · Confidential', L, 818);
   doc.text('Page 1 of 1', R, 818, { align: 'right' });
 
+  return doc.output('blob');
+}
+
+// ══ REPAIR SLIP PDF (15-Dec-2026) — 4×6 inch thermal label, 1 slip per page.
+// Pure black only (thermal printers print grey badly). list = [{ id, warranty,
+// name, phone, orderId, received, address, product, issue, says }].
+// Helvetica has no Hindi: such text is drawn on a canvas and placed as an image.
+function cleanSlipText(t) {
+  return String(t == null ? '' : t)
+    .replace(/[\u2018\u2019]/g, "'").replace(/[\u201c\u201d]/g, '"').replace(/[\u2013\u2014]/g, '-').replace(/\u2026/g, '...').replace(/\u20b9/g, 'Rs ')
+    .replace(/[\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}\ufe0f]/gu, '')      // emojis
+    .replace(/\s+/g, ' ').trim();
+}
+async function buildRepairSlipsPdf(list, logoPng) {
+  await loadScriptOnce(JSPDF_URL, 'jspdf');
+  var PW = 288, PH = 432, doc = new window.jspdf.jsPDF({ unit: 'pt', format: [PW, PH] });
+  var L = 12, R = PW - 12, W = R - L, P = 8, MID = L + 160;       // P = cell padding, MID = column divider
+  var cv = document.createElement('canvas'), g = cv.getContext('2d'), CS = 5;   // CS = canvas px per pt
+  function font(st, sz) { doc.setFont('helvetica', st); doc.setFontSize(sz); }
+  function latin(t) { return /^[\x20-\xff]*$/.test(t); }
+  function cssFont(st, sz) { return (st === 'bold' ? '700 ' : '400 ') + sz * CS + "px Arial, 'Nirmala UI', 'Noto Sans Devanagari', sans-serif"; }
+  function widthOf(t, st, sz) {
+    if (latin(t)) { font(st, sz); return doc.getTextWidth(t); }
+    g.font = cssFont(st, sz); return g.measureText(t).width / CS;
+  }
+  // Word wrap; a single word longer than the line is broken.
+  function wrap(t, w, st, sz) {
+    var out = [], cur = '';
+    t.split(' ').forEach(function (word) {
+      var next = cur ? cur + ' ' + word : word;
+      if (widthOf(next, st, sz) <= w) { cur = next; return; }
+      if (cur) out.push(cur);
+      cur = word;
+      while (widthOf(cur, st, sz) > w) {
+        var n = cur.length - 1;
+        while (n > 1 && widthOf(cur.slice(0, n), st, sz) > w) n--;
+        out.push(cur.slice(0, n)); cur = cur.slice(n);
+      }
+    });
+    if (cur) out.push(cur);
+    return out.length ? out : ['-'];
+  }
+  function lines(t, w, st, sz, max) {
+    var a = wrap(cleanSlipText(t) || '-', w, st, sz);
+    if (a.length > max) {
+      a = a.slice(0, max); var z = a[max - 1];
+      while (z && widthOf(z + '...', st, sz) > w) z = z.slice(0, -1);
+      a[max - 1] = z.trim() + '...';
+    }
+    return a;
+  }
+  function put(t, x, y, st, sz) {
+    if (latin(t)) { font(st, sz); doc.text(t, x, y); return; }
+    g.font = cssFont(st, sz);
+    cv.width = Math.ceil(g.measureText(t).width) + 2 * CS; cv.height = Math.ceil(sz * 1.6 * CS);
+    g.font = cssFont(st, sz); g.fillStyle = '#000'; g.fillText(t, 0, sz * 1.15 * CS);
+    doc.addImage(cv.toDataURL('image/png'), 'PNG', x, y - sz * 1.15, cv.width / CS, cv.height / CS, undefined, 'FAST');
+  }
+  // Label on top, bold value under it. Long values shrink to fit before being cut.
+  function cell(k, v, x, y, w, sz, max) {
+    v = cleanSlipText(v) || '-'; max = max || 1; w -= 2 * P;
+    font('normal', 7); doc.text(k.toUpperCase(), x + P, y + 11);
+    while (sz > 7.5 && wrap(v, w, 'bold', sz).length > max) sz -= 0.5;
+    lines(v, w, 'bold', sz, max).forEach(function (s, i) { put(s, x + P, y + 13 + sz * 0.95 + i * (sz + 2), 'bold', sz); });
+  }
+  function hr(y) { doc.line(L, y, R, y); }
+  list.forEach(function (d, n) {
+    if (n) doc.addPage([PW, PH]);
+    doc.setTextColor(0, 0, 0); doc.setDrawColor(0, 0, 0); doc.setFillColor(0, 0, 0);
+    // Header
+    if (logoPng) doc.addImage(logoPng, 'PNG', L, 12, 112, 21, 'logo', 'FAST');
+    font('bold', 14); doc.text('REPAIR SLIP', R, 28, { align: 'right' });
+    // Black band: Request ID + warranty
+    doc.rect(L, 40, W, 34, 'F'); doc.setTextColor(255, 255, 255);
+    var war = String(d.warranty || '').toUpperCase(), ws = war ? widthOf(war, 'bold', 8.5) + 10 : 0, is = 20;
+    while (is > 9 && widthOf(String(d.id), 'bold', is) > W - 2 * P - ws) is -= 0.5;
+    font('bold', is); doc.text(String(d.id), L + P, 57 + is * 0.35);
+    if (war) { font('bold', 8.5); doc.text(war, R - P, 60, { align: 'right' }); }
+    doc.setTextColor(0, 0, 0);
+    // Details grid
+    doc.setLineWidth(0.8);
+    cell('Customer', d.name, L, 74, 160, 11); cell('Mobile', d.phone, MID, 74, R - MID, 11); hr(104);
+    cell('Order ID', d.orderId, L, 104, 160, 10); cell('Received on', d.received, MID, 104, R - MID, 10); hr(133);
+    doc.line(MID, 74, MID, 133);
+    cell('Address', d.address, L, 133, W, 9, 2); hr(171);
+    cell('Product', d.product, L, 171, W, 13); hr(204);
+    // Issue: problem type, then the customer's own words
+    font('normal', 7); doc.text('ISSUE', L + P, 215);
+    var h = lines(d.issue, W - 2 * P, 'bold', 13, 2);
+    h.forEach(function (s, i) { put(s, L + P, 229 + i * 14.5, 'bold', 13); });
+    var sy = 230 + h.length * 14.5;
+    if (cleanSlipText(d.says)) lines(d.says, W - 2 * P, 'normal', 9.5, h.length > 1 ? 4 : 5).forEach(function (s, i) { put(s, L + P, sy + i * 12, 'normal', 9.5); });
+    // Technician part, filled by hand
+    doc.setLineWidth(0.8); hr(304); hr(320); font('bold', 8); doc.text('FOR TECHNICIAN', PW / 2, 315, { align: 'center' });
+    var cw = W / 3; doc.setLineWidth(1);
+    ['Repaired', 'Replace', 'Not repaired'].forEach(function (s, i) {
+      doc.rect(L + i * cw + P, 326, 11, 11); font('bold', 9.5); doc.text(s, L + i * cw + P + 16, 335); });
+    doc.setLineWidth(0.8); hr(343); doc.line(L + cw, 320, L + cw, 343); doc.line(L + 2 * cw, 320, L + 2 * cw, 343);
+    font('normal', 7); doc.text('WORK DONE', L + P, 353); hr(370);
+    doc.text('PARTS USED', L + P, 380); hr(396);
+    doc.text('TECHNICIAN', L + P, 406); doc.text('DATE', MID + P, 406); doc.line(MID, 396, MID, 420);
+    doc.setLineWidth(1.4); doc.rect(L, 40, W, 380);
+  });
   return doc.output('blob');
 }
 
@@ -2781,6 +2913,7 @@ function drawCaseMark(PDFLib, page, font, mark, spot, rotation) {
     var q = document.getElementById('q').value.trim().toLowerCase();
     var tile = TILES.filter(function (t) { return t.key === tileFilter; })[0];
     document.getElementById('panel-title').textContent = tile ? tile.label : 'All cases';
+    document.getElementById('rs-btn').hidden = !(tileFilter === 'inprocess' && canEditOrder());   // Print Repair Slip: In process tab only
     var inTile = cases.filter(tileTest(tileFilter));
     colBase.case = inTile; markColFilters('case');
     var rows = inTile.filter(function (c) {
@@ -4666,6 +4799,98 @@ function drawCaseMark(PDFLib, page, font, mark, spot, rotation) {
     } else alert('Add the Remark (final resolution) first.');
     return false;
   }
+
+  // ══ PRINT REPAIR SLIP (15-Dec-2026) — In process tab. Lists the Repair cases
+  //   with us (oldest first); ticked ones go into one PDF, 4×6 thermal, one slip
+  //   per label. "Printed <date>" comes from D1 cc_slip_prints (shared by the team).
+  var rsModal = document.getElementById('rs-modal'), rsSel = {}, rsPrints = {};
+  function rsEl(id) { return document.getElementById(id); }
+  function rsCases() {
+    return cases.filter(function (c) { return c.st.label === 'In Process' && c.reverse && /^repair/i.test(c.reverse.job_type || ''); })
+      .sort(function (a, b) { return String(a.created || '').localeCompare(String(b.created || '')); });
+  }
+  function rsShown() {
+    var q = rsEl('rs-q').value.trim().toLowerCase();
+    return rsCases().filter(function (c) { return !q || c.search.indexOf(q) !== -1; });
+  }
+  function rsPicked() { return rsCases().filter(function (c) { return rsSel[c.id]; }); }
+  function rsFoot() {
+    var n = rsPicked().length, shown = rsShown(), on = shown.filter(function (c) { return rsSel[c.id]; }).length;
+    rsEl('rs-go').disabled = !n;
+    rsEl('rs-go').textContent = n ? 'Download ' + n + (n === 1 ? ' slip' : ' slips') : 'Download slips';
+    rsEl('rs-all').checked = !!shown.length && on === shown.length;
+    rsEl('rs-all').indeterminate = on > 0 && on < shown.length;
+  }
+  function rsDraw() {
+    var rows = rsShown();
+    rsEl('rs-list').innerHTML = rows.map(function (c) {
+      var p = rsPrints[c.caseNo];
+      return '<label class="rs-row"><input type="checkbox" data-id="' + esc(c.id) + '"' + (rsSel[c.id] ? ' checked' : '') + '><span class="mono"><b>' + esc(c.caseNo) + '</b></span>' +
+        '<span>' + esc(c.customer || '—') + '</span><span class="rs-prod" title="' + esc(c.product) + '">' + esc(c.product || '—') + '</span>' +
+        '<span class="rs-done"' + (p ? ' title="' + esc(fmtWhen(p.printed_at) + (p.by_user ? ' · ' + p.by_user : '')) + '"' : '') + '>' + (p ? 'Printed ' + esc(dayLabel(tsMs(p.printed_at))) : '') + '</span></label>';
+    }).join('') || '<div class="cm-muted" style="padding:14px">' + (rsEl('rs-q').value.trim() ? 'No match.' : 'No repair cases with us right now.') + '</div>';
+    rsFoot();
+  }
+  async function rsOpen() {
+    rsSel = {}; rsEl('rs-q').value = ''; rsEl('rs-msg').textContent = '';
+    rsModal.hidden = false; rsDraw();
+    try {
+      var res = await api('ccSlipPrints');
+      if (!res.ok) throw new Error(res.error || 'failed');
+      rsPrints = {}; res.prints.forEach(function (p) { rsPrints[p.case_key] = p; });
+      rsDraw();
+    } catch (e) { rsEl('rs-msg').textContent = "Couldn't load the printed dates — slips still work."; }
+  }
+  function rsClose() { rsModal.hidden = true; }
+  async function rsData(c) {
+    var r = caseRequest(c), sh = ship(c.reverse);
+    if (!r && c.claim) {                      // request older than the loaded 90 days
+      var res = await api('ccClaimGet&claim_id=' + encodeURIComponent(c.claim));
+      if (!res.ok) throw new Error(c.caseNo + ': ' + (res.error || "couldn't load the request"));
+      r = res.request;
+    }
+    r = r || {};
+    var d = splitDesc(r.description), war = /^(Under|Out of) warranty$/.test(r.warranty_status || '') ? r.warranty_status : '';
+    var street = cleanSlipText(r.address || sh.add), place = r.address ? [r.city, r.state] : [sh.city, sh.state], pin = r.address ? r.pincode : sh.pin;
+    if (street.length > 85) street = street.slice(0, 85).trim() + '...';   // very long street: city + PIN must still fit
+    return {
+      id: c.caseNo, warranty: war, name: r.name || sh.name, phone: r.phone || sh.phone,
+      orderId: c.reverse.market_order_id || r.order_id, received: dayOf(c.reverse.received_at || c.reverse.in_process_at),
+      address: [street].concat(place).filter(Boolean).join(', ') + (pin ? ' - ' + pin : ''), product: c.product || r.product,
+      // Cases booked by hand have no request: the remark typed at booking is the issue
+      issue: r.issue_type || c.reverse.remark || 'Not mentioned',
+      says: [r.issue_detail, d.text].concat(d.chips.filter(function (x) { return /^Missing part/.test(x); })).filter(Boolean).join(' · ')
+    };
+  }
+  async function rsDownload() {
+    var list = rsPicked(), btn = rsEl('rs-go'), msg = rsEl('rs-msg');
+    if (!list.length) return;
+    btn.disabled = true; btn.textContent = 'Preparing…'; msg.textContent = '';
+    try {
+      var blob = await buildRepairSlipsPdf(await Promise.all(list.map(rsData)), await logoPngFromHeader());
+      var a = document.createElement('a'), t = new Date();
+      a.href = URL.createObjectURL(blob);
+      a.download = 'Repair-Slip-' + (list.length === 1 ? list[0].caseNo : pad2(t.getDate()) + '-' + pad2(t.getMonth() + 1) + '-' + t.getFullYear() + '-' + list.length + 'nos') + '.pdf';
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(function () { URL.revokeObjectURL(a.href); }, 10000);
+    } catch (e) { alert("Couldn't make the slips: " + e.message); rsFoot(); return; }
+    try {
+      var keys = list.map(function (c) { return c.caseNo; });
+      var res = await post('ccSlipPrinted', { case_keys: keys });
+      if (!res.ok) throw new Error(res.error || 'failed');
+      keys.forEach(function (k) { rsPrints[k] = { case_key: k, printed_at: new Date().toISOString() }; });
+      rsSel = {}; msg.textContent = 'Downloaded. Print at 100% / actual size on 4×6.';
+    } catch (e) { msg.textContent = "Downloaded, but the printed date wasn't saved: " + e.message; }
+    rsDraw();
+  }
+  rsEl('rs-btn').addEventListener('click', rsOpen);
+  rsEl('rs-close').addEventListener('click', rsClose);
+  rsModal.addEventListener('click', function (e) { if (e.target === rsModal) rsClose(); });
+  document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && !rsModal.hidden) rsClose(); });
+  rsEl('rs-q').addEventListener('input', rsDraw);
+  rsEl('rs-go').addEventListener('click', rsDownload);
+  rsEl('rs-all').addEventListener('change', function () { var on = this.checked; rsShown().forEach(function (c) { rsSel[c.id] = on; }); rsDraw(); });
+  rsEl('rs-list').addEventListener('change', function (e) { if (e.target.dataset.id) { rsSel[e.target.dataset.id] = e.target.checked; rsFoot(); } });
 
   function caseRequest(c) {
     if (!c.claim) return null;
@@ -6933,7 +7158,7 @@ function drawCaseMark(PDFLib, page, font, mark, spot, rotation) {
     document.querySelectorAll('.cc-upd').forEach(function (el) { el.textContent = txt; });
   }
   function ccUserBusy() {
-    if (['case-modal', 'esc-modal'].some(function (id) { var m = document.getElementById(id); return m && !m.hidden; })) return true;
+    if (['case-modal', 'esc-modal', 'rs-modal'].some(function (id) { var m = document.getElementById(id); return m && !m.hidden; })) return true;
     if (document.querySelector('.rq-lb:not([hidden])')) return true;          // photo viewer
     var a = document.activeElement;                                          // typing in a form (search boxes are fine)
     return !!(a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName) && ['q', 'req-q', 'gs-q'].indexOf(a.id) === -1);
@@ -6953,7 +7178,7 @@ function drawCaseMark(PDFLib, page, font, mark, spot, rotation) {
   }
   setInterval(ccTick, CC_CHECK_MS);
   document.addEventListener('visibilitychange', function () { if (!document.hidden) ccTick(); });   // back on the tab → check now
-  ['case-modal', 'esc-modal'].forEach(function (id) {   // popup just closed → catch up now
+  ['case-modal', 'esc-modal', 'rs-modal'].forEach(function (id) {   // popup just closed → catch up now
     var m = document.getElementById(id); if (!m) return;
     new MutationObserver(function () { if (m.hidden) setTimeout(ccTick, 300); }).observe(m, { attributes: true, attributeFilter: ['hidden'] });
   });

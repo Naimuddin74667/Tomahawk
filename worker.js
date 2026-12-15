@@ -1973,6 +1973,8 @@ const ACTION_TIERS = {
   ccApprovalDraftGet: 'viewer_read', ccApprovalDraftSave: 'manager_up', ccApprovalDraftDelete: 'manager_up',
   // Resolution remark — final verdict given to the customer, one per request / case (02-Dec-2026)
   ccResolutionGet: 'viewer_read', ccResolutionSave: 'manager_up',
+  // Repair slips — when each Request ID's 4×6 slip was last printed (15-Dec-2026)
+  ccSlipPrints: 'viewer_read', ccSlipPrinted: 'manager_up',
   // Customer Care → Bot Replies: automatic email replies log + review (25-Nov-2026)
   mailBotList: 'viewer_read', mailBotZohoOpen: 'viewer_read', mailBotThread: 'viewer_read', mailBotRefine: 'manager_up', mailBotRedraft: 'manager_up', mailBotLearn: 'manager_up', mailBotLessons: 'viewer_read', mailBotLessonDelete: 'manager_up', mailBotRate: 'manager_up', mailBotTest: 'manager_up', mailBotSend: 'manager_up', mailBotTemplates: 'viewer_read', mailBotTemplateSave: 'admin_only', mailBotSuggest: 'admin_only', mailBotSettings: 'admin_only', mailBotRunNow: 'admin_only',
   // Dashboard "Raise ticket" — record (or clear) a courier escalation ticket on one leg.
@@ -2031,7 +2033,7 @@ const ACTION_TIERS = {
 
 // Actions that need a valid session + role even when enforce_auth = '0'.
 // Only add actions whose frontend already sends X-Tomahawk-Session.
-const ALWAYS_GATED = new Set(['ccDeliveredDate', 'mailBotList', 'mailBotZohoOpen', 'mailBotThread', 'mailBotRefine', 'mailBotRedraft', 'mailBotLearn', 'mailBotLessons', 'mailBotLessonDelete', 'mailBotRate', 'mailBotTest', 'mailBotSend', 'mailBotTemplates', 'ccNotesList', 'ccNoteAdd', 'ccApprovalPending', 'ccApprovalCreate', 'ccApprovalList', 'ccApprovalGet', 'ccApprovalDraftGet', 'ccApprovalDraftSave', 'ccApprovalDraftDelete', 'ccResolutionGet', 'ccResolutionSave', 'ccDrnToWrn', 'ccClaimsList', 'ccClaimGet', 'ccClaimFiles', 'ccClaimAction', 'ccInvoiceRequest', 'ccMediaRequest', 'ccCloseRequest', 'ccAnalyticsData',
+const ALWAYS_GATED = new Set(['ccDeliveredDate', 'mailBotList', 'mailBotZohoOpen', 'mailBotThread', 'mailBotRefine', 'mailBotRedraft', 'mailBotLearn', 'mailBotLessons', 'mailBotLessonDelete', 'mailBotRate', 'mailBotTest', 'mailBotSend', 'mailBotTemplates', 'ccNotesList', 'ccNoteAdd', 'ccApprovalPending', 'ccApprovalCreate', 'ccApprovalList', 'ccApprovalGet', 'ccApprovalDraftGet', 'ccApprovalDraftSave', 'ccApprovalDraftDelete', 'ccResolutionGet', 'ccResolutionSave', 'ccSlipPrints', 'ccSlipPrinted', 'ccDrnToWrn', 'ccClaimsList', 'ccClaimGet', 'ccClaimFiles', 'ccClaimAction', 'ccInvoiceRequest', 'ccMediaRequest', 'ccCloseRequest', 'ccAnalyticsData',
   'ccPaymentInfo', 'ccPaymentCreate', 'ccPaymentGet', 'ccPaymentVoid', 'ccPaymentFinal', 'ccPaymentSkipRepair', 'ccPaymentWaive', 'ccLogisticsQuote', 'ccVersion',
   'shopShipList', 'shopShipRefresh', 'shopShipReceived', 'amzClaimList', 'amzClaimSet']);
 
@@ -3612,6 +3614,26 @@ export default {
             "ON CONFLICT(case_key) DO UPDATE SET remark = excluded.remark, by_user = excluded.by_user, updated_at = excluded.updated_at RETURNING case_key, remark, by_user, updated_at")
             .bind(key, remark, who).first();
           return json({ ok: true, remark: row });
+        }
+      }
+      // ── REPAIR SLIPS (15-Dec-2026) — last print time per Request ID (manual cases: case ID),
+      //   shown as "Printed <date>" in the Dashboard's Print Repair Slip popup.
+      if (action === 'ccSlipPrints' || act === 'ccSlipPrinted') {
+        await env.DB.prepare("CREATE TABLE IF NOT EXISTS cc_slip_prints (case_key TEXT PRIMARY KEY, printed_at TEXT DEFAULT (datetime('now')), by_user TEXT)").run();
+        if (request.method === 'GET' && action === 'ccSlipPrints') {
+          const rows = (await env.DB.prepare('SELECT case_key, printed_at, by_user FROM cc_slip_prints ORDER BY printed_at DESC LIMIT 1000').all()).results || [];
+          return json({ ok: true, prints: rows });
+        }
+        if (request.method === 'POST' && act === 'ccSlipPrinted') {
+          const list = body && Array.isArray(body.case_keys) ? body.case_keys : [];
+          const keys = [...new Set(list.map(k => String(k || '').trim().slice(0, 60)).filter(Boolean))].slice(0, 200);
+          if (!keys.length) return json({ ok: false, error: 'No request IDs' }, 400);
+          const user = authResult.user || (await resolveSession(request, env.DB));
+          const who = (user && user.username) || 'admin';
+          const st = env.DB.prepare("INSERT INTO cc_slip_prints (case_key, printed_at, by_user) VALUES (?, datetime('now'), ?) " +
+            "ON CONFLICT(case_key) DO UPDATE SET printed_at = excluded.printed_at, by_user = excluded.by_user");
+          await env.DB.batch(keys.map(k => st.bind(k, who)));
+          return json({ ok: true, saved: keys.length });
         }
       }
       // ── OUTWARD APPROVAL SHEET (02-Dec-2026) — Dashboard "Generate Approval".
