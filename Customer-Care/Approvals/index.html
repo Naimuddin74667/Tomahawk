@@ -1364,6 +1364,17 @@ body.cc-fit .an-tbl.case-table td { padding-top: 4px; padding-bottom: 4px; verti
       <div class="cw-foot" id="gp-foot"></div>
     </div>
   </div>
+  <!-- Completed GP → click a row: its outwards in a popup (16-Dec-2026) -->
+  <div class="modal-backdrop" id="gv-modal" hidden>
+    <div class="modal" style="max-width:980px">
+      <div class="modal-head">
+        <div><div class="modal-title" id="gv-title"></div><div class="modal-sub" id="gv-sub"></div></div>
+        <button class="modal-close" id="gv-close" title="Close">&#10005;</button>
+      </div>
+      <div id="gv-body"></div>
+      <div class="cw-foot" id="gv-foot"></div>
+    </div>
+  </div>
   <!-- Add to BAD (14-Dec-2026, admin only): old Repair units received before the Received → Bad box -->
   <div class="modal-backdrop" id="ab-modal" hidden>
     <div class="modal" style="max-width:460px">
@@ -1948,7 +1959,8 @@ window.TMSku = (function () {
     if (o.gp_items && o.gp_items.length) return o.gp_items.map(function (x) { return { sku: x.sku, qty: Number(x.qty) || 1 }; });
     return o.sku ? [{ sku: o.sku, qty: parseInt(o.qty, 10) || 1 }] : [];
   }
-  var openApr = {}, openGp = {};   // approval nos. / gatepasses expanded in their lists   // approval nos. expanded in the Approved list
+  var openApr = {};        // approval nos. expanded in the Approved list
+  var gvKey = null;        // Completed GP shown in the popup (null = closed)
   // Tabs (11-Dec-2026): which tab each card belongs to, and the card a tab opens on
   var TAB_OF = { po: 'in', pocomp: 'in', badin: 'in', badstock: 'in', gp: 'out', gpcomp: 'out', pending: 'apr', approved: 'apr' };
   var TAB_DEFAULT = { in: 'po', out: 'gp', apr: 'pending' };
@@ -2025,7 +2037,7 @@ window.TMSku = (function () {
     }
     if (view === 'gpcomp') {
       var GST = window.CC_GP_ST || {};
-      return [['GP No.', function (g) { return '<span class="ap-caret">' + (openGp[g.key] ? '&#9662;' : '&#9656;') + '</span> <b>' + esc(g.uc_gp_code || '—') + '</b>' + (g.gp_no ? '<div style="font-size:11px;color:var(--text2)">' + esc(g.gp_no) + '</div>' : ''); }, 'gp_no'],
+      return [['GP No.', function (g) { return '<b>' + esc(g.uc_gp_code || '—') + '</b>' + (g.gp_no ? '<div style="font-size:11px;color:var(--text2)">' + esc(g.gp_no) + '</div>' : ''); }, 'gp_no'],
         ['Requests', function (g) { var r = g.items.map(function (o) { return o.claim_id || o.order_id; }); return esc(r.slice(0, 3).join(', ')) + (r.length > 3 ? ' +' + (r.length - 3) + ' more' : ''); }, null],
         ['Units', function (g) { return g.items.length; }, null, 1],
         ['Qty', function (g) { return g.qty; }, null, 1],
@@ -2039,12 +2051,7 @@ window.TMSku = (function () {
           return h; }, 'uc_message'],
         ['Created', function (g) { return when(ts(g.gp_at)); }, null],
         ['', function (g) {
-          if (!g.gp_no) return '';
-          var acts = '';
-          if (canEdit && g.uc_status === 'failed') acts += '<button class="row-btn primary gp-row-act" data-a="ccGpRetry" data-no="' + esc(g.gp_no) + '" title="Send this gatepass to SK\u2019s script again">Retry</button>';
-          if (canEdit && g.uc_status === 'failed' && !g.uc_gp_code) acts += '<button class="row-btn gp-row-act" data-a="ccGpCancel" data-no="' + esc(g.gp_no) + '" title="Nothing was made in UC — cancel this GP; its outwards go back to Pending GP">Cancel GP</button>';
-          if (canEdit && (g.uc_status === 'partial' || g.uc_status === 'failed')) acts += '<button class="row-btn gp-row-act" data-a="ccGpManualDone" data-no="' + esc(g.gp_no) + '" data-code="' + esc(g.uc_gp_code || '') + '">' + (g.uc_gp_code ? 'Completed in UC' : 'Finished by hand') + '</button>';
-          return '<span class="row-acts">' + acts + '<button class="row-btn gp-row-pdf" data-no="' + esc(g.gp_no) + '">PDF</button></span>'; }, null, 1]]
+          return g.gp_no ? '<span class="row-acts">' + gpActs(g) + '</span>' : ''; }, null, 1]]
         .map(function (c, i) { c.w = [14, 22, 6, 5, 22, 10, 21][i]; return c; });
     }
     if (view === 'po') {
@@ -2078,6 +2085,7 @@ window.TMSku = (function () {
   }
 
   function show() {
+    if (gvKey) gvDraw();   // popup open → keep it in step with the reloaded data
     var tab = TAB_OF[view];
     document.querySelectorAll('.ap-tab').forEach(function (t) { t.classList.toggle('on', t.dataset.tab === tab); });
     document.querySelectorAll('.ap-cards [data-tab]').forEach(function (el) { el.classList.toggle('ap-hide', el.dataset.tab !== tab); });
@@ -2099,26 +2107,45 @@ window.TMSku = (function () {
     document.getElementById('ap-list').innerHTML = !list.length
       ? '<div class="an-empty">' + EMPTY[view] + '</div>'
       : '<table class="an-tbl case-table ap-fixed"><colgroup>' + C.map(function (c) { return '<col style="width:' + c.w + '%">'; }).join('') + '</colgroup><thead><tr>' + C.map(function (c) { return '<th' + (c[3] ? ' class="num"' : '') + '>' + c[0] + '</th>'; }).join('') + '</tr></thead><tbody>' +
-        list.map(function (o) { return '<tr' + (view === 'approved' ? ' class="ap-grp" data-apr="' + esc(o.approval_no) + '" style="cursor:pointer"' : view === 'gpcomp' ? ' class="ap-grp" data-gpk="' + esc(o.key) + '" style="cursor:pointer"' : '') + '>' + C.map(function (c) { return '<td' + (c[3] ? ' class="num"' : '') + (c[2] && o[c[2]] != null ? ' title="' + esc(c[2] === 'booked' || c[2] === 'approvedAt' ? when(o[c[2]]) : o[c[2]]) + '"' : '') + '>' + c[1](o) + '</td>'; }).join('') + '</tr>' + (view === 'approved' && openApr[o.approval_no] ? aprDetail(o, C.length) : view === 'gpcomp' && openGp[o.key] ? gpDetail(o, C.length) : ''); }).join('') +
+        list.map(function (o) { return '<tr' + (view === 'approved' ? ' class="ap-grp" data-apr="' + esc(o.approval_no) + '" style="cursor:pointer"' : view === 'gpcomp' ? ' class="ap-grp" data-gpk="' + esc(o.key) + '" style="cursor:pointer"' : '') + '>' + C.map(function (c) { return '<td' + (c[3] ? ' class="num"' : '') + (c[2] && o[c[2]] != null ? ' title="' + esc(c[2] === 'booked' || c[2] === 'approvedAt' ? when(o[c[2]]) : o[c[2]]) + '"' : '') + '>' + c[1](o) + '</td>'; }).join('') + '</tr>' + (view === 'approved' && openApr[o.approval_no] ? aprDetail(o, C.length) : ''); }).join('') +
         // Pad a short page to 10 equal rows so the table fills the panel (same as the Dashboard)
         new Array(PAGE_SIZE - list.length + 1).join('<tr aria-hidden="true"><td colspan="' + C.length + '">&nbsp;</td></tr>') + '</tbody></table>';
   }
 
-  // Outwards of one approval sheet, shown under its row
-  // Outwards on one gatepass (Completed GP, click to open)
-  function gpDetail(g, span) {
+  // Buttons of one Completed GP — same in its row and in the popup
+  function gpActs(g) {
+    var acts = '', canEdit = window.TM_ROLE === 'admin' || window.TM_ROLE === 'manager';
+    if (canEdit && g.uc_status === 'failed') acts += '<button class="row-btn primary gp-row-act" data-a="ccGpRetry" data-no="' + esc(g.gp_no) + '" title="Send this gatepass to SK\u2019s script again">Retry</button>';
+    if (canEdit && g.uc_status === 'failed' && !g.uc_gp_code) acts += '<button class="row-btn gp-row-act" data-a="ccGpCancel" data-no="' + esc(g.gp_no) + '" title="Nothing was made in UC — cancel this GP; its outwards go back to Pending GP">Cancel GP</button>';
+    if (canEdit && (g.uc_status === 'partial' || g.uc_status === 'failed')) acts += '<button class="row-btn gp-row-act" data-a="ccGpManualDone" data-no="' + esc(g.gp_no) + '" data-code="' + esc(g.uc_gp_code || '') + '">' + (g.uc_gp_code ? 'Completed in UC' : 'Finished by hand') + '</button>';
+    return acts + '<button class="row-btn gp-row-pdf" data-no="' + esc(g.gp_no) + '">PDF</button>';
+  }
+  // Popup: outwards on one gatepass (Completed GP, click a row). Drawn again after
+  // every reload, so it stays correct; closes itself when the GP is gone.
+  function gvDraw() {
+    var m = document.getElementById('gv-modal'), g = gvKey && (rows.gpcomp || []).filter(function (x) { return x.key === gvKey; })[0];
+    if (!g) { gvKey = null; m.hidden = true; return; }
     var f = []; try { f = JSON.parse(g.uc_failed_json || '[]') || []; } catch (e) {}
     var bad = {}; f.forEach(function (x) { bad[x.sku] = x.error || 'not added'; });
+    var open = g.uc_status === 'partial' || g.uc_status === 'failed', st = (window.CC_GP_ST || {})[g.uc_status] || [g.uc_status || '—', ''];
     // open / failed GP: a line that never made it onto the UC gatepass can go back to Pending GP (14-Dec-2026)
-    var canRel = g.gp_no && (g.uc_status === 'partial' || g.uc_status === 'failed') && (window.TM_ROLE === 'admin' || window.TM_ROLE === 'manager');
-    return '<tr class="ap-sub"><td colspan="' + span + '" style="padding:6px 10px 12px 28px;background:var(--bg2,rgba(255,255,255,.03))">' +
-      '<table class="an-tbl" style="width:100%"><thead><tr><th>Request</th><th>Customer</th><th>Type</th><th>UC SKU</th><th>Qty</th><th></th></tr></thead><tbody>' +
+    var canRel = g.gp_no && open && (window.TM_ROLE === 'admin' || window.TM_ROLE === 'manager');
+    document.getElementById('gv-title').textContent = g.uc_gp_code || g.gp_no || '—';
+    document.getElementById('gv-sub').innerHTML = (g.gp_no && g.uc_gp_code ? esc(g.gp_no) + ' · ' : '') + g.items.length + ' outward(s) · Qty ' + esc(g.qty) + ' · ' + when(ts(g.gp_at)) +
+      ' · <span class="po-st ' + st[1] + '">' + esc(st[0]) + '</span>' +
+      (open && !f.length && g.uc_message ? '<div style="margin-top:3px">' + esc(g.uc_message) + '</div>' : '');
+    document.getElementById('gv-body').innerHTML = '<div class="cw-scroll" style="max-height:62vh"><table class="cw-tbl"><thead><tr><th>Request</th><th>Customer</th><th>Type</th><th>UC SKU</th><th>Qty</th>' + (canRel ? '<th></th>' : '') + '</tr></thead><tbody>' +
       g.items.map(function (o) {
-        return '<tr><td><b>' + esc(o.claim_id || o.order_id) + '</b></td><td>' + esc(o.name || '—') + '</td><td>' + esc(o.case_type) + '</td><td>' + esc(o.uc_sku || '—') + '</td><td class="num">' + esc(o.qty || 1) + '</td>' +
-          '<td>' + (bad[o.uc_sku] ? '<span style="font-size:11.5px;color:#dc2626">' + esc(bad[o.uc_sku]) + '</span> ' : '') +
-          (canRel ? '<button class="row-btn gp-line-rel" data-no="' + esc(g.gp_no) + '" data-id="' + esc(o.row_id) + '" data-req="' + esc(o.claim_id || o.order_id) + '" title="This unit is not on the UC gatepass — send it back to Pending GP">Not on GP</button>' : '') + '</td></tr>';
-      }).join('') + '</tbody></table></td></tr>';
+        var err = open && bad[o.uc_sku];
+        return '<tr><td style="white-space:nowrap"><b>' + esc(o.claim_id || o.order_id) + '</b></td><td style="white-space:nowrap;max-width:240px;overflow:hidden;text-overflow:ellipsis" title="' + esc(o.name || '') + '">' + esc(o.name || '—') + '</td><td>' + esc(o.case_type) + '</td>' +
+          '<td>' + esc(o.uc_sku || '—') + (err ? '<div style="font-size:11.5px;color:#dc2626;margin-top:2px;overflow-wrap:anywhere">' + esc(err) + '</div>' : '') + '</td><td>' + esc(o.qty || 1) + '</td>' +
+          (canRel ? '<td style="text-align:right"><button class="row-btn gp-line-rel" style="white-space:nowrap" data-no="' + esc(g.gp_no) + '" data-id="' + esc(o.row_id) + '" data-req="' + esc(o.claim_id || o.order_id) + '" title="This unit is not on the UC gatepass — send it back to Pending GP">Not on GP</button></td>' : '') + '</tr>';
+      }).join('') + '</tbody></table></div>';
+    document.getElementById('gv-foot').innerHTML = '<span style="flex:1"></span>' + (g.gp_no ? '<span class="row-acts">' + gpActs(g) + '</span>' : '');
+    m.hidden = false;
   }
+  function gvClose() { gvKey = null; document.getElementById('gv-modal').hidden = true; }
+  // Outwards of one approval sheet, shown under its row
   function aprDetail(g, span) {
     var head = ['Shipment', 'Request', 'Customer', 'Type', 'UC SKU', 'Qty', 'Gatepass', 'Putaway', ''];
     return '<tr class="ap-sub"><td colspan="' + span + '" style="padding:6px 10px 12px 28px;background:var(--bg2,rgba(255,255,255,.03))">' +
@@ -2187,6 +2214,21 @@ window.TMSku = (function () {
   document.querySelectorAll('.ap-tab').forEach(function (t) { t.addEventListener('click', function () { view = TAB_DEFAULT[t.dataset.tab]; page = 1; show(); }); });
   try { localStorage.removeItem('cc_test_asof'); } catch (e) {}   // old TEMP test day, no longer used
   document.getElementById('ap-batch').addEventListener('change', function () { batch = this.value; page = 1; refresh(); });
+  // Completed GP buttons — used by the list and by the popup
+  function gpClick(e) {
+    var gr = e.target.closest('.gp-line-rel');   // Completed GP line: not on the UC gatepass → back to Pending GP
+    if (gr) { if (window.CC_GP_release) window.CC_GP_release(gr.dataset.no, gr.dataset.id, gr.dataset.req, gr); return true; }
+    var ga = e.target.closest('.gp-row-act');   // Completed GP: Retry / Completed in UC
+    if (ga) { if (window.CC_GP_act) window.CC_GP_act(ga.dataset.a, ga.dataset.no, ga.dataset.code, ga); return true; }
+    var gpp = e.target.closest('.gp-row-pdf');
+    if (gpp) { if (window.CC_GP_reprint) window.CC_GP_reprint(gpp.dataset.no); return true; }
+    return false;
+  }
+  document.getElementById('gv-modal').addEventListener('click', function (e) {
+    if (e.target === this || e.target.closest('#gv-close')) { gvClose(); return; }
+    gpClick(e);
+  });
+  document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && gvKey) gvClose(); });
   document.getElementById('ap-list').addEventListener('click', function (e) {
     var u = e.target.closest('.ap-row-undo');
     if (u) {
@@ -2204,16 +2246,11 @@ window.TMSku = (function () {
     if (pa) { if (window.CC_PO_act) window.CC_PO_act(pa.dataset.a, pa.dataset.no, pa); return; }
     var pp = e.target.closest('.po-row-pdf');
     if (pp) { if (window.CC_PO_reprint) window.CC_PO_reprint(pp.dataset.no); return; }
-    var gr = e.target.closest('.gp-line-rel');   // Completed GP line: not on the UC gatepass → back to Pending GP
-    if (gr) { if (window.CC_GP_release) window.CC_GP_release(gr.dataset.no, gr.dataset.id, gr.dataset.req, gr); return; }
-    var ga = e.target.closest('.gp-row-act');   // Completed GP: Retry / Completed in UC
-    if (ga) { if (window.CC_GP_act) window.CC_GP_act(ga.dataset.a, ga.dataset.no, ga.dataset.code, ga); return; }
-    var gpp = e.target.closest('.gp-row-pdf');
-    if (gpp) { if (window.CC_GP_reprint) window.CC_GP_reprint(gpp.dataset.no); return; }
+    if (gpClick(e)) return;
     var b = e.target.closest('.ap-row-pdf');
     if (b) { sheetPdf(b.dataset.apr).catch(function (err) { alert('PDF not created: ' + err.message); }); return; }
     var grow = e.target.closest('tr.ap-grp');   // Approved: click a sheet row → show / hide its outwards
-    if (grow && grow.dataset.gpk) { openGp[grow.dataset.gpk] = !openGp[grow.dataset.gpk]; show(); return; }
+    if (grow && grow.dataset.gpk) { gvKey = grow.dataset.gpk; gvDraw(); return; }
     if (grow) { openApr[grow.dataset.apr] = !openApr[grow.dataset.apr]; show(); }
   });
   // Wait for the auth script to set TM_getSession, then load
