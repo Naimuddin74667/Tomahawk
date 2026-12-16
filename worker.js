@@ -782,6 +782,64 @@ function fbaIdsInText(text) {
   return String(text || '').toUpperCase().match(/FBA[0-9A-Z]{9}/g) || [];
 }
 
+// ── Appointment-wise gatepasses (16 Dec 2026) ─────────────────────────
+// Some UC gatepasses are made per FC APPOINTMENT, not per shipment:
+// "FBA-1223845014973-G4" = all shipments of appointment 1223845014973.
+// The tracker links them through shipment → appointment and gives every
+// shipment only ITS OWN units (its share), so qty checks, Hold and the Pack
+// Sheet work exactly as with a normal FBA-<shipment>-G4 gatepass.
+// Returns the appointment ID, or '' for any other gatepass code.
+function fbaApptOfGpCode(code) {
+  const m = String(code || '').toUpperCase().match(/^FBA-(\d{9,})-(?:G4|E3)(?:-\d+)?$/);
+  return m ? m[1] : '';
+}
+// Once linked, a shipment stays linked (Amazon drops closed shipments and
+// their appointment from the mirror; linked ones also get their units first).
+async function ensureFbaApptGpTable(DB) {
+  await DB.prepare(`CREATE TABLE IF NOT EXISTS fba_appt_gp (
+    shipment_id   TEXT NOT NULL,
+    gatepass_code TEXT NOT NULL,
+    linked_at     TEXT DEFAULT (datetime('now')),
+    PRIMARY KEY (shipment_id, gatepass_code)
+  )`).run();
+}
+// Splits one appointment's gatepasses over its shipments, SKU by SKU.
+//   gps     = [{ code, facility, items:[{sku, qty}] }]
+//   members = [{ sid, linked, need: Map(uc simple sku → qty) }]
+// Already-linked shipments first; a shipment whose need equals what is left on
+// one gatepass gets that one; the rest is filled biggest first, G4 before E3.
+// → { share: Map(sid → Map(code → [{sku, qty}])), extra: [{sku, qty}] }
+function fbaSplitApptGatepasses(gps, members) {
+  const share = new Map(), extra = [], skus = new Set();
+  const order = gps.slice().sort((a, b) => (a.facility === 'E3' ? 1 : 0) - (b.facility === 'E3' ? 1 : 0) || String(a.code).localeCompare(String(b.code)));
+  order.forEach(g => (g.items || []).forEach(it => skus.add(it.sku)));
+  const give = (sid, code, sku, qty) => {
+    if (!share.has(sid)) share.set(sid, new Map());
+    const byCode = share.get(sid);
+    if (!byCode.has(code)) byCode.set(code, []);
+    byCode.get(code).push({ sku, qty });
+  };
+  skus.forEach(sku => {
+    const pools = order.map(g => ({ code: g.code, left: (g.items || []).reduce((t, it) => t + (it.sku === sku ? Number(it.qty) || 0 : 0), 0) }));
+    [true, false].forEach(linked => {
+      const want = members.filter(m => !!m.linked === linked && m.need.get(sku) > 0)
+        .map(m => ({ sid: m.sid, qty: m.need.get(sku) }))
+        .sort((a, b) => b.qty - a.qty || a.sid.localeCompare(b.sid));
+      want.forEach(w => {
+        const p = pools.find(x => x.left === w.qty);
+        if (p) { give(w.sid, p.code, sku, w.qty); p.left = 0; w.qty = 0; }
+      });
+      want.forEach(w => pools.forEach(p => {
+        const q = Math.min(w.qty, p.left);
+        if (q > 0) { give(w.sid, p.code, sku, q); p.left -= q; w.qty -= q; }
+      }));
+    });
+    const left = pools.reduce((t, p) => t + p.left, 0);
+    if (left > 0) extra.push({ sku, qty: left });
+  });
+  return { share, extra };
+}
+
 async function ensureFbaTrackerTable(DB) {
   await DB.prepare(`CREATE TABLE IF NOT EXISTS fba_tracker (
     shipment_id     TEXT PRIMARY KEY,
@@ -982,9 +1040,11 @@ async function fbaTrackerData(env, opts) {
   // shipment and use that status. Any failure keeps the Supabase status.
   let liveChecked = 0, liveUpdated = 0;
   if (opts.live) {
-    const openSids = new Set(ships.filter(s => !/^(CLOSED|CANCELLED|DELETED|ERROR)$/.test(s.shipment_status || '')).map(s => s.shipment_id));
+    const openShips = ships.filter(s => !/^(CLOSED|CANCELLED|DELETED|ERROR)$/.test(s.shipment_status || ''));
+    const openSids = new Set(openShips.map(s => s.shipment_id));
+    const openAppts = new Set(openShips.map(s => String(s.appointment_id || '')).filter(Boolean));
     const todo = gatepasses.filter(gp => !/^(CLOSED|DISCARDED|CANCELLED)$/i.test(gp.status || '')
-      && (fbaIdsInText(gp.reference).some(sid => openSids.has(sid)) || manualCodes.has(String(gp.gatepass_code).toUpperCase()))).slice(0, 40);
+      && (fbaIdsInText(gp.reference).some(sid => openSids.has(sid)) || openAppts.has(fbaApptOfGpCode(gp.gatepass_code)) || manualCodes.has(String(gp.gatepass_code).toUpperCase()))).slice(0, 40);
     await Promise.all(todo.map(async gp => {
       try {
         const d = await g4gpSkFetch(env, gp.gatepass_code);
@@ -1100,13 +1160,81 @@ async function fbaTrackerData(env, opts) {
     return { g4, e3, bundle: true, children };
   }
 
+  // ── Appointment-wise gatepasses → each shipment's own share ──
+  await ensureFbaApptGpTable(env.DB);
+  await ensureFbaGpTable(env.DB);
+  const apptLinks = ((await env.DB.prepare('SELECT shipment_id, gatepass_code FROM fba_appt_gp').all()).results || []);
+  const ownRuns = new Set(((await env.DB.prepare('SELECT shipment_id FROM fba_gp_push').all()).results || []).map(r => r.shipment_id));
+  const apptGps = new Map();   // appointment → its live gatepasses
+  gatepasses.forEach(gp => {
+    const a = fbaApptOfGpCode(gp.gatepass_code);
+    if (!a || /^(DISCARDED|CANCELLED)$/i.test(gp.status || '') || discardedCodes.has(String(gp.gatepass_code).toUpperCase())) return;
+    if (!apptGps.has(a)) apptGps.set(a, []);
+    apptGps.get(a).push(gp);
+  });
+  const apptGpOf = new Map();  // shipment → { id, shipments, extra, hold }
+  const gpFixedSku = new Map(); // 'shipment|seller sku' → real UC SKU (Amazon link is a Block/Unlinked placeholder)
+  const apptHave = new Set(apptLinks.map(l => l.shipment_id + '|' + l.gatepass_code));
+  const apptStmts = [];
+  apptGps.forEach((gps, apptId) => {
+    const codes = new Set(gps.map(g => String(g.gatepass_code).toUpperCase()));
+    const linkedSids = new Set(apptLinks.filter(l => codes.has(String(l.gatepass_code).toUpperCase())).map(l => l.shipment_id));
+    const members = [];
+    saved.forEach(r => {
+      const sid = r.shipment_id, linked = linkedSids.has(sid);
+      const a = supaAppt.get(sid) || apptOf.get(sid);
+      if (!linked && String((a && a.appointment_id) || '') !== apptId) return;
+      if (gpManualOn.has(sid)) { if (!(gpManual.get(sid) || []).some(c => codes.has(c))) return; }  // hand-picked list wins
+      else if ((gpBySid.get(sid) || []).length || ownRuns.has(sid)) return;                             // has its own gatepass
+      if (!linked && /^(CANCELLED|DELETED|ERROR)$/.test(r.status || '')) return;
+      let its = [];
+      try { its = JSON.parse(r.items_json || '[]'); } catch (e) {}
+      const need = new Map();
+      its.forEach(it => {
+        const sw = swapOf.get(sid + '|' + it.seller_sku);
+        let uc = sw ? sw.uc_sku : it.uc_sku;
+        // Placeholder link, but the Amazon SKU itself is a real UC SKU / kit → use that
+        if ((!uc || /^(block|unlinked)/i.test(uc)) && (bundleOf.has(it.seller_sku) || stockOf.has(it.seller_sku))) {
+          uc = it.seller_sku;
+          gpFixedSku.set(sid + '|' + it.seller_sku, uc);
+        }
+        const n = Number(it.shipped) || 0;
+        if (!uc || !n) return;
+        (bundleOf.get(uc) || [{ sku: uc, qty: 1 }]).forEach(k => need.set(k.sku, (need.get(k.sku) || 0) + n * k.qty));
+      });
+      members.push({ sid, linked, need });
+    });
+    const { share, extra } = fbaSplitApptGatepasses(gps.map(g => ({ code: g.gatepass_code, facility: g.facility, items: g.items })), members);
+    const first = [...share.keys()].sort()[0];
+    members.forEach(m => {
+      const mine = share.get(m.sid);
+      if (!mine) { [...gpFixedSku.keys()].forEach(k => { if (k.indexOf(m.sid + '|') === 0) gpFixedSku.delete(k); }); return; }  // nothing of it is on these gatepasses
+      const got = {};
+      const entries = gps.filter(g => mine.has(g.gatepass_code)).map(g => {
+        const items = mine.get(g.gatepass_code);
+        items.forEach(x => { got[x.sku] = (got[x.sku] || 0) + x.qty; });
+        return Object.assign(gpEntry(Object.assign({}, g, { items, quantity: items.reduce((t, x) => t + x.qty, 0) })), { appt: apptId, gp_total: g.quantity });
+      });
+      if (gpManualOn.has(m.sid)) {
+        gpBySid.set(m.sid, (gpBySid.get(m.sid) || []).filter(g => !codes.has(String(g.code).toUpperCase()))
+          .concat(entries.filter(g => (gpManual.get(m.sid) || []).includes(String(g.code).toUpperCase()))));
+      } else {
+        gpBySid.set(m.sid, entries);
+        entries.filter(g => !apptHave.has(m.sid + '|' + g.code)).forEach(g => apptStmts.push(env.DB.prepare('INSERT OR IGNORE INTO fba_appt_gp (shipment_id, gatepass_code) VALUES (?, ?)').bind(m.sid, g.code)));
+      }
+      const hold = [...m.need].map(([sku, n]) => ({ amazon_sku: '', sku, qty: n - (got[sku] || 0), reason: 'Not on the appointment gatepass' })).filter(h => h.qty > 0);
+      apptGpOf.set(m.sid, { id: apptId, shipments: share.size, extra: m.sid === first ? extra : [], hold, at: gps[0].created });
+    });
+  });
+  for (let i = 0; i < apptStmts.length; i += 50) await env.DB.batch(apptStmts.slice(i, i + 50));
+
   // Output = every saved shipment (live ones + history-only ones).
   const shipments = [...saved.values()].map(r => {
     let items = [];
     try { items = JSON.parse(r.items_json || '[]'); } catch (e) {}
     items = items.map(it => {
       const sw = swapOf.get(r.shipment_id + '|' + it.seller_sku);
-      const uc = sw ? sw.uc_sku : it.uc_sku;
+      const uc = sw ? sw.uc_sku : (gpFixedSku.get(r.shipment_id + '|' + it.seller_sku) || it.uc_sku);
       return Object.assign({}, it, { uc_sku: uc, stock: uc ? stockFor(uc) : null },
         sw ? { swap: { from: it.uc_sku || sw.orig_uc_sku || '', by: sw.swapped_by || '', at: sw.swapped_at || '' } } : {});
     });
@@ -1149,7 +1277,15 @@ async function fbaTrackerData(env, opts) {
     if (sk) s.auto_skip = { reason: sk.reason, at: sk.at };
     if (gpManualOn.has(s.shipment_id)) { s.gp_manual = true; return; }  // hand-picked list → ignore our auto record
     const run = gpRuns.get(s.shipment_id);
-    if (!run) return;
+    if (!run) {
+      // Appointment-wise gatepass: units of this shipment that are not on it = Hold
+      const ag = apptGpOf.get(s.shipment_id);
+      if (ag) {
+        s.appt_gp = { id: ag.id, shipments: ag.shipments, extra: ag.extra };
+        s.auto_gp = { status: 'done', g4_code: null, e3_code: null, hold: ag.hold, plan: null, by: '', at: ag.at, error: null };
+      }
+      return;
+    }
     let hold = [];
     try { hold = JSON.parse(run.hold_json || '[]'); } catch (e) {}
     let plan = [];
@@ -1399,7 +1535,8 @@ async function handleFbaGatepass(act, body, url, env, user) {
   const discSet = new Set(discRows.map(r => String(r.gatepass_code).toUpperCase()));
   // After a discard, a new gatepass needs a fresh externalRef — SK dedupes on it and
   // would otherwise hand back the discarded one. 1st discard → "-2", 2nd → "-3", …
-  const allUcGps = (await ucGatepassesLive(env, 'Amazon-FBA')).filter(g => fbaIdsInText(g.reference).includes(shipmentId) || String(g.gatepass_code).toUpperCase().indexOf(shipmentId) !== -1);
+  const everyGp = await ucGatepassesLive(env, 'Amazon-FBA');
+  const allUcGps = everyGp.filter(g => fbaIdsInText(g.reference).includes(shipmentId) || String(g.gatepass_code).toUpperCase().indexOf(shipmentId) !== -1);
   // Discarded codes per facility — ours (D1) plus any discarded straight in UC / by SK.
   const discByFac = { G4: new Set(), E3: new Set() };
   discRows.forEach(r => { if (discByFac[r.facility]) discByFac[r.facility].add(String(r.gatepass_code).toUpperCase()); });
@@ -1409,6 +1546,20 @@ async function handleFbaGatepass(act, body, url, env, user) {
     .filter(g => fbaIdsInText(g.reference).includes(shipmentId))
     .filter(g => !/^(DISCARDED|CANCELLED)$/i.test(g.status || '') && !discSet.has(String(g.gatepass_code).toUpperCase()))
     .map(g => ({ code: g.gatepass_code, facility: g.facility, status: g.status, qty: g.quantity }));
+  // Already covered by an appointment-wise gatepass (FBA-<appointment>-G4/-E3)? Then a
+  // second set would block the stock twice. Blocks when this shipment is linked to it, or
+  // when nothing is linked to it yet (tracker list not loaded since it was made).
+  await ensureFbaApptGpTable(env.DB);
+  const apptLinked = (await env.DB.prepare('SELECT shipment_id, gatepass_code FROM fba_appt_gp').all()).results || [];
+  const myAppt = (await supabaseGetAll(env, 'amz_inbound_shipments?select=appointment_id&shipment_id=eq.' + encodeURIComponent(shipmentId)))[0];
+  const gone = new Set(((await env.DB.prepare('SELECT gatepass_code FROM fba_gp_discarded').all()).results || []).map(r => String(r.gatepass_code).toUpperCase()));
+  everyGp.forEach(g => {
+    const a = fbaApptOfGpCode(g.gatepass_code);
+    if (!a || /^(DISCARDED|CANCELLED)$/i.test(g.status || '') || gone.has(String(g.gatepass_code).toUpperCase())) return;
+    const links = apptLinked.filter(l => l.gatepass_code === g.gatepass_code);
+    if (links.some(l => l.shipment_id === shipmentId) || (!links.length && myAppt && String(myAppt.appointment_id || '') === a))
+      ucGps.push({ code: g.gatepass_code, facility: g.facility, status: g.status, qty: g.quantity });
+  });
 
   if (act === 'fbaGpPlan') {
     try {
@@ -3260,6 +3411,9 @@ export default {
           .map(g => ({ code: String((g && g.code) || '').trim().toUpperCase(), facility: (g && g.facility) === 'E3' ? 'E3' : 'G4' }))
           .filter(g => g.code);
         if (!list.length) return json({ ok: false, error: 'No gatepasses to discard' }, 400);
+        // An appointment-wise gatepass also holds other shipments' units
+        const sharedGp = list.filter(g => fbaApptOfGpCode(g.code)).map(g => g.code);
+        if (sharedGp.length) return json({ ok: false, error: sharedGp.join(', ') + ' is shared by all shipments of the appointment \u2014 nothing was discarded. Remove only this shipment\'s units in UC.' }, 400);
         const who = (authResult && authResult.user && (authResult.user.display_name || authResult.user.username)) || '';
         // Stop if any is already CLOSED in the UC mirror
         try {

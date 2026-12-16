@@ -1779,7 +1779,7 @@ function fbaChecks(s) {
   if (stage === 'cancelled') {
     // Cancelled (by Amazon or marked here) but a UC gatepass is still open →
     // its stock stays blocked in UC until the gatepass is discarded.
-    if (s._cxOpenGp) out.push({ level: 'red', text: (s.manual_cancel ? 'Cancelled' : 'Amazon ' + (s.status === 'DELETED' ? 'deleted' : 'cancelled')) + ', gatepass still open \u2014 discard it in \u2699' });
+    if (s._cxOpenGp) out.push({ level: 'red', text: (s.manual_cancel ? 'Cancelled' : 'Amazon ' + (s.status === 'DELETED' ? 'deleted' : 'cancelled')) + ', gatepass still open \u2014 ' + (s.appt_gp ? 'remove its units from the appointment gatepass in UC' : 'discard it in \u2699') });
     return out;
   }
   // Closed shipments are old and done — OK, except a short inward from 1 Dec 2026
@@ -1815,6 +1815,9 @@ function fbaChecks(s) {
   }
 
   var hasBundle = items.some(function (it) { return it.stock && it.stock.bundle; });
+  // Appointment-wise gatepass with units no shipment needs (shown on one shipment only)
+  var apx = (s.appt_gp && s.appt_gp.extra) || [];
+  if (apx.length) out.push({ level: 'amber', text: 'Appointment gatepass has extra \u2014 ' + apx.map(function (x) { return x.sku + ' \u00d7' + fbaNum(x.qty); }).join(', ') });
   var gpOk = fbaGpConfirmed(s);
   if (gpOk) out.push({ level: 'ok', text: '\u2713 GP confirmed' });
   // Extra on gatepass (11 Dec 2026): a UC SKU on the gatepasses with more units
@@ -2121,7 +2124,7 @@ function fbaGatepassHtml(s, inDetail) {
   if (s.gatepasses.length) {
     html = s.gatepasses.map(function (g) {
       var done = g.status === 'CLOSED';
-      return '<div class="fba-mono" style="font-size:12px;white-space:nowrap">' + fbaHtml(g.facility || '?') + ' : ' + fbaGpCodeCopy(g.code) +
+      return '<div class="fba-mono" style="font-size:12px;white-space:nowrap"' + (g.appt ? ' title="Appointment gatepass \u2014 this shipment: ' + fbaNum(g.qty) + ' of ' + fbaNum(g.gp_total) + ' units"' : '') + '>' + fbaHtml(g.facility || '?') + ' : ' + fbaGpCodeCopy(g.code) +
         ' <span style="color:' + (done ? '#6dc87a' : 'var(--accent)') + ';font-size:10.5px">' + (done || g.status === 'CREATED' ? '' : fbaHtml(g.status)) + '</span></div>';
     }).join('');
   } else if (s.auto_gp && (s.auto_gp.g4_code || s.auto_gp.e3_code)) {
@@ -2348,7 +2351,7 @@ function fbaOpenDetail(shipmentId) {
     cell('First Seen by Tracker', fbaHtml(fbaAgo(s.first_seen_at))) +
     cell('Shipped Qty', fbaNum(s._shipped)) +
     cell('Received Qty', (s._stage === 'fc' || s._stage === 'closed') ? fbaNum(s._received) : '—') +
-    cell('Gatepass', fbaGatepassHtml(s, true) + (s.gatepasses.length ? '<div class="fba-sub">' + fbaNum(fbaGpQty(s)) + ' units on gatepass</div>' : '')) +
+    cell('Gatepass', fbaGatepassHtml(s, true) + (s.gatepasses.length ? '<div class="fba-sub">' + fbaNum(fbaGpQty(s)) + ' units on gatepass' + (s.appt_gp ? ' \u00b7 shared by ' + s.appt_gp.shipments + ' shipments of appointment ' + fbaHtml(s.appt_gp.id) : '') + '</div>' : '')) +
     cell('Appointment', fbaApptHtml(s));
 
   document.getElementById('fba-di-checks').innerHTML = (s.manual_cancel ? '' : fbaChecksHtml(s._checks) + fbaHoldHtml(fbaHoldLeft(s), s.auto_gp) + fbaGpConfirmHtml(s));
@@ -2488,7 +2491,7 @@ function fbaSettingsOpen(sid) {
     '<div style="display:flex;gap:6px;margin-top:8px"><input id="fbaSetGp" type="text" placeholder="UC gatepass code, e.g. GP8601TOMAHAWKHUB0295" style="flex:1;font-size:12px;padding:6px 9px">' +
     '<button class="btn btn-primary btn-sm" style="width:auto" onclick="fbaGpLink(\'' + esc + '\')">+ Link</button></div>' +
     (s.gp_manual ? '<button class="fba-icon-btn" style="margin-top:8px" onclick="fbaGpManualReset(\'' + esc + '\')" title="Forget the hand-picked list">&#8635; Back to automatic</button>' : '') +
-    (codes.length && !codes.some(function (c) { return /^CLOSED$/i.test(c.st || ''); })
+    (codes.length && !s.gatepasses.some(function (g) { return g.appt; }) && !codes.some(function (c) { return /^CLOSED$/i.test(c.st || ''); })
       ? '<div style="margin-top:10px"><button class="fba-icon-btn" style="color:#ff8080;border-color:#ff8080;padding:5px 10px" onclick="fbaGpDiscardAll(\'' + esc + '\')" title="Discard every gatepass of this shipment in UC — then create again or mark cancelled">&#128465; Discard all gatepasses</button></div>'
       : '') +
     sec('Shipment') + cancel +
@@ -2688,7 +2691,7 @@ function fbaGpConfirm(shipmentId, undo) {
 function fbaHoldHtml(hold, run) {
   if (!hold || !hold.length) return '';
   var who = run ? '<span style="font-weight:400;color:var(--muted)"> · add these to ' +
-    [run.g4_code, run.e3_code].filter(Boolean).map(fbaGpCode).join(' / ') + ' manually in UC</span>' : '';
+    [run.g4_code, run.e3_code].filter(Boolean).map(fbaGpCode).join(' / ') + (run.g4_code || run.e3_code ? '' : 'the appointment gatepass') + ' manually in UC</span>' : '';
   return '<div style="margin-top:.7rem;border:1px solid rgba(245,168,0,.35);border-radius:6px;padding:.6rem .8rem;font-size:12px">' +
     '<div style="font-weight:700;color:var(--accent);margin-bottom:.35rem">&#9208; Hold — ' + fbaNum(hold.reduce(function (t, x) { return t + x.qty; }, 0)) + ' units' + who + '</div>' +
     hold.map(function (x) {
