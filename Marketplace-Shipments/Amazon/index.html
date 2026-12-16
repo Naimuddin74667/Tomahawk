@@ -968,10 +968,10 @@ html .site-header { background: var(--tmh-bg); }
       </div>
 
       <div class="ro-stats-row" id="fbaCards">
-        <div class="ro-stat-card" data-view="created" onclick="fbaSetView('created')" title="No UC gatepass yet">
-          <div class="ro-stat-label">Created</div><div class="ro-stat-value" id="fbaStat-created">&ndash;</div><div class="ro-stat-sub">not dispatched yet</div>
+        <div class="ro-stat-card" data-view="created" onclick="fbaSetView('created')" title="New shipments: no UC gatepass yet, or Pack Sheet and Box Label not both downloaded once">
+          <div class="ro-stat-label">Created</div><div class="ro-stat-value" id="fbaStat-created">&ndash;</div><div class="ro-stat-sub">new, to be downloaded</div>
         </div>
-        <div class="ro-stat-card" data-view="notdisp" onclick="fbaSetView('notdisp')" title="UC gatepass created but not CLOSED yet (under packing) — whatever Amazon says. Dispatched = gatepass CLOSED.">
+        <div class="ro-stat-card" data-view="notdisp" onclick="fbaSetView('notdisp')" title="Pack Sheet + Box Label downloaded, UC gatepass not CLOSED yet (under packing) — whatever Amazon says. Dispatched = gatepass CLOSED.">
           <div class="ro-stat-label">Not Dispatched</div><div class="ro-stat-value" id="fbaStat-notdisp" style="color:#5b9fe3">&ndash;</div><div class="ro-stat-sub">not left warehouse</div>
         </div>
         <div class="ro-stat-card" data-view="transit" onclick="fbaSetView('transit')" title="UC gatepass CLOSED (left warehouse), Amazon not yet delivered / receiving">
@@ -1647,6 +1647,59 @@ function fbaHasGp(s) { return s.gatepasses.length > 0 || !!(s.auto_gp && (s.auto
 function fbaGpClosed(s) {
   return fbaLegacyDispatched(s) || (s.gatepasses.length > 0 && s.gatepasses.every(function (g) { return g.status === 'CLOSED'; }));
 }
+// ── Created card rule (15 Dec 2026) ──
+// A shipment stays in Created until its Pack Sheet AND Box Label were each
+// downloaded once (by anyone), so new shipments are easy to spot. Downloads
+// weren't recorded before this, so older shipments count as downloaded.
+var FBA_DL_FROM = '2026-12-15 12:00:00'; // UTC, compared with first_seen_at
+function fbaDownloaded(s) {
+  if (!s.first_seen_at || s.first_seen_at <= FBA_DL_FROM) return true;
+  var d = s.downloads || {};
+  return !!(d.pack && d.box);
+}
+// Stage card bucket — each shipment in exactly one:
+//   created = no gatepass yet, or not downloaded yet · notdisp = gatepass not
+//   CLOSED · transit = gatepass CLOSED, Amazon not at FC yet · fc / closed = Amazon.
+// Open / Short Inward / All stay as overlapping filters.
+function fbaBucket(s) {
+  if (s._cxOpenGp) return 'notdisp';
+  if (s._stage !== 'created' && s._stage !== 'transit') return s._stage;
+  if (fbaGpClosed(s)) return 'transit';   // truck has left — downloads no longer matter
+  return !fbaHasGp(s) || !fbaDownloaded(s) ? 'created' : 'notdisp';
+}
+// Called after a successful Pack Sheet ('pack') / Box Label ('box') download.
+function fbaMarkDownloaded(shipmentId, kind) {
+  var s = _fbaRows.find(function (r) { return r.shipment_id === shipmentId; });
+  if (!s || (s.downloads && s.downloads[kind])) return;   // only the first download counts
+  fetch(getWorkerBase() + '?action=fbaMarkDownloaded', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ shipment_id: shipmentId, kind: kind })
+  }).then(function (r) { return r.json(); }).then(function (d) {
+    if (!d || !d.ok) throw new Error((d && d.error) || 'not saved');
+    // Look the row up again — the list may have reloaded meanwhile
+    var row = _fbaRows.find(function (r) { return r.shipment_id === shipmentId; });
+    if (!row) return;
+    row.downloads = row.downloads || {};
+    row.downloads[kind] = { by: d.by || '', at: new Date().toISOString() };
+    var before = row._bucket;
+    row._bucket = fbaBucket(row);
+    fbaRenderWhenIdle();
+    if (before === 'created' && row._bucket === 'notdisp') toast(shipmentId + ' moved to Not Dispatched', 'ok');
+  }).catch(function (e) { toast('Download not recorded (' + e.message + ') \u2014 please download again', 'err', 6000); });
+}
+// Redraw the list once no label button is still "Fetching…" (a redraw would reset it)
+function fbaRenderWhenIdle() {
+  if (document.querySelector('.fba-dl-btn:disabled')) { setTimeout(fbaRenderWhenIdle, 500); return; }
+  fbaRender();
+}
+// Green tick on a button whose file was already downloaded once.
+function fbaDlTick(s, kind) {
+  return s.downloads && s.downloads[kind] ? '<span style="color:#6dc87a;margin-left:3px">&#10003;</span>' : '';
+}
+function fbaDlTitle(s, kind) {
+  var d = s.downloads && s.downloads[kind];
+  return d ? ' \u00b7 first downloaded ' + fbaHtml(fbaAgo(d.at)) + (d.by ? ' by ' + fbaHtml(d.by) : '') : '';
+}
 // Hold lines still missing from the UC gatepasses. The saved hold list is
 // from push time; once the team adds held units in UC, a line shrinks to
 // (shipment qty for that UC SKU − qty now on the gatepasses), capped at the
@@ -1823,19 +1876,12 @@ function fbaLoad(live) {
         s._amzOnly = s._stage === 'transit' && !fbaGpClosed(s);
         // Not Dispatched = not yet at FC and no CLOSED gatepass (one rule for all)
         s._notDisp = (s._stage === 'created' || s._stage === 'transit') && !fbaGpClosed(s);
-        // Stage card bucket (agreed 3 Dec 2026) — each shipment in exactly one:
-        //   created = no gatepass yet · notdisp = gatepass not CLOSED ·
-        //   transit = gatepass CLOSED, Amazon not at FC yet · fc / closed = Amazon.
-        // Need Attn / Open / All stay as overlapping filters.
-        if (s._stage === 'created' || s._stage === 'transit') {
-          s._bucket = !fbaHasGp(s) ? 'created' : !fbaGpClosed(s) ? 'notdisp' : 'transit';
-        } else s._bucket = s._stage;
         // Cancelled but gatepass still open (draft) → needs action, so it shows
         // under Not Dispatched (cancelled shipments are otherwise only in All).
         // "Open" = a gatepass still CREATED in UC (CLOSED / DISCARDED / CANCELLED don't count)
         s._cxOpenGp = s._stage === 'cancelled' && fbaHasGp(s) && !fbaGpClosed(s) &&
           (s.gatepasses.length ? s.gatepasses.some(function (g) { return !/^(CLOSED|DISCARDED|CANCELLED)$/i.test(g.status || ''); }) : true);
-        if (s._cxOpenGp) s._bucket = 'notdisp';
+        s._bucket = fbaBucket(s);
         s._shipped = fbaSum(s.items || [], 'shipped');
         s._received = fbaSum(s.items || [], 'received');
         // Short Inward / Issues (11 Dec 2026) — shipments from 1 Dec 2026 on.
@@ -2173,9 +2219,9 @@ function fbaRowActionsHtml(s) {
     box: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M2 5l6-3 6 3v6.5l-6 3-6-3z"/><path d="M2 5l6 3 6-3M8 8v6.5"/></svg>'
   };
   return '<span class="fba-dl-group">' +
-    (hasGp ? '<button class="fba-dl-btn" onclick="event.stopPropagation();fbaPackSheet(\'' + sid + '\')" title="Pack Sheet \u2014 A4 PDF for the packers">' + ic.sheet + 'Pack Sheet</button>' : '') +
+    (hasGp ? '<button class="fba-dl-btn" onclick="event.stopPropagation();fbaPackSheet(\'' + sid + '\')" title="Pack Sheet \u2014 A4 PDF for the packers' + fbaDlTitle(s, 'pack') + '">' + ic.sheet + 'Pack Sheet' + fbaDlTick(s, 'pack') + '</button>' : '') +
     '<button class="fba-dl-btn" onclick="event.stopPropagation();fbaItemLabelMenu(\'' + sid + '\', this)" title="Amazon product (FNSKU) labels \u2014 one per unit">' + ic.tag + 'Product Label<span class="fba-dl-caret">&#9662;</span></button>' +
-    '<button class="fba-dl-btn" onclick="event.stopPropagation();fbaBoxLabels(\'' + sid + '\', this)" title="Amazon box labels \u2014 150 \u00d7 100mm, one per box">' + ic.box + 'Box Label</button>' +
+    '<button class="fba-dl-btn" onclick="event.stopPropagation();fbaBoxLabels(\'' + sid + '\', this)" title="Amazon box labels \u2014 150 \u00d7 100mm, one per box' + fbaDlTitle(s, 'box') + '">' + ic.box + 'Box Label' + fbaDlTick(s, 'box') + '</button>' +
     '</span>';
 }
 
@@ -2269,6 +2315,7 @@ function fbaBoxLabels(shipmentId, btn, boxes) {
         if (res.problemPages.length) toast('Downloaded \u2014 but check pages ' + res.problemPages.map(function (p) { return p.page; }).join(', '), 'err');
         else toast('Box labels downloaded \u2014 ' + res.labels + ' labels' + (n && +n !== res.labels ? ' (Amazon sent ' + n + ')' : ''), 'ok');
         done();
+        fbaMarkDownloaded(shipmentId, 'box');
       });
     }
     return r.json().catch(function () { return {}; }).then(function (d) {
@@ -3068,6 +3115,7 @@ function fbaBuildPackPdf(s, sections, logo, imgs) {
     T('Page ' + p + ' of ' + pages, W - M, 288.5, 7.5, false, 'right');
   }
   doc.save(s.shipment_id + '-pack-sheet.pdf');
+  fbaMarkDownloaded(s.shipment_id, 'pack');
 }
 
 // Square product photo centred in a table cell (blank if none)

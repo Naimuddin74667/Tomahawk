@@ -832,6 +832,19 @@ async function ensureFbaCancelTable(DB) {
   )`).run();
 }
 
+// First download of a shipment's Pack Sheet / Box Labels (15 Dec 2026). A shipment
+// stays in the tracker's Created card until BOTH were downloaded once, so the
+// team can see what is new. kind = 'pack' | 'box'. First download is kept.
+async function ensureFbaDownloadsTable(DB) {
+  await DB.prepare(`CREATE TABLE IF NOT EXISTS fba_downloads (
+    shipment_id TEXT NOT NULL,
+    kind        TEXT NOT NULL,
+    first_by    TEXT,
+    first_at    TEXT DEFAULT (datetime('now')),
+    PRIMARY KEY (shipment_id, kind)
+  )`).run();
+}
+
 // Per-shipment UC SKU swap (5 Dec 2026): send a different UC SKU for one
 // Amazon SKU line of one shipment (e.g. TCS-8A_1.5Ah-2B instead of TCS-8A_2B-2Ah).
 // Applies to that shipment only — gatepass plan, stock, GP checks, pack sheet.
@@ -1064,6 +1077,12 @@ async function fbaTrackerData(env, opts) {
   const gpConfirm = new Map(((await env.DB.prepare('SELECT * FROM fba_gp_confirm').all()).results || []).map(a => [a.shipment_id, a]));
   await ensureFbaCancelTable(env.DB);
   const manCancel = new Map(((await env.DB.prepare('SELECT * FROM fba_manual_cancel').all()).results || []).map(a => [a.shipment_id, a]));
+  await ensureFbaDownloadsTable(env.DB);
+  const dlOf = new Map();  // shipment → { pack: {by, at}, box: {by, at} }
+  ((await env.DB.prepare('SELECT * FROM fba_downloads').all()).results || []).forEach(d => {
+    if (!dlOf.has(d.shipment_id)) dlOf.set(d.shipment_id, {});
+    dlOf.get(d.shipment_id)[d.kind] = { by: d.first_by || '', at: d.first_at || '' };
+  });
   const stageMap = await loadAmazonFbaStageMap(env.DB);
   const swapOf = new Map((await fbaSkuSwaps(env.DB)).map(w => [w.shipment_id + '|' + w.seller_sku, w]));
 
@@ -1107,6 +1126,7 @@ async function fbaTrackerData(env, opts) {
         return null;
       })(),
       fba_stage: st ? st.stage : null, fba_stage_date: st ? st.date : null,
+      downloads: dlOf.get(r.shipment_id) || {},
       gp_confirm: (function () {
         const c = gpConfirm.get(r.shipment_id);
         return c ? { qty: Number(c.gp_qty), by: c.confirmed_by || '', at: c.confirmed_at || '' } : null;
@@ -1836,6 +1856,7 @@ const ACTION_TIERS = {
   //   joined in. Read-only for the user; also refreshes the D1 history
   //   copy (fba_tracker) as a side effect.
   fbaTrackerList: 'viewer_read',
+  fbaMarkDownloaded: 'viewer_read', // remembers the first Pack Sheet / Box Label download (anyone who can download)
   fbaBoxLabels: 'viewer_read', // FBA box labels PDF via SK's endpoint (read-only)
   fbaItemLabels: 'viewer_read', // FBA product (FNSKU) labels PDF via SK's endpoint (read-only)
   // — Listing Control (/Listing-Control/) — VLDD tracker (30-Nov-2026) —
@@ -3195,6 +3216,19 @@ export default {
         return json({ ok: true, uc_sku: rows[0].sku, by: who });
       }
 
+      // ── FBA TRACKER — Pack Sheet / Box Label downloaded (only the first one is kept) ──
+      if (act === 'fbaMarkDownloaded') {
+        const sid = String((body && body.shipment_id) || '').trim().toUpperCase();
+        const kind = String((body && body.kind) || '');
+        if (!/^FBA[0-9A-Z]{9}$/.test(sid)) return json({ ok: false, error: 'Valid FBA shipment_id required' }, 400);
+        if (kind !== 'pack' && kind !== 'box') return json({ ok: false, error: "kind must be 'pack' or 'box'" }, 400);
+        await ensureFbaDownloadsTable(env.DB);
+        const who = (authResult && authResult.user && (authResult.user.display_name || authResult.user.username)) || '';
+        await env.DB.prepare('INSERT INTO fba_downloads (shipment_id, kind, first_by) VALUES (?, ?, ?) ON CONFLICT(shipment_id, kind) DO NOTHING')
+          .bind(sid, kind, who).run();
+        return json({ ok: true, by: who });
+      }
+
       // ── FBA TRACKER — confirm a gatepass mismatch (or clear with clear:true) ──
       if (act === 'fbaGpConfirm') {
         await ensureFbaGpConfirmTable(env.DB);
@@ -3262,7 +3296,9 @@ export default {
           // Back to the start: forget our auto-gatepass record, hand-picked links and GP confirm
           await ensureFbaGpTable(env.DB);
           await ensureFbaGpConfirmTable(env.DB);
+          await ensureFbaDownloadsTable(env.DB);
           await env.DB.batch([
+            env.DB.prepare('DELETE FROM fba_downloads WHERE shipment_id = ?').bind(sid),  // old pack sheet is void
             env.DB.prepare('DELETE FROM fba_gp_push WHERE shipment_id = ?').bind(sid),
             env.DB.prepare('DELETE FROM fba_gp_manual WHERE shipment_id = ?').bind(sid),
             env.DB.prepare('DELETE FROM fba_gp_manual_on WHERE shipment_id = ?').bind(sid),
