@@ -2177,6 +2177,7 @@ const ACTION_TIERS = {
   // Bundle (master) SKU codes from UC_BundleComposition — Returns Verifier
   // excludes these so slips always resolve to simple SKUs.
   rsv_getBundleSkus: 'viewer_read',
+  ccSkuList: 'viewer_read',         // Customer Care SKU dropdown (enabled single SKUs + E3 stock)
   rsv_getLiveSkus: 'viewer_read',   // live enabled SIMPLE SKUs for Returns Verifier
   // UC Push Panel: "Push to UC" marks a verified slip as queued for SK's
   // UC push. Writes a status only (no UC call yet) — manager_up. —
@@ -3092,6 +3093,13 @@ export default {
             const qty = Math.max(1, Math.min(50, parseInt(w && w.qty, 10) || 1));
             lines.push(Object.assign({}, p, { uc_sku: sku, qty }));
           }
+          // 16-Dec-2026: enabled single SKUs only, and enough Good / Bad stock in E3 — UC refuses the line otherwise
+          let cat, stock;
+          try { cat = await ccSkuCatalog(env); } catch (e) { return json({ ok: false, error: e.message }, 503); }
+          try { stock = await ccE3Stock(env); } catch (e) { return json({ ok: false, error: 'E3 stock could not be read (' + e.message + '). Try again in a minute.' }, 503); }
+          const chk = ccGpCheckLines(cat, stock, lines);
+          if (chk.error) return json({ ok: false, error: chk.error }, 409);
+          lines.splice(0, lines.length, ...chk.lines);
           const ist = new Date(Date.now() + 330 * 60000), p2 = n => String(n).padStart(2, '0');
           const prefix = 'CCG/' + p2(ist.getUTCDate()) + p2(ist.getUTCMonth() + 1) + String(ist.getUTCFullYear()).slice(2) + '-';
           const last = await env.DB.prepare('SELECT gp_no FROM cc_gp_batches WHERE gp_no LIKE ? ORDER BY gp_no DESC LIMIT 1').bind(prefix + '%').first();
@@ -3128,7 +3136,7 @@ export default {
           if (p.po_no) return json({ ok: false, error: 'Returned unit is already inwarded (' + p.po_no + ')' }, 409);
           const sku = String(b.uc_sku || '').trim().slice(0, 120);
           if (!sku) return json({ ok: false, error: 'UC SKU required' }, 400);
-          const notSimple = await ccInwardNotSimple(env, [sku]);
+          let notSimple; try { notSimple = await ccInwardNotSimple(env, [sku]); } catch (e) { return json({ ok: false, error: e.message }, 503); }
           if (notSimple.length) return json({ ok: false, error: '"' + sku + '" is not an enabled simple UC SKU — use the single SKU, not a bundle / combo.' }, 400);
           const qty = Math.max(1, Math.min(50, parseInt(b.qty, 10) || 1));
           const key = p.claim_id || p.order_id, oid = 'ADMBAD-' + key;
@@ -4726,6 +4734,18 @@ export default {
               updatedAt: row ? row.updated_at : null
             });
           }
+        }
+
+        // ── CUSTOMER CARE — SKU dropdown (16-Dec-2026): allowed SKUs + E3 Good / Bad stock ──
+        // items: [[sku, name, good|null, bad|null]] — null = E3 has no record of that SKU.
+        if (action === 'ccSkuList') {
+          try {
+            const cat = await ccSkuCatalog(env);
+            let st = null; try { st = await ccE3Stock(env); } catch (e) { console.warn('ccSkuList stock:', e.message); }
+            const n = (t, k) => st && t[k] != null ? Math.max(0, t[k]) : null;
+            return json({ ok: true, combos: cat.combos, stockAt: st ? st.at : null,
+              items: cat.items.map(x => [x[0], x[1], st && n(st.good, x[0]), st && n(st.bad, x[0])]) });
+          } catch (e) { return json({ ok: false, error: e.message }, 503); }
         }
 
         // ── RETURNS VERIFIER — live enabled simple SKU list ────────────
@@ -7147,8 +7167,13 @@ export default {
         if (act === 'dlvSetProductDesc') {
           await ensureDelhiveryTable(env.DB);
           const oid = String(body.order_id || '').trim();
-          const pd = String(body.products_desc || '').trim().slice(0, 200);
+          let pd = String(body.products_desc || '').trim().slice(0, 200);
           if (!oid || !pd) return json({ ok: false, error: 'order_id and products_desc required' }, 400);
+          const cur = await env.DB.prepare('SELECT job_type FROM delhivery_orders WHERE order_id = ? ORDER BY id DESC LIMIT 1').bind(oid).first();
+          if (!cur) return json({ ok: false, error: 'Order not found' }, 404);
+          const pdc = await ccCleanProductsDesc(env, pd, cur.job_type);   // enabled single UC SKU only (16-Dec-2026)
+          if (!pdc.ok) return json({ ok: false, error: pdc.error }, 400);
+          pd = pdc.products_desc;
           const r = await env.DB.prepare("UPDATE delhivery_orders SET payload_json = json_set(payload_json, '$.shipments[0].products_desc', ?) WHERE order_id = ? AND json_valid(payload_json)").bind(pd, oid).run();
           if (!r.meta || !r.meta.changes) return json({ ok: false, error: 'Order not found' }, 404);
           return json({ ok: true, products_desc: pd });
@@ -7190,6 +7215,11 @@ export default {
           const rcvUser = (await resolveSession(request, env.DB)) || {};
           if (rcvUser.role !== 'admin' && !CC_RECEIVE_USERS.includes(String(rcvUser.username || '').toLowerCase()))
             return json({ ok: false, error: 'Only Admin or Faique can mark a parcel Received' }, 403);
+          // Check the inward SKU first (16-Dec-2026), so a wrong SKU never leaves a parcel Received without its inward.
+          if (!body.rto && body.inward) {
+            let chk; try { chk = ccSkuClean(await ccSkuCatalog(env), body.inward.uc_sku); } catch (e) { return json({ ok: false, error: e.message }, 503); }
+            if (!chk.ok) return json({ ok: false, error: chk.error }, 400);
+          }
           // body.rto = a forward / send-back that came back RTO (06-Nov-2026) —
           // marks that leg received; the Dashboard then offers Send back again / Close case.
           const r = body.rto
@@ -7554,6 +7584,9 @@ export default {
           const required = ['name', 'add', 'pin', 'city', 'state', 'phone', 'order', 'payment_mode', 'products_desc', 'quantity', 'total_amount'];
           const missing = required.filter(f => o[f] === undefined || o[f] === null || o[f] === '');
           if (missing.length) return json({ ok: false, error: 'Missing required field(s): ' + missing.join(', ') }, 400);
+          const pdc = await ccCleanProductsDesc(env, o.products_desc, o.job_type);   // enabled single UC SKU only (16-Dec-2026)
+          if (!pdc.ok) return json({ ok: false, error: pdc.error }, 400);
+          o.products_desc = pdc.products_desc;
           if (!ekartConfigured(env)) return json({ ok: false, error: 'EKART_CLIENT_ID / EKART_USERNAME / EKART_PASSWORD are not set in Worker secrets' }, 500);
 
           let result;
@@ -7593,6 +7626,9 @@ export default {
           const required = ['name', 'add', 'pin', 'phone', 'order', 'products_desc', 'job_type', 'self_courier'];
           const missing = required.filter(f => o[f] === undefined || o[f] === null || String(o[f]).trim() === '');
           if (missing.length) return json({ ok: false, error: 'Missing required field(s): ' + missing.join(', ') }, 400);
+          const pdc = await ccCleanProductsDesc(env, o.products_desc, o.job_type);   // enabled single UC SKU only (16-Dec-2026)
+          if (!pdc.ok) return json({ ok: false, error: pdc.error }, 400);
+          o.products_desc = pdc.products_desc;
           const dup = await env.DB.prepare('SELECT 1 FROM delhivery_orders WHERE order_id = ? AND delhivery_ok = 1 LIMIT 1').bind(o.order).first();
           if (dup) return json({ ok: false, error: 'Order ID already exists (duplicate)' }, 409);
           const tracking = String(o.tracking || '').trim().slice(0, 40);
@@ -7664,6 +7700,9 @@ export default {
           const required = ['name', 'add', 'pin', 'phone', 'order', 'products_desc', 'job_type'];
           const missing = required.filter(f => o[f] === undefined || o[f] === null || String(o[f]).trim() === '');
           if (missing.length) return json({ ok: false, error: 'Missing required field(s): ' + missing.join(', ') }, 400);
+          const pdc = await ccCleanProductsDesc(env, o.products_desc, o.job_type);   // enabled single UC SKU only (16-Dec-2026)
+          if (!pdc.ok) return json({ ok: false, error: pdc.error }, 400);
+          o.products_desc = pdc.products_desc;
           const name = cleanOtherCourier(o.courier_name), awb = cleanOtherAwb(o.awb);
           if (!name) return json({ ok: false, error: 'Enter the courier name (not Delhivery / Ekart — book those normally)' }, 400);
           if (!awb) return json({ ok: false, error: 'Enter a valid AWB no. (5-40 letters / numbers)' }, 400);
@@ -7768,6 +7807,9 @@ export default {
           const required = ['name', 'add', 'pin', 'phone', 'order', 'payment_mode', 'products_desc', 'hsn_code', 'quantity', 'total_amount'];
           const missing = required.filter(f => o[f] === undefined || o[f] === null || o[f] === '');
           if (missing.length) return json({ ok: false, error: 'Missing required field(s): ' + missing.join(', ') }, 400);
+          const pdc = await ccCleanProductsDesc(env, o.products_desc, o.job_type);   // enabled single UC SKU only (16-Dec-2026)
+          if (!pdc.ok) return json({ ok: false, error: pdc.error }, 400);
+          o.products_desc = pdc.products_desc;
           if (!env.DELHIVERY_API_TOKEN) return json({ ok: false, error: 'DELHIVERY_API_TOKEN is not set in Worker secrets' }, 500);
           if (!env.DELHIVERY_PICKUP_LOCATION) return json({ ok: false, error: 'DELHIVERY_PICKUP_LOCATION is not set in Worker secrets' }, 500);
 
@@ -10692,10 +10734,11 @@ async function srVerify(env, user, b) {
     item_skus: (w.items || []).map(it => it.sku).filter(Boolean) };   // lets the team pick the claimed item
   if (b.dry_run) return { ok: true, preview };
 
-  // Product the claim is for — always confirmed by the team (picked from the
-  // order's items / UC SKU list, or typed as Other when it isn't a UC SKU).
-  const confSku = s(b.product_sku, 60), confOther = confSku ? '' : s(b.product_other, 120);
-  if (!confSku && !confOther) return { ok: false, error: 'Confirm the product first' };
+  // Product the claim is for — always confirmed by the team, an enabled single UC SKU
+  // only (16-Dec-2026, no more free-text "Other").
+  const confChk = ccSkuClean(await ccSkuCatalog(env), s(b.product_sku, 60)), confOther = '';
+  if (!confChk.ok) return { ok: false, error: confChk.error };
+  const confSku = confChk.sku;
   // The confirmed SKU leads order_skus, so Create-Pickup pre-picks it.
   if (confSku) {
     const rest = String(skus || '').split(',').map(x => x.trim()).filter(x => x && x.replace(/\s+x\d+$/, '') !== confSku);
@@ -15266,11 +15309,149 @@ async function ccInwardSweepBad(env, by) {
   for (const r of rows) await ccInwardBadBatch(env, r.order_id, by || 'auto');
 }
 
+// ══ CUSTOMER CARE — ONE SKU RULE (16-Dec-2026) ═══════════════════════
+// Every product in the Customer Care module must be an ENABLED SINGLE UC SKU (no bundles /
+// combos, no disabled, no free text), so a PO or gatepass line is never refused by UC for its SKU.
+// Only exception: a FOC / spare part that isn't in UC → "Other: <part name>" (its gatepass is "Not needed").
+//   ccSkuCatalog  → the allowed list + what is inside each combo (for suggestions)
+//   ccE3Stock     → live Good / Bad stock in E3, minus what our own GPs have already taken
+//   ccSkuClean    → checks one SKU, returns it in UC's exact spelling
+const CC_SKU_DOWN = 'The UC SKU list could not be loaded, so the SKU can\'t be checked. Try again in a minute.';
+function ccSkuKey(s) { return String(s || '').toUpperCase().replace(/[^A-Z0-9]/g, ''); }
+
+// { items: [[sku, name]], combos: { parent: [child…] } } — edge-cached 5 min. If Supabase is down the
+// last good copy in D1 is used; with neither, it throws (nothing is let through unchecked).
+async function ccSkuCatalog(env) {
+  const cache = caches.default, key = new Request('https://cache.internal/cc-sku-catalog-v1');
+  const hit = await cache.match(key);
+  if (hit) return hit.json();
+  try {
+    const readAll = async (path) => {
+      const base = env.SUPABASE_URL.replace(/\/$/, '') + '/rest/v1/' + path, rows = [];
+      for (let from = 0; from < 20000; ) {
+        const r = await fetch(base + '&limit=500&offset=' + from, { headers: supabaseHeaders(env) });
+        if (!r.ok) throw new Error('Supabase HTTP ' + r.status);
+        const page = await r.json();
+        if (!page.length) break;
+        rows.push(...page); from += page.length;
+      }
+      return rows;
+    };
+    const [types, bundles] = await Promise.all([
+      readAll('uc_item_types?select=sku,name&enabled=is.true&order=sku.asc'),
+      readAll('uc_bundle_composition?select=id,parent_sku,child_sku&order=id.asc')
+    ]);
+    if (!types.length || !bundles.length) throw new Error('empty SKU / combo list');
+    const combos = {};
+    bundles.forEach(b => { const p = String(b.parent_sku || '').trim(), c = String(b.child_sku || '').trim(); if (p && c) (combos[p] = combos[p] || []).push(c); });
+    const seen = new Set(), items = [];
+    types.forEach(t => {
+      const sku = String(t.sku || '').trim();
+      if (!sku || seen.has(sku) || combos[sku] || /^(block|unlinked|bundle)-/i.test(sku)) return;
+      seen.add(sku); items.push([sku, String(t.name || '').trim()]);
+    });
+    if (!items.length) throw new Error('no enabled single SKUs');
+    const txt = JSON.stringify({ items, combos });
+    await cache.put(key, new Response(txt, { headers: { 'Content-Type': 'application/json', 'Cache-Control': 'public, max-age=300' } }));
+    try {
+      await ensureUcSkuCacheTable(env.DB);
+      await env.DB.prepare("INSERT INTO uc_sku_cache (key, value, updated_at) VALUES ('cc_sku_catalog', ?, datetime('now')) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at").bind(txt).run();
+    } catch (e) { console.warn('cc_sku_catalog snapshot failed:', e.message); }
+    return { items, combos };
+  } catch (e) {
+    console.warn('ccSkuCatalog live read failed:', e.message);
+    let row = null;
+    try { await ensureUcSkuCacheTable(env.DB); row = await env.DB.prepare("SELECT value FROM uc_sku_cache WHERE key = 'cc_sku_catalog'").first(); } catch (e2) {}
+    if (row && row.value) return JSON.parse(row.value);
+    throw new Error(CC_SKU_DOWN);
+  }
+}
+
+// One SKU → { ok, sku } in UC's exact spelling, or { ok:false, error } with the single SKUs inside a combo.
+function ccSkuClean(cat, raw) {
+  const v = String(raw || '').trim();
+  if (!v) return { ok: false, error: 'Pick the UC SKU' };
+  if (cat.items.some(x => x[0] === v)) return { ok: true, sku: v };
+  const k = ccSkuKey(v), same = k ? cat.items.filter(x => ccSkuKey(x[0]) === k) : [];
+  if (same.length === 1) return { ok: true, sku: same[0][0] };
+  const combo = Object.keys(cat.combos).find(p => p === v || ccSkuKey(p) === k);
+  if (combo) {
+    const inside = cat.combos[combo].filter(c => cat.items.some(x => x[0] === c));
+    return { ok: false, error: '"' + v + '" is a combo — pick the single SKU' + (inside.length ? ' (' + inside.join(' / ') + ')' : '') };
+  }
+  return { ok: false, error: '"' + v + '" is not an enabled UC SKU — pick it from the list' };
+}
+
+// "<Type> - <SKU>[ - note]" on a booking → checked and rewritten with the exact SKU.
+// FOC / spare part may be "<Type> - Other: <part name>".
+async function ccCleanProductsDesc(env, desc, jobType) {
+  const m = /^([A-Za-z ]+)\s-\s([\s\S]*)$/.exec(String(desc || '').trim());
+  const type = m ? m[1].trim() : String(jobType || '').trim(), rest = (m ? m[2] : String(desc || '')).trim();
+  const spare = /^(foc|free of cost|spare ?part)$/i.test(String(jobType || type).trim());
+  const oth = /^other:\s*([\s\S]*)$/i.exec(rest);
+  if (oth) {
+    if (!spare) return { ok: false, error: '"Other" is only for a FOC / spare part that is not in UC — pick the UC SKU' };
+    const part = oth[1].replace(/\s+/g, ' ').replace(/\s-\s/g, ' ').trim().slice(0, 120);
+    if (part.length < 3) return { ok: false, error: 'Type the name of the spare part' };
+    return { ok: true, products_desc: type + ' - Other: ' + part };
+  }
+  let cat; try { cat = await ccSkuCatalog(env); } catch (e) { return { ok: false, error: e.message }; }
+  const bits = rest.split(' - '), r = ccSkuClean(cat, bits[0]);
+  if (!r.ok) return r;
+  return { ok: true, sku: r.sku, products_desc: [type, r.sku].concat(bits.slice(1)).filter(Boolean).join(' - ') };
+}
+
+// E3 stock per SKU: { at, good: {sku:n}, bad: {sku:n} }. The mirror is up to ~15 min old, so anything our
+// own gatepasses took (and BAD units we added) since that reading is counted on top.
+async function ccE3Stock(env) {
+  const base = env.SUPABASE_URL.replace(/\/$/, '') + '/rest/v1/uc_inventory_current?select=sku,available_qty,bad_qty,synced_at&facility=eq.E3&order=sku.asc';
+  const good = {}, bad = {}; let at = '';
+  for (let from = 0; from < 20000; ) {
+    const r = await fetch(base + '&limit=1000&offset=' + from, { headers: supabaseHeaders(env) });
+    if (!r.ok) throw new Error('Supabase HTTP ' + r.status);
+    const page = await r.json();
+    if (!page.length) break;
+    page.forEach(x => { good[x.sku] = Number(x.available_qty) || 0; bad[x.sku] = Number(x.bad_qty) || 0; if (x.synced_at > at) at = x.synced_at; });
+    from += page.length;
+  }
+  if (!at) throw new Error('No E3 stock rows');
+  const since = new Date(at).toISOString().slice(0, 19).replace('T', ' ');   // same text format as D1 datetime('now')
+  await ensureCcGpTables(env.DB); await ensureCcInwardTables(env.DB);
+  const out = (await env.DB.prepare(
+    "SELECT i.uc_sku, i.inv_type, SUM(i.qty) q FROM cc_gp_items i JOIN cc_gp_batches b ON b.gp_no = i.gp_no " +
+    "WHERE b.uc_status IN ('queued', 'pushing') OR (b.uc_status IN ('partial', 'pushed') AND COALESCE(b.uc_claimed_at, b.uc_pushed_at) > ?) GROUP BY i.uc_sku, i.inv_type"
+  ).bind(since).all()).results || [];
+  out.forEach(x => { const t = x.inv_type === 'BAD' ? bad : good; t[x.uc_sku] = (t[x.uc_sku] || 0) - x.q; });
+  const inn = (await env.DB.prepare(
+    "SELECT i.uc_sku, SUM(i.qty) q FROM cc_inward_items i JOIN cc_inward_batches b ON b.batch_no = i.batch_no " +
+    "WHERE i.inv_type = 'BAD' AND b.uc_status = 'pushed' AND b.uc_pushed_at > ? GROUP BY i.uc_sku"
+  ).bind(since).all()).results || [];
+  inn.forEach(x => { bad[x.uc_sku] = (bad[x.uc_sku] || 0) + x.q; });
+  return { at, good, bad };
+}
+
+// Create GP: every line must be an allowed SKU and, added up per SKU + Good/Bad, within E3 stock.
+// Returns { lines } (exact SKUs) or { error }.
+function ccGpCheckLines(cat, stock, lines) {
+  const errs = [], need = {};
+  const out = lines.map(l => {
+    const r = ccSkuClean(cat, l.uc_sku), req = l.claim_id || l.order_id;
+    if (!r.ok) { errs.push(req + ': ' + r.error); return l; }
+    const k = r.sku + '|' + l.inv_type, n = need[k] || (need[k] = { sku: r.sku, inv: l.inv_type, qty: 0, reqs: [] });
+    n.qty += l.qty; n.reqs.push(req);
+    return Object.assign({}, l, { uc_sku: r.sku });
+  });
+  Object.values(need).forEach(n => {
+    const have = Math.max(0, (n.inv === 'BAD' ? stock.bad : stock.good)[n.sku] || 0);
+    if (n.qty > have) errs.push(n.reqs.join(', ') + ': ' + n.sku + ' needs ' + n.qty + ' ' + (n.inv === 'BAD' ? 'Bad' : 'Good') + ', E3 has ' + have);
+  });
+  return errs.length ? { error: errs.join('\n') } : { lines: out };
+}
+
 // SKUs from the list that are NOT live enabled simple UC SKUs (bundles, combos, disabled).
-// If the live list can't be read, nothing is blocked (UC will still report a bad line).
+// 16-Dec-2026: throws when the list can't be read — nothing goes to UC unchecked.
 async function ccInwardNotSimple(env, skus) {
-  let live; try { live = await rsvLiveSimpleSkus(env); } catch (e) { return []; }
-  const set = new Set(live.skus || []);
+  const set = new Set((await ccSkuCatalog(env)).items.map(x => x[0]));
   return skus.filter(s => s && !set.has(s));
 }
 
@@ -15285,12 +15466,15 @@ async function ccInwardUpsert(DB, orderId, inp, who, env) {
   const jt = String(rv.job_type || '').toLowerCase();
   if (jt === 'foc' || /^FOC-/i.test(oid)) return { ok: true, skipped: 'FOC — no inward needed' };
   const caseType = /^repair/.test(jt) ? 'Repair' : /^replace/.test(jt) ? 'Replacement' : jt === 'refund' ? 'Refund' : (rv.job_type || 'Other');
-  const sku = String((inp && inp.uc_sku) || '').trim().slice(0, 120);
+  let sku = String((inp && inp.uc_sku) || '').trim().slice(0, 120);
   if (!sku) return { ok: false, error: 'UC SKU required' };
   // Same hard rule as Returns Upload (12-Dec-2026): only ENABLED SIMPLE UC SKUs — UC refuses a
   // PO line on a bundle / combo ("vendor mapping rejected: Invalid item type skucode").
-  const bad = env ? await ccInwardNotSimple(env, [sku]) : [];
-  if (bad.length) return { ok: false, error: '"' + sku + '" is not an enabled simple UC SKU — bundles / combos can\'t be inwarded. Use the single SKU.', status: 400 };
+  if (env) {
+    let chk; try { chk = ccSkuClean(await ccSkuCatalog(env), sku); } catch (e) { return { ok: false, error: e.message, status: 503 }; }
+    if (!chk.ok) return { ok: false, error: chk.error, status: 400 };
+    sku = chk.sku;
+  }
   const qty = Math.max(1, Math.min(50, parseInt(inp && inp.qty, 10) || 1));
   let inv = String((inp && inp.inv_type) || '').toUpperCase();
   if (caseType === 'Repair') inv = 'BAD';
@@ -15334,7 +15518,7 @@ async function ccInwardBuildBatch(env, nowMs, opts) {
   const agg = await DB.prepare('SELECT COUNT(*) AS n, COALESCE(SUM(qty), 0) AS q FROM cc_inward_items WHERE ' + where).bind(...args).first();
   if (!agg || !agg.n) return { ok: false, error: 'None of the ticked units are waiting for a PO' };
   const lineSkus = ((await DB.prepare('SELECT DISTINCT uc_sku FROM cc_inward_items WHERE ' + where).bind(...args).all()).results || []).map(r => r.uc_sku);
-  const notSimple = await ccInwardNotSimple(env, lineSkus);
+  let notSimple; try { notSimple = await ccInwardNotSimple(env, lineSkus); } catch (e) { return { ok: false, error: e.message }; }
   if (notSimple.length) return { ok: false, error: 'Not enabled simple UC SKUs (bundles / combos can\'t go on a PO): ' + notSimple.join(', ') +
     ' — fix the SKU with Edit on the case in the Dashboard, or untick it.', bad_skus: notSimple };
   await DB.batch([

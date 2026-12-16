@@ -1372,8 +1372,7 @@ body.cc-fit .an-tbl.case-table td { padding-top: 4px; padding-bottom: 4px; verti
         <button class="modal-close" id="ab-close" title="Close">&#10005;</button>
       </div>
       <table class="cw-tbl"><tbody>
-        <tr><td style="width:90px">UC SKU</td><td><input type="text" id="ab-sku" list="ab-skus" autocomplete="off" placeholder="Type to search simple UC SKUs"><datalist id="ab-skus"></datalist>
-          <div id="ab-chk" style="font-size:11.5px;margin-top:5px"></div><div id="ab-sugg" style="display:flex;flex-wrap:wrap;gap:5px;margin-top:5px"></div></td></tr>
+        <tr><td style="width:90px">UC SKU</td><td><input type="text" id="ab-sku"></td></tr>
         <tr><td>Qty</td><td><input type="text" inputmode="numeric" id="ab-qty" style="width:80px"></td></tr>
       </tbody></table>
       <div style="font-size:12px;color:var(--text2);margin-top:10px">
@@ -1421,7 +1420,7 @@ body.cc-fit .an-tbl.case-table td { padding-top: 4px; padding-bottom: 4px; verti
   var el = document.getElementById('cc-busy'), msgEl = document.getElementById('cc-busy-msg'), n = 0, timer = null, live = [];
   var M = { ccApprovalList: 'Loading approvals…', ccApprovalPending: 'Loading outwards…', ccApprovalGet: 'Making the PDF…', ccApprovalCreate: 'Creating the approval…', ccApprovalDraftSave: 'Saving the draft…', ccApprovalDraftGet: 'Loading…', ccApprovalDraftDelete: 'Discarding the draft…', ccInwardCreatePo: 'Creating the PO…', ccInwardPutawayDone: 'Saving…', ccInwardManualDone: 'Saving…', ccInwardRetry: 'Saving…' };
   // Background reads never show the overlay (14-Dec-2026): 1-min PO / GP / BAD-stock refreshes + SKU list. Saves still do.
-  var SKIP = /[?&]action=(ccVersion|validateSession|ccInwardList|ccGpList|ccGpBadStock|rsv_getLiveSkus)\b/;
+  var SKIP = /[?&]action=(ccVersion|validateSession|ccInwardList|ccGpList|ccGpBadStock|ccSkuList)\b/;
   function showMsg() { msgEl.textContent = live.length ? live[live.length - 1].t : ''; }
   function up() { if (++n === 1) timer = setTimeout(function () { el.classList.add('on'); }, 200); }
   function down() { if (--n <= 0) { n = 0; clearTimeout(timer); el.classList.remove('on'); } }
@@ -1436,6 +1435,211 @@ body.cc-fit .an-tbl.case-table td { padding-top: 4px; padding-bottom: 4px; verti
 })();
 </script>
 
+<!-- ══ TMSKU-START — UC SKU dropdown (16-Dec-2026). The SAME block is in Customer-Care/Dashboard, Create-Pickup
+     and Approvals — change all three together. Enabled single UC SKUs only, from the Worker (ccSkuList). ══ -->
+<style>
+.tmsk-pop { position: fixed; z-index: 100000; background: var(--surface); color: var(--text); border: 1px solid var(--accent); border-radius: 10px; box-shadow: 0 10px 34px rgba(0,0,0,.4); overflow: hidden; font-size: 12.5px; }
+.tmsk-list { max-height: 330px; overflow-y: auto; overscroll-behavior: contain; }
+.tmsk-row { display: flex; align-items: center; gap: 12px; padding: 7px 11px; cursor: pointer; border-bottom: 1px solid var(--border); }
+.tmsk-row.on { background: var(--surface2); box-shadow: inset 3px 0 0 var(--accent); }
+.tmsk-main { flex: 1; min-width: 0; }
+.tmsk-sku { font-weight: 700; overflow-wrap: anywhere; }
+.tmsk-sku mark { background: none; color: var(--accent); }
+.tmsk-name { font-size: 11px; color: var(--text2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tmsk-st { flex: none; text-align: right; font-size: 11px; color: var(--text2); white-space: nowrap; line-height: 1.45; }
+.tmsk-st b { color: var(--text); font-weight: 700; }
+.tmsk-st .key { color: var(--text); } .tmsk-st .none, .tmsk-st .none b { color: #ef4444; }
+.tmsk-foot { padding: 6px 11px; font-size: 11px; color: var(--text2); background: var(--surface2); }
+.tmsk-none { padding: 14px 11px; color: var(--text2); }
+.tmsk-oth { font-weight: 700; color: var(--accent); }
+.tmsk-hint { font-size: 11px; line-height: 1.45; margin-top: 4px; color: var(--text2); }
+.tmsk-hint.bad { color: #ef4444; } .tmsk-hint.ok { color: #22a559; }
+.tmsk-hint button { font: inherit; font-weight: 700; margin: 2px 4px 0 0; padding: 2px 8px; border-radius: 6px; border: 1px solid var(--accent); background: transparent; color: var(--accent); cursor: pointer; }
+input.tmsk-bad { border-color: #ef4444 !important; }
+.tmsk-part { margin-top: 6px !important; }
+</style>
+<script>
+// TMSku.attach(input, { inv, other, partClass, onPick }) → turns a text box into the SKU dropdown.
+//   inv 'GOOD' | 'BAD' = which E3 stock matters here · other = also offer "Other" + a part-name box (FOC / spare only)
+// TMSku.read(input) → { sku } or { other: 'part name' } or { error: 'what is wrong' }
+// TMSku.set(input, text) → fill from code · TMSku.load(true) → fetch the list + stock again
+window.TMSku = (function () {
+  var items = [], bySku = {}, byKey = {}, combos = {}, stockAt = null, at = 0, loading = null, err = '';
+  var pop = null, cur = null, rows = [], on = 0, typed = false, SHOW = 60;
+  function esc(s) { return String(s == null ? '' : s).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); }
+  function key(s) { return String(s || '').toUpperCase().replace(/[^A-Z0-9]/g, ''); }
+
+  function load(force) {
+    if (loading) return loading;
+    if (!force && items.length && Date.now() - at < 300000) return Promise.resolve(true);
+    var t = ((window.TM_getSession && window.TM_getSession()) || {}).token;
+    loading = fetch(window.TM_WORKER + '?action=ccSkuList', { headers: t ? { 'X-Tomahawk-Session': t } : {} })
+      .then(function (r) { return r.json(); })
+      .then(function (r) {
+        if (!r || !r.ok || !r.items || !r.items.length) throw new Error((r && r.error) || 'The UC SKU list could not be loaded.');
+        bySku = {}; byKey = {}; combos = r.combos || {}; stockAt = r.stockAt; at = Date.now(); err = '';
+        items = r.items.map(function (x) {
+          var o = { sku: x[0], name: x[1] === x[0] ? '' : x[1], good: x[2], bad: x[3], k: key(x[0]), hay: key(x[0] + x[1]) };
+          bySku[o.sku] = o; (byKey[o.k] = byKey[o.k] || []).push(o); return o;
+        });
+        return true;
+      })
+      .catch(function (e) { err = e.message || 'The UC SKU list could not be loaded.'; return items.length > 0; })
+      .then(function (ok) { loading = null; return ok; });
+    return loading;
+  }
+  // Any spelling ("tcd 12g-1b") → the one exact SKU, else null
+  function canon(v) { v = String(v || '').trim(); if (bySku[v]) return v; var m = byKey[key(v)]; return v && m && m.length === 1 ? m[0].sku : null; }
+  function inside(v) {   // single SKUs inside a combo
+    var p = combos[v] ? v : Object.keys(combos).filter(function (x) { return key(x) === key(v); })[0];
+    return p && key(v) ? { list: combos[p].filter(function (c) { return bySku[c]; }) } : null;
+  }
+  // Every typed word must be in the SKU or the name, in any order. Best SKU matches first.
+  function search(q) {
+    var words = String(q || '').split(/\s+/).map(key).filter(Boolean), whole = key(q);
+    if (!words.length) return items;
+    return items.map(function (o) {
+      if (!words.every(function (w) { return o.hay.indexOf(w) !== -1; })) return null;
+      var s = o.k === whole ? 0 : o.k.indexOf(whole) === 0 ? 1 : o.k.indexOf(whole) !== -1 ? 2 : words.every(function (w) { return o.k.indexOf(w) !== -1; }) ? 3 : 4;
+      return { o: o, s: s };
+    }).filter(Boolean).sort(function (a, b) { return a.s - b.s || (a.o.sku < b.o.sku ? -1 : 1); }).map(function (x) { return x.o; });
+  }
+  function mark(sku, q) {
+    var w = String(q || '').split(/\s+/).filter(function (x) { return x.length > 1; }).sort(function (a, b) { return b.length - a.length; });
+    if (!w.length) return esc(sku);
+    var re = new RegExp('(' + w.map(function (x) { return x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); }).join('|') + ')', 'ig');
+    return String(sku).split(re).map(function (p, i) { return i % 2 ? '<mark>' + esc(p) + '</mark>' : esc(p); }).join('');
+  }
+  function stockHtml(o, inv) {
+    if (!stockAt) return '';
+    if (o.good == null && o.bad == null) return '<span class="none">Not in E3</span>';
+    function one(t, n, k) { return '<span class="' + (inv === k ? (n > 0 ? 'key' : 'none') : '') + '">' + t + ' <b>' + (n || 0) + '</b></span>'; }
+    return one('Good', o.good, 'GOOD') + ' &nbsp;' + one('Bad', o.bad, 'BAD');
+  }
+
+  function close() { if (pop) { pop.remove(); pop = null; } if (cur) cur.setAttribute('aria-expanded', 'false'); }
+  function place() {
+    if (!pop || !cur) return;
+    var r = cur.getBoundingClientRect(), w = Math.min(Math.max(r.width, 430), window.innerWidth - 16);
+    if (!cur.isConnected || r.bottom < 0 || r.top > window.innerHeight) { close(); return; }
+    var below = window.innerHeight - r.bottom - 12, above = r.top - 12, up = below < 190 && above > below;
+    pop.style.width = w + 'px';
+    pop.style.left = Math.max(8, Math.min(r.left, window.innerWidth - w - 8)) + 'px';
+    pop.style.top = up ? 'auto' : (r.bottom + 4) + 'px';
+    pop.style.bottom = up ? (window.innerHeight - r.top + 4) + 'px' : 'auto';
+    var l = pop.querySelector('.tmsk-list'); if (l) l.style.maxHeight = Math.max(120, Math.min(330, (up ? above : below) - 34)) + 'px';
+  }
+  function draw() {
+    if (!cur) return;
+    if (!pop) { pop = document.createElement('div'); pop.className = 'tmsk-pop'; document.body.appendChild(pop);
+      pop.addEventListener('mousedown', function (e) { e.preventDefault(); });   // keep the cursor in the box
+      pop.addEventListener('click', function (e) { var x = e.target.closest('.tmsk-row'); if (x) pick(rows[+x.dataset.i]); });
+      pop.addEventListener('mousemove', function (e) { var x = e.target.closest('.tmsk-row'); if (x && +x.dataset.i !== on) { on = +x.dataset.i; paint(false); } });
+    }
+    var c = cur._tmsk, q = typed ? cur.value : '', hit = items.length ? search(q) : [];
+    rows = hit.slice(0, SHOW).map(function (o) { return o.sku; });
+    var h = hit.slice(0, SHOW).map(function (o, i) {
+      return '<div class="tmsk-row" role="option" data-i="' + i + '"><div class="tmsk-main"><div class="tmsk-sku">' + mark(o.sku, q) + '</div>' + (o.name ? '<div class="tmsk-name">' + esc(o.name) + '</div>' : '') + '</div><div class="tmsk-st">' + stockHtml(o, c.inv) + '</div></div>'; }).join('');
+    if (!items.length) h = '<div class="tmsk-none">' + (loading ? 'Loading UC SKUs…' : esc(err || 'No SKUs loaded')) + '</div>';
+    else if (!hit.length) h = '<div class="tmsk-none">No enabled UC SKU matches “' + esc(q) + '”.</div>';
+    if (c.other) { h += '<div class="tmsk-row" role="option" data-i="' + rows.length + '"><div class="tmsk-main"><div class="tmsk-oth">Other — not in UC</div><div class="tmsk-name">Type the name of the spare part</div></div></div>'; rows.push('\u0000other'); }
+    pop.innerHTML = '<div class="tmsk-list" role="listbox">' + h + '</div><div class="tmsk-foot">' +
+      (hit.length > SHOW ? 'Showing ' + SHOW + ' of ' + hit.length + ' — keep typing to narrow down' : hit.length + ' SKU' + (hit.length === 1 ? '' : 's')) +
+      (stockAt ? ' · E3 stock ' + new Date(stockAt).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Kolkata' }) : '') + '</div>';
+    on = 0;
+    if (!typed) { var k = rows.indexOf(c.other && c.isOther ? '\u0000other' : c.sku); if (k > 0) on = k; }
+    cur.setAttribute('aria-expanded', 'true');
+    place(); paint(true);
+  }
+  function paint(scroll) {
+    if (!pop) return;
+    pop.querySelectorAll('.tmsk-row').forEach(function (x) { var y = +x.dataset.i === on; x.classList.toggle('on', y); x.setAttribute('aria-selected', y); if (y && scroll) x.scrollIntoView({ block: 'nearest' }); });
+  }
+  function pick(v) {
+    if (v == null || !cur) return;
+    var el = cur, c = el._tmsk, txt = typed ? el.value.trim() : ''; close(); typed = false;
+    c.isOther = v === '\u0000other'; c.sku = c.isOther ? '' : v;
+    if (c.isOther && !c.part.value.trim()) c.part.value = txt || (c.start && !inside(c.start) ? c.start : '');   // keep what was typed / already there
+    c.start = '';
+    show(el);
+    if (c.isOther) { c.part.focus(); c.part.select(); }
+    if (c.onPick) c.onPick(c.isOther ? { other: c.part.value.trim() } : { sku: v });
+  }
+  // Box text + the line under it, from what is picked
+  function show(el) {
+    var c = el._tmsk, v = c.isOther ? 'Other' : c.sku || c.start || '', h = c.hint;
+    el.value = v;
+    if (c.part) c.part.hidden = !c.isOther;
+    h.className = 'tmsk-hint'; h.innerHTML = ''; el.classList.remove('tmsk-bad');
+    if (c.isOther) { h.textContent = 'Not in UC — no gatepass for it ("Not needed").'; return; }
+    if (c.sku) { var o = bySku[c.sku]; h.className = 'tmsk-hint ok'; h.innerHTML = '&#10003; UC SKU' + (o && stockAt && !c.plain ? ' · ' + (o.good == null && o.bad == null ? 'no stock record in E3' : 'E3: Good ' + (o.good || 0) + ' · Bad ' + (o.bad || 0)) : ''); return; }
+    if (!items.length) { if (err) { h.className = 'tmsk-hint bad'; h.innerHTML = esc(err) + ' <button type="button" data-retry>Try again</button>'; } return; }
+    if (!v) return;
+    var cb = inside(v); el.classList.add('tmsk-bad'); h.className = 'tmsk-hint bad';
+    h.innerHTML = cb ? esc(v) + ' is a combo. Pick the single SKU' + (cb.list.length ? ': ' + cb.list.map(function (x) { return '<button type="button" data-sku="' + esc(x) + '">' + esc(x) + '</button>'; }).join('') : ' from the list.')
+      : 'Not an enabled UC SKU — pick it from the list' + (c.other ? ', or choose Other.' : '.');
+  }
+  function set(el, text) {
+    var c = el._tmsk; if (!c) return;
+    var t = String(text || '').trim(), m = /^other:\s*(.*)$/i.exec(t);
+    c.isOther = !!(c.other && m); if (c.isOther) c.part.value = m[1];
+    c.raw = t; c.sku = c.isOther ? '' : canon(t) || ''; c.start = c.sku || c.isOther ? '' : t;
+    show(el);
+  }
+  function attach(el, o) {
+    o = o || {};
+    if (el._tmsk) { Object.assign(el._tmsk, { inv: o.inv || el._tmsk.inv }); return; }
+    var c = el._tmsk = { inv: o.inv, other: !!o.other, onPick: o.onPick, plain: !!o.plain, sku: '', start: '', raw: '' };
+    el.removeAttribute('list'); el.autocomplete = 'off'; el.spellcheck = false;
+    el.placeholder = o.placeholder || 'Search UC SKU or product name';
+    el.setAttribute('role', 'combobox'); el.setAttribute('aria-expanded', 'false');
+    c.hint = document.createElement('div'); c.hint.className = 'tmsk-hint'; el.insertAdjacentElement('afterend', c.hint);
+    if (c.other) { c.part = document.createElement('input'); c.part.type = 'text'; c.part.maxLength = 120; c.part.hidden = true; c.part.autocomplete = 'off';
+      c.part.className = (o.partClass || el.className) + ' tmsk-part'; c.part.placeholder = 'Spare part name, e.g. Carbon brush'; el.insertAdjacentElement('afterend', c.part);
+      c.part.addEventListener('input', function () { if (o.onPart) o.onPart(c.part.value.trim()); }); }
+    c.hint.addEventListener('mousedown', function (e) { if (e.target.closest('button')) e.preventDefault(); });   // else leaving the box redraws the button before the click lands
+    c.hint.addEventListener('click', function (e) {
+      var b = e.target.closest('button'); if (!b) return;
+      if (b.dataset.sku) { cur = el; pick(b.dataset.sku); } else { c.hint.textContent = 'Loading…'; load(true).then(function () { set(el, c.raw); }); }
+    });
+    function open() { if (el.disabled || el.readOnly) return; if (cur !== el) close(); cur = el; if (!pop) { typed = false; el.select(); draw(); } if (!items.length) load().then(function () { if (cur === el && pop) draw(); }); }
+    el.addEventListener('focus', open); el.addEventListener('click', open);
+    el.addEventListener('input', function () { cur = el; typed = true; draw(); });
+    el.addEventListener('keydown', function (e) {
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); if (!pop) { cur = el; draw(); return; } on = Math.max(0, Math.min(rows.length - 1, on + (e.key === 'ArrowDown' ? 1 : -1))); paint(true); }
+      else if (e.key === 'Enter' && pop) { e.preventDefault(); e.stopPropagation(); if (rows.length) pick(rows[on]); }
+      else if (e.key === 'Escape' && pop) { e.preventDefault(); e.stopPropagation(); close(); typed = false; show(el); }
+    });
+    // Leaving the box: an exact SKU typed in full counts as picked, anything else goes back to the last pick
+    el.addEventListener('blur', function () {
+      if (cur !== el) return;
+      var x = typed ? canon(el.value) : null;
+      if (x && x !== c.sku) { pick(x); } else { close(); if (typed) { typed = false; show(el); } }
+      if (cur === el) cur = null;
+    });
+    set(el, o.value != null ? o.value : el.value);
+    if (!items.length) load().then(function () { if (el.isConnected && !c.sku && !c.isOther && cur !== el) { set(el, c.raw); if (c.sku && c.onPick && o.pickOnLoad) c.onPick({ sku: c.sku }); } });
+  }
+  // Turn "Other" on / off later (box must be attached with other: true)
+  function allowOther(el, yes) {
+    var c = el._tmsk; if (!c || !c.part || c.other === yes) return;
+    c.other = yes;
+    if (!yes && c.isOther) { c.isOther = false; c.start = c.raw = c.part.value.trim(); }
+    show(el);
+  }
+  function read(el) {
+    var c = el && el._tmsk; if (!c) return { error: 'Pick the UC SKU.' };
+    if (c.isOther) { var p = c.part.value.replace(/\s+/g, ' ').trim(); return p.length < 3 ? { error: 'Type the name of the spare part.' } : { other: p }; }
+    if (c.sku) return { sku: c.sku };
+    if (!items.length) return { error: err || 'The UC SKU list is still loading — try again in a moment.' };
+    return { error: c.start ? '"' + c.start + '" is ' + (inside(c.start) ? 'a combo, not a single UC SKU — pick the single SKU from the list.' : 'not an enabled UC SKU — pick it from the list.') : 'Pick the UC SKU from the list.' };
+  }
+  window.addEventListener('scroll', function (e) { if (pop && !(e.target.closest && e.target.closest('.tmsk-pop'))) place(); }, true);
+  window.addEventListener('resize', place);
+  return { load: load, attach: attach, read: read, set: set, allowOther: allowOther, canon: canon, info: function (s) { return bySku[s] || null; }, combo: inside, stockAt: function () { return stockAt; }, ready: function () { return items.length > 0; } };
+})();
+</script>
+<!-- ══ TMSKU-END ══ -->
 <script>
 // ══════════════════════════════════════════════════════════════════
 // CUSTOMER CARE APPROVALS (04-Dec-2026, simplified)
@@ -1596,7 +1800,7 @@ body.cc-fit .an-tbl.case-table td { padding-top: 4px; padding-bottom: 4px; verti
         var gpi = o.gp_items && o.gp_items.length ? o.gp_items : null;
         if (gpi) { extra = 'For ' + (desc || '-'); prod = gpi.map(function (it) { return it.sku + (it.qty > 1 ? '  x' + it.qty : ''); }).join('\n'); }
         // FOC with gatepass "Not needed" → just "Spare part" for now; the machine goes to Remark (08-Dec-2026)
-        else if (focNoGp(o)) { extra = 'For ' + (desc || '-'); prod = 'Spare part' + (q > 1 ? '  x' + q : ''); gpi = true; }
+        else if (focNoGp(o)) { var part = /^Other:\s*(.+)$/i.exec(desc); extra = part ? '' : 'For ' + (desc || '-'); prod = 'Spare part' + (part ? ': ' + part[1] : '') + (q > 1 ? '  x' + q : ''); gpi = true; }
         var reason = String(o.remark || '').replace(/^[A-Z]+-\d{6}-\d{2}\s*·\s*/, '').replace(/^FOC\s*·\s*/i, '');
         var remark = gpi ? [extra, o.resolution || reason].filter(Boolean).join('  ·  ')
           : o.resolution || [extra, reason].filter(Boolean).join('  ·  ') || '-';   // saved Remark (resolution) first
@@ -1740,7 +1944,7 @@ body.cc-fit .an-tbl.case-table td { padding-top: 4px; padding-bottom: 4px; verti
 
   // UC SKU lines of one outward: FOC → items on its UC gatepass (gp_items), else the booked SKU
   function skuLines(o) {
-    if (focNoGp(o)) return [{ sku: 'Spare part', qty: parseInt(o.qty, 10) || 1 }];
+    if (focNoGp(o)) return [{ sku: String(o.sku || '').replace(/^Other:\s*/i, 'Spare part: ').replace(/^(?!Spare part: ).*$/, 'Spare part'), qty: parseInt(o.qty, 10) || 1 }];
     if (o.gp_items && o.gp_items.length) return o.gp_items.map(function (x) { return { sku: x.sku, qty: Number(x.qty) || 1 }; });
     return o.sku ? [{ sku: o.sku, qty: parseInt(o.qty, 10) || 1 }] : [];
   }
@@ -2393,13 +2597,30 @@ body.cc-fit .an-tbl.case-table td { padding-top: 4px; padding-bottom: 4px; verti
     window.dispatchEvent(new Event('ccgp'));
     return true;
   }
-  // 14-Dec-2026: an SKU with no unit price in UC can't go on a gatepass (UC refuses the line) → blocked here
-  G.noPrice = {};
-  function priceless(it) { var sku = String(ed(it).sku || '').trim(); return !!sku && (G.noPrice[sku] || (it.no_price && sku === it.uc_sku)); }
-  function canTick(it) { return it.ready && !priceless(it); }
+  // 16-Dec-2026: why a line can't go on the gatepass ('' = it can). Enabled single SKU + enough E3 stock
+  // (Bad for Repair, Good for the rest), counted together with the other ticked lines of the same SKU.
+  function whyNot(it) {
+    if (!it.ready) return it.wait;
+    var x = ed(it), sku = TMSku.canon(x.sku), qty = parseInt(x.qty, 10) || 1, bad = it.inv_type === 'BAD', word = bad ? 'Bad' : 'Good';
+    if (!sku) return /^Other:/i.test(it.booked_sku || '') && !x.sku ? 'Part is not in UC — close this and use Link GP → type Not needed' : TMSku.ready() ? 'Pick the UC SKU' : 'UC SKU list not loaded — close and open again';
+    if (!TMSku.stockAt()) return 'E3 stock not loaded — close and open again';
+    var f = TMSku.info(sku), have = Math.max(0, (f && (bad ? f.bad : f.good)) || 0), used = 0, by = [];
+    G.items.forEach(function (o) {
+      if (o === it || !G.sel[o.row_id] || (o.inv_type === 'BAD') !== bad || TMSku.canon(ed(o).sku) !== sku) return;
+      used += parseInt(ed(o).qty, 10) || 1; by.push(o.claim_id || o.order_id);
+    });
+    if (qty > have) return 'Short: needs ' + qty + ' ' + word + ', E3 has ' + have;
+    if (qty > have - used) return 'Short: E3 has ' + have + ' ' + word + ', already used by ' + by.join(', ');
+    return '';
+  }
+  // Tick every line that can go, top to bottom. auto = leave FOC / spare for the team to pick first.
+  function tickAll(auto) {
+    G.sel = {};
+    G.items.forEach(function (it) { if (!(auto && !it.uc_sku) && !whyNot(it)) G.sel[it.row_id] = true; });
+  }
   function gpState(it) {
-    if (!it.ready) return '<span class="gp-wait">' + esc(it.wait) + '</span>';
-    if (priceless(it)) return '<span style="color:#dc2626">No unit price in UC — set it in Uniware first</span>';
+    var w = whyNot(it);
+    if (w) return '<span style="color:' + (it.ready ? '#ef4444' : 'var(--text2)') + '">' + esc(w) + '</span>';
     return it.po_no ? 'PO ' + esc(it.po_no) : 'Ready';
   }
   // Typed UC SKU / qty per outward (kept while the modal is open)
@@ -2409,34 +2630,42 @@ body.cc-fit .an-tbl.case-table td { padding-top: 4px; padding-bottom: 4px; verti
   async function open(tab) {
     modal.hidden = false;
     body.innerHTML = '<p style="color:var(--text2)">Loading…</p>'; foot.innerHTML = '';
-    if (!(await load())) { body.innerHTML = '<p style="color:#dc2626">Couldn’t load the outwards.</p>'; return; }
+    var got = await Promise.all([load(), TMSku.load(true)]);   // fresh outwards + fresh E3 stock
+    if (!got[0]) { body.innerHTML = '<p style="color:#dc2626">Couldn’t load the outwards.</p>'; return; }
     G.sel = {}; G.edit = {};
-    G.noPrice = {};
-    G.items.forEach(function (it) { if (it.ready && it.uc_sku && !it.no_price) G.sel[it.row_id] = true; });   // FOC / spare start unticked (SKU to type)
+    tickAll(true);
     render();
   }
   function render() {
     // Popup is just: tick outwards → Create GP (14-Dec-2026, same as Create PO); GPs live on the Completed GP card
     document.getElementById('gp-sub').textContent = 'Tick the outwards and create the gatepass · SK’s script makes it in UC · the UC GP no. then fills Create Approval on its own';
     var rows = G.items;
+    // A changed SKU / qty can make a ticked line short → untick it, the Status column says why
+    rows.forEach(function (it) { if (G.sel[it.row_id] && whyNot(it)) G.sel[it.row_id] = false; });
+    var sc = body.querySelector('.cw-scroll'), top = sc ? sc.scrollTop : 0;
     body.innerHTML = !rows.length ? '<p>No outwards waiting — every outward has a gatepass.</p>' :
       '<div class="cw-scroll"><table class="cw-tbl"><thead><tr><th style="width:34px"><input type="checkbox" id="gp-all"></th><th>Request / Customer</th><th>Type</th><th>UC SKU</th><th style="width:60px">Qty</th><th>Condition</th><th>Status</th></tr></thead><tbody>' +
-      rows.map(function (it) { var x = ed(it), spare = it.case_type === 'FOC' || it.case_type === 'Spare part', np = canTick(it) ? '' : ' disabled';
+      rows.map(function (it) { var x = ed(it), spare = it.case_type === 'FOC' || it.case_type === 'Spare part', np = whyNot(it) ? ' disabled' : '';
         return '<tr><td><input type="checkbox" class="gp-sel" data-id="' + it.row_id + '"' + (G.sel[it.row_id] && !np ? ' checked' : '') + np + '></td>' +
           '<td><b>' + esc(it.claim_id || it.order_id) + '</b><div style="font-size:11px;color:var(--text2)">' + esc(it.name || '') + '</div></td>' +
-          '<td>' + esc(it.case_type) + (spare && it.booked_sku ? '<div style="font-size:11px;color:var(--text2)">For ' + esc(it.booked_sku) + '</div>' : '') + '</td>' +
-          '<td><input type="text" class="gp-in" data-id="' + it.row_id + '" data-f="sku" value="' + esc(x.sku) + '" placeholder="' + (spare ? 'Spare-part UC SKU' : 'UC SKU') + '"' + (it.ready ? '' : ' disabled') + '></td>' +
+          '<td>' + esc(it.case_type) + (spare && it.booked_sku ? '<div style="font-size:11px;color:var(--text2)">' + (/^Other:/i.test(it.booked_sku) ? esc(it.booked_sku.replace(/^Other:\s*/i, '')) : 'For ' + esc(it.booked_sku)) + '</div>' : '') + '</td>' +
+          '<td><input type="text" class="gp-in" data-id="' + it.row_id + '" data-f="sku" value="' + esc(x.sku) + '"' + (it.ready ? '' : ' disabled') + '></td>' +
           '<td><input type="text" inputmode="numeric" class="gp-in" data-id="' + it.row_id + '" data-f="qty" value="' + esc(x.qty) + '"' + (it.ready ? '' : ' disabled') + '></td>' +
           '<td>' + (it.inv_type === 'BAD' ? '<b style="color:#dc2626">Bad</b>' : '<b style="color:var(--green)">Good</b>') + '</td>' +
           '<td>' + gpState(it) + '</td></tr>'; }).join('') +
-      '</tbody></table></div><div style="font-size:12px;color:var(--text2);margin-top:8px">Repair goes out from the returned unit (Bad). For FOC / spare part, type the spare part’s UC SKU.</div>';
+      '</tbody></table></div><div style="font-size:12px;color:var(--text2);margin-top:8px">Repair goes out from the returned unit (Bad). For FOC / spare part, pick the part’s UC SKU. E3 stock refreshes about every 15 min' + (TMSku.stockAt() ? ' (last ' + new Date(TMSku.stockAt()).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Kolkata' }) + ')' : '') + '.</div>';
+    sc = body.querySelector('.cw-scroll'); if (sc) sc.scrollTop = top;
     var n = Object.keys(G.sel).filter(function (k) { return G.sel[k]; }).length;
     foot.innerHTML = '<span style="font-size:12px;color:var(--text2)">' + n + ' outward(s) ticked</span><span style="flex:1"></span>' +
       '<button class="btn-confirm-yes" id="gp-go"' + (!n || !canEdit() ? ' disabled' : '') + '>Create GP</button>';
-    var all = document.getElementById('gp-all'), ok = rows.filter(canTick);
-    if (all) { all.checked = n && n === ok.length; all.addEventListener('change', function () { ok.forEach(function (it) { G.sel[it.row_id] = all.checked; }); render(); }); }
+    var all = document.getElementById('gp-all'), ok = rows.filter(function (it) { return !whyNot(it); });
+    if (all) { all.checked = n && n === ok.length; all.addEventListener('change', function () { if (all.checked) tickAll(); else G.sel = {}; render(); }); }
     body.querySelectorAll('.gp-sel').forEach(function (c) { c.addEventListener('change', function () { G.sel[c.dataset.id] = c.checked; render(); }); });
-    body.querySelectorAll('.gp-in').forEach(function (i) { i.addEventListener('input', function () { ed(byRow(i.dataset.id))[i.dataset.f] = i.value; i.classList.remove('bad'); }); });
+    body.querySelectorAll('.gp-in').forEach(function (i) {
+      var it = byRow(i.dataset.id), x = ed(it);
+      if (i.dataset.f === 'sku') TMSku.attach(i, { inv: it.inv_type, onPick: function (p) { x.sku = p.sku; G.sel[it.row_id] = false; if (!whyNot(it)) G.sel[it.row_id] = true; render(); } });
+      else { i.addEventListener('input', function () { x.qty = i.value; }); i.addEventListener('change', function () { G.sel[it.row_id] = false; if (!whyNot(it)) G.sel[it.row_id] = true; render(); }); }
+    });
     var go = document.getElementById('gp-go'); if (go) go.addEventListener('click', createGp);
   }
   window.CC_GP_release = async function (no, rowId, req, btn) {
@@ -2460,18 +2689,13 @@ body.cc-fit .an-tbl.case-table td { padding-top: 4px; padding-bottom: 4px; verti
     await load();
   };
   async function createGp() {
-    var ids = Object.keys(G.sel).filter(function (k) { return G.sel[k]; }), bad = 0;
-    ids.forEach(function (id) { if (!String(ed(byRow(id)).sku).trim()) { bad++; var i = body.querySelector('.gp-in[data-f="sku"][data-id="' + id + '"]'); if (i) i.classList.add('bad'); } });
-    if (bad) { alert('Type the UC SKU in the boxes marked red.'); return; }
+    var ids = Object.keys(G.sel).filter(function (k) { return G.sel[k]; });
+    var stop = ids.map(function (id) { var w = whyNot(byRow(id)); return w ? (byRow(id).claim_id || byRow(id).order_id) + ': ' + w : ''; }).filter(Boolean);
+    if (stop.length) { alert(stop.join('\n')); render(); return; }
     if (!confirm('Create a gatepass with ' + ids.length + ' outward(s)?\n\nSK’s script will make it in UC.')) return;
     var go = document.getElementById('gp-go'); go.disabled = true; go.textContent = 'Creating…';
     try {
-      var r = await post('ccGpCreate', { rows: ids.map(function (id) { var x = ed(byRow(id)); return { row_id: Number(id), uc_sku: String(x.sku).trim(), qty: parseInt(x.qty, 10) || 1 }; }) });
-      if (r && r.no_price && r.no_price.length) {
-        r.no_price.forEach(function (k) { G.noPrice[k] = true; });
-        G.items.forEach(function (it) { if (priceless(it)) G.sel[it.row_id] = false; });
-        render(); alert(r.error); return;
-      }
+      var r = await post('ccGpCreate', { rows: ids.map(function (id) { var x = ed(byRow(id)); return { row_id: Number(id), uc_sku: TMSku.canon(x.sku), qty: parseInt(x.qty, 10) || 1 }; }) });
       if (!r || !r.ok) throw new Error((r && r.error) || 'failed');
       // No PDF on create (14-Dec-2026, same as PO) — download it from the PDF button on the Completed GP row
       await load(); modal.hidden = true;
@@ -2502,36 +2726,16 @@ body.cc-fit .an-tbl.case-table td { padding-top: 4px; padding-bottom: 4px; verti
     var x = e.target.closest('.gp-addbad'); if (!x) return;
     abRow = x.dataset.id;
     document.getElementById('ab-req').textContent = x.dataset.req;
-    document.getElementById('ab-sku').value = x.dataset.sku || '';
     document.getElementById('ab-qty').value = x.dataset.qty || '1';
     abModal.hidden = false;
-    loadSimple().then(abCheck);
+    var inp = document.getElementById('ab-sku');
+    TMSku.attach(inp, { inv: 'BAD' });   // a combo shows the single SKUs inside it to pick from
+    TMSku.set(inp, x.dataset.sku || '');
+    TMSku.load().then(function (ok) { if (ok && !TMSku.read(inp).sku && document.activeElement !== inp) TMSku.set(inp, x.dataset.sku || ''); });
   });
-  // Live enabled simple UC SKUs (same list Returns Upload uses) → search list + suggestions when the booked SKU is a bundle
-  var SIMPLE = null;
-  async function loadSimple() {
-    if (SIMPLE) return SIMPLE;
-    var r = await get('rsv_getLiveSkus').catch(function () { return null; });
-    SIMPLE = (r && r.ok && r.skus) || [];
-    document.getElementById('ab-skus').innerHTML = SIMPLE.map(function (k) { return '<option value="' + esc(k) + '">'; }).join('');
-    return SIMPLE;
-  }
-  function abCheck() {
-    var inp = document.getElementById('ab-sku'), v = inp.value.trim(), chk = document.getElementById('ab-chk'), sg = document.getElementById('ab-sugg');
-    sg.innerHTML = '';
-    if (!SIMPLE || !SIMPLE.length || !v) { chk.textContent = ''; return; }
-    if (SIMPLE.indexOf(v) !== -1) { chk.innerHTML = '<span style="color:var(--green)">&#10003; Enabled simple UC SKU</span>'; return; }
-    // Not simple (bundle / combo / disabled) → suggest close simple SKUs by the model part (e.g. TCTV-12A → TCTV…)
-    var base = v.split(/[-_ ]/)[0].toLowerCase(), lv = v.toLowerCase();
-    var m = SIMPLE.filter(function (k) { var lk = k.toLowerCase(); return lk.indexOf(lv) === 0 || lk.indexOf(base) === 0; }).slice(0, 10);
-    chk.innerHTML = '<span style="color:#dc2626">&#10007; Not an enabled simple SKU (bundle / combo?) — ' + (m.length ? 'pick one below or search' : 'search for the single SKU') + '</span>';
-    sg.innerHTML = m.map(function (k) { return '<button type="button" class="an-csv ab-pick" data-k="' + esc(k) + '">' + esc(k) + '</button>'; }).join('');
-    sg.querySelectorAll('.ab-pick').forEach(function (bt) { bt.addEventListener('click', function () { inp.value = bt.dataset.k; abCheck(); }); });
-  }
-  document.getElementById('ab-sku').addEventListener('input', abCheck);
   async function addBad(mode, btn) {
-    var sku = document.getElementById('ab-sku').value.trim(), qty = parseInt(document.getElementById('ab-qty').value, 10) || 1;
-    if (!sku) { alert('Type the UC SKU.'); return; }
+    var pickd = TMSku.read(document.getElementById('ab-sku')), sku = pickd.sku, qty = parseInt(document.getElementById('ab-qty').value, 10) || 1;
+    if (!sku) { alert(pickd.error); return; }
     if (mode === 'hand' && !confirm('Is ' + sku + ' × ' + qty + ' already added to E3 BAD in Uniware?\n\nNothing will be sent to UC.')) return;
     btn.disabled = true;
     var r = await post('ccGpAdminBad', { row_id: Number(abRow), uc_sku: sku, qty: qty, mode: mode }).catch(function (e) { return { error: e.message }; });

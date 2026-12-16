@@ -1197,7 +1197,7 @@ html[data-theme="light"] { --todo: #ECECE6; --todo-ink: #8A8A83; }
     return M[action] || 'Saving…';
   }
   function showMsg() { msgEl.textContent = live.length ? live[live.length - 1].t : ''; }
-  var SKIP = /[?&]action=(ccVersion|validateSession)\b/;
+  var SKIP = /[?&]action=(ccVersion|validateSession|ccSkuList)\b/;
   window.ccQuiet = function (fn) { quiet++; var p; try { p = fn(); } catch (e) { quiet--; throw e; }
     return Promise.resolve(p).finally(function () { quiet--; }); };
   function up() { if (++n === 1) timer = setTimeout(function () { el.classList.add('on'); }, 200); }
@@ -2108,6 +2108,211 @@ function drawCaseMark(PDFLib, page, font, mark, spot, rotation) {
 
 </script>
 
+<!-- ══ TMSKU-START — UC SKU dropdown (16-Dec-2026). The SAME block is in Customer-Care/Dashboard, Create-Pickup
+     and Approvals — change all three together. Enabled single UC SKUs only, from the Worker (ccSkuList). ══ -->
+<style>
+.tmsk-pop { position: fixed; z-index: 100000; background: var(--surface); color: var(--text); border: 1px solid var(--accent); border-radius: 10px; box-shadow: 0 10px 34px rgba(0,0,0,.4); overflow: hidden; font-size: 12.5px; }
+.tmsk-list { max-height: 330px; overflow-y: auto; overscroll-behavior: contain; }
+.tmsk-row { display: flex; align-items: center; gap: 12px; padding: 7px 11px; cursor: pointer; border-bottom: 1px solid var(--border); }
+.tmsk-row.on { background: var(--surface2); box-shadow: inset 3px 0 0 var(--accent); }
+.tmsk-main { flex: 1; min-width: 0; }
+.tmsk-sku { font-weight: 700; overflow-wrap: anywhere; }
+.tmsk-sku mark { background: none; color: var(--accent); }
+.tmsk-name { font-size: 11px; color: var(--text2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tmsk-st { flex: none; text-align: right; font-size: 11px; color: var(--text2); white-space: nowrap; line-height: 1.45; }
+.tmsk-st b { color: var(--text); font-weight: 700; }
+.tmsk-st .key { color: var(--text); } .tmsk-st .none, .tmsk-st .none b { color: #ef4444; }
+.tmsk-foot { padding: 6px 11px; font-size: 11px; color: var(--text2); background: var(--surface2); }
+.tmsk-none { padding: 14px 11px; color: var(--text2); }
+.tmsk-oth { font-weight: 700; color: var(--accent); }
+.tmsk-hint { font-size: 11px; line-height: 1.45; margin-top: 4px; color: var(--text2); }
+.tmsk-hint.bad { color: #ef4444; } .tmsk-hint.ok { color: #22a559; }
+.tmsk-hint button { font: inherit; font-weight: 700; margin: 2px 4px 0 0; padding: 2px 8px; border-radius: 6px; border: 1px solid var(--accent); background: transparent; color: var(--accent); cursor: pointer; }
+input.tmsk-bad { border-color: #ef4444 !important; }
+.tmsk-part { margin-top: 6px !important; }
+</style>
+<script>
+// TMSku.attach(input, { inv, other, partClass, onPick }) → turns a text box into the SKU dropdown.
+//   inv 'GOOD' | 'BAD' = which E3 stock matters here · other = also offer "Other" + a part-name box (FOC / spare only)
+// TMSku.read(input) → { sku } or { other: 'part name' } or { error: 'what is wrong' }
+// TMSku.set(input, text) → fill from code · TMSku.load(true) → fetch the list + stock again
+window.TMSku = (function () {
+  var items = [], bySku = {}, byKey = {}, combos = {}, stockAt = null, at = 0, loading = null, err = '';
+  var pop = null, cur = null, rows = [], on = 0, typed = false, SHOW = 60;
+  function esc(s) { return String(s == null ? '' : s).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); }
+  function key(s) { return String(s || '').toUpperCase().replace(/[^A-Z0-9]/g, ''); }
+
+  function load(force) {
+    if (loading) return loading;
+    if (!force && items.length && Date.now() - at < 300000) return Promise.resolve(true);
+    var t = ((window.TM_getSession && window.TM_getSession()) || {}).token;
+    loading = fetch(window.TM_WORKER + '?action=ccSkuList', { headers: t ? { 'X-Tomahawk-Session': t } : {} })
+      .then(function (r) { return r.json(); })
+      .then(function (r) {
+        if (!r || !r.ok || !r.items || !r.items.length) throw new Error((r && r.error) || 'The UC SKU list could not be loaded.');
+        bySku = {}; byKey = {}; combos = r.combos || {}; stockAt = r.stockAt; at = Date.now(); err = '';
+        items = r.items.map(function (x) {
+          var o = { sku: x[0], name: x[1] === x[0] ? '' : x[1], good: x[2], bad: x[3], k: key(x[0]), hay: key(x[0] + x[1]) };
+          bySku[o.sku] = o; (byKey[o.k] = byKey[o.k] || []).push(o); return o;
+        });
+        return true;
+      })
+      .catch(function (e) { err = e.message || 'The UC SKU list could not be loaded.'; return items.length > 0; })
+      .then(function (ok) { loading = null; return ok; });
+    return loading;
+  }
+  // Any spelling ("tcd 12g-1b") → the one exact SKU, else null
+  function canon(v) { v = String(v || '').trim(); if (bySku[v]) return v; var m = byKey[key(v)]; return v && m && m.length === 1 ? m[0].sku : null; }
+  function inside(v) {   // single SKUs inside a combo
+    var p = combos[v] ? v : Object.keys(combos).filter(function (x) { return key(x) === key(v); })[0];
+    return p && key(v) ? { list: combos[p].filter(function (c) { return bySku[c]; }) } : null;
+  }
+  // Every typed word must be in the SKU or the name, in any order. Best SKU matches first.
+  function search(q) {
+    var words = String(q || '').split(/\s+/).map(key).filter(Boolean), whole = key(q);
+    if (!words.length) return items;
+    return items.map(function (o) {
+      if (!words.every(function (w) { return o.hay.indexOf(w) !== -1; })) return null;
+      var s = o.k === whole ? 0 : o.k.indexOf(whole) === 0 ? 1 : o.k.indexOf(whole) !== -1 ? 2 : words.every(function (w) { return o.k.indexOf(w) !== -1; }) ? 3 : 4;
+      return { o: o, s: s };
+    }).filter(Boolean).sort(function (a, b) { return a.s - b.s || (a.o.sku < b.o.sku ? -1 : 1); }).map(function (x) { return x.o; });
+  }
+  function mark(sku, q) {
+    var w = String(q || '').split(/\s+/).filter(function (x) { return x.length > 1; }).sort(function (a, b) { return b.length - a.length; });
+    if (!w.length) return esc(sku);
+    var re = new RegExp('(' + w.map(function (x) { return x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); }).join('|') + ')', 'ig');
+    return String(sku).split(re).map(function (p, i) { return i % 2 ? '<mark>' + esc(p) + '</mark>' : esc(p); }).join('');
+  }
+  function stockHtml(o, inv) {
+    if (!stockAt) return '';
+    if (o.good == null && o.bad == null) return '<span class="none">Not in E3</span>';
+    function one(t, n, k) { return '<span class="' + (inv === k ? (n > 0 ? 'key' : 'none') : '') + '">' + t + ' <b>' + (n || 0) + '</b></span>'; }
+    return one('Good', o.good, 'GOOD') + ' &nbsp;' + one('Bad', o.bad, 'BAD');
+  }
+
+  function close() { if (pop) { pop.remove(); pop = null; } if (cur) cur.setAttribute('aria-expanded', 'false'); }
+  function place() {
+    if (!pop || !cur) return;
+    var r = cur.getBoundingClientRect(), w = Math.min(Math.max(r.width, 430), window.innerWidth - 16);
+    if (!cur.isConnected || r.bottom < 0 || r.top > window.innerHeight) { close(); return; }
+    var below = window.innerHeight - r.bottom - 12, above = r.top - 12, up = below < 190 && above > below;
+    pop.style.width = w + 'px';
+    pop.style.left = Math.max(8, Math.min(r.left, window.innerWidth - w - 8)) + 'px';
+    pop.style.top = up ? 'auto' : (r.bottom + 4) + 'px';
+    pop.style.bottom = up ? (window.innerHeight - r.top + 4) + 'px' : 'auto';
+    var l = pop.querySelector('.tmsk-list'); if (l) l.style.maxHeight = Math.max(120, Math.min(330, (up ? above : below) - 34)) + 'px';
+  }
+  function draw() {
+    if (!cur) return;
+    if (!pop) { pop = document.createElement('div'); pop.className = 'tmsk-pop'; document.body.appendChild(pop);
+      pop.addEventListener('mousedown', function (e) { e.preventDefault(); });   // keep the cursor in the box
+      pop.addEventListener('click', function (e) { var x = e.target.closest('.tmsk-row'); if (x) pick(rows[+x.dataset.i]); });
+      pop.addEventListener('mousemove', function (e) { var x = e.target.closest('.tmsk-row'); if (x && +x.dataset.i !== on) { on = +x.dataset.i; paint(false); } });
+    }
+    var c = cur._tmsk, q = typed ? cur.value : '', hit = items.length ? search(q) : [];
+    rows = hit.slice(0, SHOW).map(function (o) { return o.sku; });
+    var h = hit.slice(0, SHOW).map(function (o, i) {
+      return '<div class="tmsk-row" role="option" data-i="' + i + '"><div class="tmsk-main"><div class="tmsk-sku">' + mark(o.sku, q) + '</div>' + (o.name ? '<div class="tmsk-name">' + esc(o.name) + '</div>' : '') + '</div><div class="tmsk-st">' + stockHtml(o, c.inv) + '</div></div>'; }).join('');
+    if (!items.length) h = '<div class="tmsk-none">' + (loading ? 'Loading UC SKUs…' : esc(err || 'No SKUs loaded')) + '</div>';
+    else if (!hit.length) h = '<div class="tmsk-none">No enabled UC SKU matches “' + esc(q) + '”.</div>';
+    if (c.other) { h += '<div class="tmsk-row" role="option" data-i="' + rows.length + '"><div class="tmsk-main"><div class="tmsk-oth">Other — not in UC</div><div class="tmsk-name">Type the name of the spare part</div></div></div>'; rows.push('\u0000other'); }
+    pop.innerHTML = '<div class="tmsk-list" role="listbox">' + h + '</div><div class="tmsk-foot">' +
+      (hit.length > SHOW ? 'Showing ' + SHOW + ' of ' + hit.length + ' — keep typing to narrow down' : hit.length + ' SKU' + (hit.length === 1 ? '' : 's')) +
+      (stockAt ? ' · E3 stock ' + new Date(stockAt).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Kolkata' }) : '') + '</div>';
+    on = 0;
+    if (!typed) { var k = rows.indexOf(c.other && c.isOther ? '\u0000other' : c.sku); if (k > 0) on = k; }
+    cur.setAttribute('aria-expanded', 'true');
+    place(); paint(true);
+  }
+  function paint(scroll) {
+    if (!pop) return;
+    pop.querySelectorAll('.tmsk-row').forEach(function (x) { var y = +x.dataset.i === on; x.classList.toggle('on', y); x.setAttribute('aria-selected', y); if (y && scroll) x.scrollIntoView({ block: 'nearest' }); });
+  }
+  function pick(v) {
+    if (v == null || !cur) return;
+    var el = cur, c = el._tmsk, txt = typed ? el.value.trim() : ''; close(); typed = false;
+    c.isOther = v === '\u0000other'; c.sku = c.isOther ? '' : v;
+    if (c.isOther && !c.part.value.trim()) c.part.value = txt || (c.start && !inside(c.start) ? c.start : '');   // keep what was typed / already there
+    c.start = '';
+    show(el);
+    if (c.isOther) { c.part.focus(); c.part.select(); }
+    if (c.onPick) c.onPick(c.isOther ? { other: c.part.value.trim() } : { sku: v });
+  }
+  // Box text + the line under it, from what is picked
+  function show(el) {
+    var c = el._tmsk, v = c.isOther ? 'Other' : c.sku || c.start || '', h = c.hint;
+    el.value = v;
+    if (c.part) c.part.hidden = !c.isOther;
+    h.className = 'tmsk-hint'; h.innerHTML = ''; el.classList.remove('tmsk-bad');
+    if (c.isOther) { h.textContent = 'Not in UC — no gatepass for it ("Not needed").'; return; }
+    if (c.sku) { var o = bySku[c.sku]; h.className = 'tmsk-hint ok'; h.innerHTML = '&#10003; UC SKU' + (o && stockAt && !c.plain ? ' · ' + (o.good == null && o.bad == null ? 'no stock record in E3' : 'E3: Good ' + (o.good || 0) + ' · Bad ' + (o.bad || 0)) : ''); return; }
+    if (!items.length) { if (err) { h.className = 'tmsk-hint bad'; h.innerHTML = esc(err) + ' <button type="button" data-retry>Try again</button>'; } return; }
+    if (!v) return;
+    var cb = inside(v); el.classList.add('tmsk-bad'); h.className = 'tmsk-hint bad';
+    h.innerHTML = cb ? esc(v) + ' is a combo. Pick the single SKU' + (cb.list.length ? ': ' + cb.list.map(function (x) { return '<button type="button" data-sku="' + esc(x) + '">' + esc(x) + '</button>'; }).join('') : ' from the list.')
+      : 'Not an enabled UC SKU — pick it from the list' + (c.other ? ', or choose Other.' : '.');
+  }
+  function set(el, text) {
+    var c = el._tmsk; if (!c) return;
+    var t = String(text || '').trim(), m = /^other:\s*(.*)$/i.exec(t);
+    c.isOther = !!(c.other && m); if (c.isOther) c.part.value = m[1];
+    c.raw = t; c.sku = c.isOther ? '' : canon(t) || ''; c.start = c.sku || c.isOther ? '' : t;
+    show(el);
+  }
+  function attach(el, o) {
+    o = o || {};
+    if (el._tmsk) { Object.assign(el._tmsk, { inv: o.inv || el._tmsk.inv }); return; }
+    var c = el._tmsk = { inv: o.inv, other: !!o.other, onPick: o.onPick, plain: !!o.plain, sku: '', start: '', raw: '' };
+    el.removeAttribute('list'); el.autocomplete = 'off'; el.spellcheck = false;
+    el.placeholder = o.placeholder || 'Search UC SKU or product name';
+    el.setAttribute('role', 'combobox'); el.setAttribute('aria-expanded', 'false');
+    c.hint = document.createElement('div'); c.hint.className = 'tmsk-hint'; el.insertAdjacentElement('afterend', c.hint);
+    if (c.other) { c.part = document.createElement('input'); c.part.type = 'text'; c.part.maxLength = 120; c.part.hidden = true; c.part.autocomplete = 'off';
+      c.part.className = (o.partClass || el.className) + ' tmsk-part'; c.part.placeholder = 'Spare part name, e.g. Carbon brush'; el.insertAdjacentElement('afterend', c.part);
+      c.part.addEventListener('input', function () { if (o.onPart) o.onPart(c.part.value.trim()); }); }
+    c.hint.addEventListener('mousedown', function (e) { if (e.target.closest('button')) e.preventDefault(); });   // else leaving the box redraws the button before the click lands
+    c.hint.addEventListener('click', function (e) {
+      var b = e.target.closest('button'); if (!b) return;
+      if (b.dataset.sku) { cur = el; pick(b.dataset.sku); } else { c.hint.textContent = 'Loading…'; load(true).then(function () { set(el, c.raw); }); }
+    });
+    function open() { if (el.disabled || el.readOnly) return; if (cur !== el) close(); cur = el; if (!pop) { typed = false; el.select(); draw(); } if (!items.length) load().then(function () { if (cur === el && pop) draw(); }); }
+    el.addEventListener('focus', open); el.addEventListener('click', open);
+    el.addEventListener('input', function () { cur = el; typed = true; draw(); });
+    el.addEventListener('keydown', function (e) {
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); if (!pop) { cur = el; draw(); return; } on = Math.max(0, Math.min(rows.length - 1, on + (e.key === 'ArrowDown' ? 1 : -1))); paint(true); }
+      else if (e.key === 'Enter' && pop) { e.preventDefault(); e.stopPropagation(); if (rows.length) pick(rows[on]); }
+      else if (e.key === 'Escape' && pop) { e.preventDefault(); e.stopPropagation(); close(); typed = false; show(el); }
+    });
+    // Leaving the box: an exact SKU typed in full counts as picked, anything else goes back to the last pick
+    el.addEventListener('blur', function () {
+      if (cur !== el) return;
+      var x = typed ? canon(el.value) : null;
+      if (x && x !== c.sku) { pick(x); } else { close(); if (typed) { typed = false; show(el); } }
+      if (cur === el) cur = null;
+    });
+    set(el, o.value != null ? o.value : el.value);
+    if (!items.length) load().then(function () { if (el.isConnected && !c.sku && !c.isOther && cur !== el) { set(el, c.raw); if (c.sku && c.onPick && o.pickOnLoad) c.onPick({ sku: c.sku }); } });
+  }
+  // Turn "Other" on / off later (box must be attached with other: true)
+  function allowOther(el, yes) {
+    var c = el._tmsk; if (!c || !c.part || c.other === yes) return;
+    c.other = yes;
+    if (!yes && c.isOther) { c.isOther = false; c.start = c.raw = c.part.value.trim(); }
+    show(el);
+  }
+  function read(el) {
+    var c = el && el._tmsk; if (!c) return { error: 'Pick the UC SKU.' };
+    if (c.isOther) { var p = c.part.value.replace(/\s+/g, ' ').trim(); return p.length < 3 ? { error: 'Type the name of the spare part.' } : { other: p }; }
+    if (c.sku) return { sku: c.sku };
+    if (!items.length) return { error: err || 'The UC SKU list is still loading — try again in a moment.' };
+    return { error: c.start ? '"' + c.start + '" is ' + (inside(c.start) ? 'a combo, not a single UC SKU — pick the single SKU from the list.' : 'not an enabled UC SKU — pick it from the list.') : 'Pick the UC SKU from the list.' };
+  }
+  window.addEventListener('scroll', function (e) { if (pop && !(e.target.closest && e.target.closest('.tmsk-pop'))) place(); }, true);
+  window.addEventListener('resize', place);
+  return { load: load, attach: attach, read: read, set: set, allowOther: allowOther, canon: canon, info: function (s) { return bySku[s] || null; }, combo: inside, stockAt: function () { return stockAt; }, ready: function () { return items.length > 0; } };
+})();
+</script>
+<!-- ══ TMSKU-END ══ -->
 <script>
 // ══════════════════════════════════════════════════════════════════
 // CUSTOMER CARE DASHBOARD — every order from Create Parcel Pickup
@@ -3172,19 +3377,21 @@ function drawCaseMark(PDFLib, page, font, mark, spot, rotation) {
   //             for the PIN and estimate; click to switch. Starts on the
   //             pickup's courier, or the other one if it can't deliver.
   var sb = null;          // current panel state
-  var skuList = null, skuInfo = null;   // loaded once, on first use
-
+  var skuInfo = null;   // listing price / weight / size per SKU — loaded once, on first use
+  // Products here are always picked with the shared SKU dropdown (TMSku, 16-Dec-2026).
   async function loadSkuSources() {
-    if (skuList) return;
-    skuList = [];
-    try {
-      var r = await api('ucsku_getList');
-      skuList = ((r && r.skus) || []).slice().sort();
-    } catch (e) {}
+    await TMSku.load();
+    if (skuInfo) return;
     try {
       var info = await api('delhiveryAmzProductInfo');
       if (info && info.ok && info.products) skuInfo = info.products;
     } catch (e) {}
+  }
+  // SKU picked in a confirm panel → its text for the booking ("SKU", or "Other: part name"), or null + alert
+  function pickedSku(id) {
+    var el = document.getElementById(id), x = TMSku.read(el);
+    if (x.error) { alert(x.error); if (el) el.focus(); return null; }
+    return x.sku || 'Other: ' + x.other;
   }
   function skuKey(x) { return String(x || '').toUpperCase().replace(/[^A-Z0-9]/g, ''); }
   function lookupSku(sku) {
@@ -3363,7 +3570,7 @@ function drawCaseMark(PDFLib, page, font, mark, spot, rotation) {
 
   async function bookPickup(yesBtn) {
     var o = sb.o, r = sb.r;
-    if (!o._sku) { alert('Enter the product being picked up.'); return; }
+    if (!pickedSku('sb-product')) return;
     yesBtn.disabled = true; yesBtn.textContent = 'Booking…';
     try {
       // RWRN-… / RSRN-… from the request ID; older formats fall back to the RPR serial
@@ -3431,12 +3638,14 @@ function drawCaseMark(PDFLib, page, font, mark, spot, rotation) {
           '<input class="sb-input" id="ss-other" maxlength="40" placeholder="Courier name" hidden></div>' +
         '<div><div class="cm-k">Tracking / AWB no.</div><input class="sb-input mono" id="ss-awb" maxlength="40" autocomplete="off" placeholder="e.g. EE123456789IN"></div>' +
         '<div><div class="cm-k">Shipped on</div><input class="sb-input" id="ss-date" type="date" max="' + today + '" value="' + today + '"></div>' +
+        '<div class="span3"><div class="cm-k">Product the customer sent</div><input class="sb-input" id="ss-product"></div>' +
         '<div class="span3"><div class="cm-k">Note (optional)</div><input class="sb-input" id="ss-note" maxlength="200" autocomplete="off"></div>' +
       '</div>' +
       '<div class="cm-acts" style="border-top:none;padding-top:0;margin-top:12px">' +
         '<button class="case-act primary" id="ss-save">Save</button><button class="case-act" id="ss-no">Cancel</button>' +
         '<span class="cm-muted" style="margin-left:auto">The case moves to Arriving. Mark it arrived when it reaches us.</span></div>';
     panel.hidden = false;
+    TMSku.attach(document.getElementById('ss-product'), { value: o._sku });
     var sel = document.getElementById('ss-courier'), oth = document.getElementById('ss-other');
     sel.addEventListener('change', function () { oth.hidden = sel.value !== 'Other'; if (!oth.hidden) oth.focus(); });
     document.getElementById('ss-no').addEventListener('click', function () { panel.hidden = true; panel.innerHTML = ''; });
@@ -3450,13 +3659,14 @@ function drawCaseMark(PDFLib, page, font, mark, spot, rotation) {
     var day = document.getElementById('ss-date').value, note = document.getElementById('ss-note').value.trim();
     if (!courier) { alert('Select the courier the customer used.'); return; }
     if (!awb) { alert('Enter the tracking / AWB no.'); return; }
+    var sku = pickedSku('ss-product'); if (!sku) return;
     btn.disabled = true; btn.textContent = 'Saving…';
     try {
       var idRes = await api('delhiveryNextOrderId&claim=' + encodeURIComponent(r.claim_id) + '&dir=reverse');
       if (!idRes || !idRes.ok || !idRes.orderId) throw new Error("Couldn't get the next Order ID — try again.");
       var info = 'Self-shipped by customer · ' + courier + ' · ' + awb + (day ? ' · shipped ' + day : '') + (note ? ' · ' + note : '');
       var order = { order: idRes.orderId, name: o.name, phone: o.phone, add: o.add, pin: o.pin, city: o.city, state: o.state,
-        products_desc: o.products_desc, job_type: o.job_type, quantity: '1', hsn_code: o.hsn_code,
+        products_desc: o.job_type + ' - ' + sku, job_type: o.job_type, quantity: '1', hsn_code: o.hsn_code,
         remark: (r.claim_id + ' · ' + info).slice(0, 300), self_courier: courier, tracking: awb, market_order_id: o.market_order_id };
       var res = await post('selfShipCreate', { order: order });
       if (!res || !res.ok) throw new Error((res && res.error) || 'failed');
@@ -3525,7 +3735,7 @@ function drawCaseMark(PDFLib, page, font, mark, spot, rotation) {
       if (pv > 0) o.total_amount = String(Math.round(pv));
     }
     btn.disabled = true; btn.textContent = 'Checking…';
-    sb = { mode: spare ? 'spare' : 'foc', r: r, o: o, btn: btn, sv: {}, refused: {}, note: spare ? 'Product = UC SKU of the spare part going out (for the gatepass).' : '' };
+    sb = { mode: spare ? 'spare' : 'foc', r: r, o: o, btn: btn, sv: {}, refused: {}, note: '' };
     await loadSkuSources();
     await checkCouriers();
     if (!sb.sv[o.courier] || !sb.sv[o.courier].ok) {
@@ -3539,7 +3749,8 @@ function drawCaseMark(PDFLib, page, font, mark, spot, rotation) {
 
   async function bookFoc(yesBtn) {
     var o = sb.o, r = sb.r, spare = sb.mode === 'spare', what = spare ? 'spare part dispatch' : 'FOC dispatch';
-    if (!o._sku) { alert('Enter the part being sent.'); return; }
+    if (!pickedSku('sb-product')) return;
+    var partName = o._sku.replace(/^Other:\s*/, '');
     if (!(parseFloat(o.total_amount) > 0)) { alert('Enter the value of the part (₹).'); return; }
     if (!otherCourierOk(o)) return;
     if (!confirm('Book ' + what + '?\n\nPart: ' + o._sku + '\nTo: ' + o.name + ', ' + o.pin + '\nCourier: ' + (o.courier === 'Other' ? (o._ocName === 'Other' ? o._ocOther : o._ocName) + ' · ' + o._ocAwb : o.courier) + '\n\n' +
@@ -3581,8 +3792,8 @@ function drawCaseMark(PDFLib, page, font, mark, spot, rotation) {
         throw new Error(msg);
       }
       var a = await post('ccClaimAction', spare
-        ? { claim_id: r.claim_id, kind: 'approve', case_id: order.order, spare: true, message: 'Spare part sent: ' + o._sku }
-        : { claim_id: r.claim_id, kind: 'approve', case_id: order.order, foc: true, message: 'FOC part sent: ' + o._sku });   // also OK after a cancelled pickup
+        ? { claim_id: r.claim_id, kind: 'approve', case_id: order.order, spare: true, message: 'Spare part sent: ' + partName }
+        : { claim_id: r.claim_id, kind: 'approve', case_id: order.order, foc: true, message: 'FOC part sent: ' + partName });   // also OK after a cancelled pickup
       if (!a || !a.ok) alert((spare ? 'Spare part ' : 'FOC ') + order.order + ' booked, but the request was not marked approved: ' + ((a && a.error) || 'error'));
       // Spare part: one tax invoice right away (the advance is applied to it)
       if (spare && a && a.ok) {
@@ -3673,9 +3884,8 @@ function drawCaseMark(PDFLib, page, font, mark, spot, rotation) {
           '<input class="sb-input" id="sb-address" value="' + esc(o.add) + '" autocomplete="off">' +
           '<div class="cm-muted">' + esc(cityState()) + '</div></div>' +
         '<div><div class="cm-k">PIN</div><input class="sb-input" id="sb-pin" inputmode="numeric" maxlength="6" value="' + esc(o.pin) + '"></div>' +
-        '<div class="span2"><div class="cm-k">' + (pk ? 'Product being picked up' : spare ? 'Spare part being sent (UC SKU)' : foc ? 'Part being sent (SKU or part name)' : 'Product (change if sending a different item)') + '</div>' +
-          '<input class="sb-input" id="sb-product" list="sb-skus" value="' + esc(o._sku) + '" autocomplete="off"' + (foc ? ' placeholder="e.g. Charger, Carbon brush, battery SKU"' : '') + '>' +
-          '<datalist id="sb-skus">' + (skuList || []).map(function (x) { return '<option value="' + esc(x) + '">'; }).join('') + '</datalist></div>' +
+        '<div class="span2"><div class="cm-k">' + (pk ? 'Product being picked up' : spare || foc ? 'Part being sent — pick the UC SKU, or Other if it isn\u2019t in UC' : 'Product (change if sending a different item)') + '</div>' +
+          '<input class="sb-input" id="sb-product"></div>' +
         '<div><div class="cm-k">Value (₹)</div><input class="sb-input" id="sb-value" type="number" min="1" value="' + esc(o.total_amount) + '"' + (foc ? ' placeholder="Part value"' : '') + '></div>' +
         // Package (04-Nov-2026): exactly what gets booked — check before confirming.
         // Booking for (23-Nov-2026): pickup only — Repair / Replace / Refund decides the case type
@@ -3736,7 +3946,14 @@ function drawCaseMark(PDFLib, page, font, mark, spot, rotation) {
         renderSendBack();
       }, 600);
     }
-    document.getElementById('sb-product').addEventListener('change', changed);
+    var partJob = foc || /^(foc|spare part)$/i.test(o.job_type || '');   // also an RTO'd FOC / spare part being re-sent
+    TMSku.attach(document.getElementById('sb-product'), {
+      value: /^Other:/.test(o._sku || '') ? o._sku : String(o._sku || '').split(' - ')[0], other: partJob,
+      inv: pk || sb.mode === 'resend' ? '' : o.job_type === 'Repaired' ? 'BAD' : 'GOOD',
+      onPick: function (x) { if (x.sku) changed({ target: { id: 'sb-product' } }); else readInputs(); },
+      onPart: function () { readInputs(); }
+    });
+    readInputs();   // keeps UC's exact spelling on the order
     document.getElementById('sb-value').addEventListener('change', changed);
     ['sb-l', 'sb-w', 'sb-h', 'sb-kg'].forEach(function (id) {
       document.getElementById(id).addEventListener('change', function (e) {
@@ -3773,7 +3990,7 @@ function drawCaseMark(PDFLib, page, font, mark, spot, rotation) {
 
   function readInputs() {
     var p = document.getElementById('sb-product'), v = document.getElementById('sb-value');
-    if (p) sb.o._sku = p.value.trim() || sb.o._sku;
+    if (p) { var px = TMSku.read(p); if (px.sku) sb.o._sku = px.sku; else if (p._tmsk && p._tmsk.isOther) sb.o._sku = 'Other: ' + (px.other || p._tmsk.part.value.trim()); }
     if (v && v.value) sb.o.total_amount = v.value;
     var ad = document.getElementById('sb-address');
     if (ad && ad.value.trim()) sb.o.add = ad.value.trim();
@@ -3793,7 +4010,7 @@ function drawCaseMark(PDFLib, page, font, mark, spot, rotation) {
 
   async function bookSendBack(yesBtn) {
     var c = sb.c, o = sb.o;
-    if (!o._sku) { alert('Enter the product being sent.'); return; }
+    if (!pickedSku('sb-product')) return;
     if (!otherCourierOk(o)) return;
     yesBtn.disabled = true; yesBtn.textContent = 'Booking…';
     try {
@@ -4263,8 +4480,8 @@ function drawCaseMark(PDFLib, page, font, mark, spot, rotation) {
   function inwardFormHtml(c, it) {
     var repair = baseType(c) === 'Repair', inv = repair ? 'BAD' : (it && it.inv_type) || '';
     return '<div class="pay-form">' +
-      '<label for="iw-sku">UC SKU</label><div><input class="sb-input" id="iw-sku" list="iw-skus" autocomplete="off" value="' + esc((it && it.uc_sku) || inwardSku(c)) + '"><datalist id="iw-skus"></datalist>' +
-        '<div class="pay-hint" id="iw-sku-hint">Check the unit in hand — the SKU must be an enabled simple UC SKU (no bundles / combos).</div></div>' +
+      '<label for="iw-sku">UC SKU</label><div><input class="sb-input" id="iw-sku" value="' + esc((it && it.uc_sku) || inwardSku(c)) + '">' +
+        '<div class="pay-hint">Check the unit in hand. For a combo, pick the machine that came back.</div></div>' +
       '<label for="iw-qty">Qty</label><input class="sb-input" id="iw-qty" type="number" min="1" max="50" style="max-width:90px" value="' + esc((it && it.qty) || 1) + '">' +
       '<label>Condition</label><div class="pay-row">' +
         ['GOOD', 'BAD'].map(function (v) {
@@ -4272,36 +4489,16 @@ function drawCaseMark(PDFLib, page, font, mark, spot, rotation) {
         (repair ? '<span class="pay-hint">Repair units always go in as Bad</span>' : '') + '</div>' +
       '</div>';
   }
-  // Inward SKUs = live ENABLED SIMPLE UC SKUs only (no bundles / combos) — same list and rule as
-  // Returns Upload (12-Dec-2026): UC refuses a PO line on a bundle ("Invalid item type skucode").
-  var inSkus = null;
-  async function loadInwardSkus() {
-    if (inSkus) return;
-    try { var r = await api('rsv_getLiveSkus'); if (r && r.ok && r.skus) inSkus = r.skus.slice().sort(); } catch (e) {}
-  }
+  // Inward SKUs = enabled single UC SKUs only, from the shared dropdown — UC refuses a PO line on a combo.
   function wireInwardForm() {
-    var el = document.getElementById('iw-sku'), hint = document.getElementById('iw-sku-hint');
-    function canon(v) { var k = skuKey(v); if (!k || !inSkus) return null;
-      for (var i = 0; i < inSkus.length; i++) if (skuKey(inSkus[i]) === k) return inSkus[i]; return null; }
-    function state() {
-      var v = el.value.trim(), m = canon(v);
-      if (!inSkus || !inSkus.length) { hint.textContent = 'UC SKU list not loaded — type the exact UC SKU.'; hint.style.color = 'var(--accent)'; }
-      else if (m) { hint.innerHTML = '&#10003; UC SKU <b>' + esc(m) + '</b>'; hint.style.color = 'var(--green)'; }
-      else { hint.textContent = v ? 'Not an enabled simple UC SKU (bundles / combos aren\u2019t allowed) — pick one from the list.' : 'Enter the UC SKU.'; hint.style.color = '#dc2626'; }
-    }
-    loadInwardSkus().then(function () {
-      var dl = document.getElementById('iw-skus');
-      if (dl) dl.innerHTML = (inSkus || []).map(function (x) { return '<option value="' + esc(x) + '">'; }).join('');
-      if (document.getElementById('iw-sku')) state();
-    });
-    el.addEventListener('input', state);
+    var el = document.getElementById('iw-sku');
+    TMSku.attach(el, {});
     // Returns the inward details, or null (with an alert) if something is missing
     return function read() {
-      var v = el.value.trim(), m = canon(v), sel = document.querySelector('input[name="iw-inv"]:checked');
-      if (!v) { alert('Enter the UC SKU.'); return null; }
-      if (inSkus && inSkus.length && !m) { alert('"' + v + '" is not an enabled simple UC SKU — bundles / combos can\u2019t be inwarded. Pick the single SKU from the list.'); return null; }
+      var sku = pickedSku('iw-sku'); if (!sku) return null;
+      var sel = document.querySelector('input[name="iw-inv"]:checked');
       if (!sel) { alert('Choose Good or Bad.'); return null; }
-      return { uc_sku: m || v, qty: parseInt(document.getElementById('iw-qty').value, 10) || 1, inv_type: sel.value };
+      return { uc_sku: sku, qty: parseInt(document.getElementById('iw-qty').value, 10) || 1, inv_type: sel.value };
     };
   }
   // mode: 'recv' | 'recvearly' (mark Received + add) · 'edit' (change / add after Received)
@@ -6053,9 +6250,9 @@ function drawCaseMark(PDFLib, page, font, mark, spot, rotation) {
           VERIFY_PLATFORMS.map(function (p) { return '<option' + (p === r.platform ? ' selected' : '') + '>' + esc(p) + '</option>'; }).join('') + '</select>' +
         '<label for="vf-date">Purchase date</label><div><input class="sb-input" id="vf-date" type="date" style="max-width:180px" value="' + esc(splitDesc(r.description).date) + '"> ' +
           '<span class="pay-hint">' + (splitDesc(r.description).date ? 'filled from the customer\u2019s form \u2014 check it against the invoice' : 'only if the order is not in our records (from the invoice)') + '</span></div>' +
-        // Product the claim is for — always confirmed here (UC SKU, or typed as Other)
-        '<label for="vf-prod">Product</label><div><input class="sb-input" id="vf-prod" list="vf-skus" autocomplete="off" placeholder="Search UC SKU — or type the product name" value="' +
-          esc(r.confirmed_sku || r.confirmed_product || '') + '"><datalist id="vf-skus"></datalist>' +
+        // Product the claim is for — always confirmed here (enabled single UC SKU only)
+        '<label for="vf-prod">Product</label><div><input class="sb-input" id="vf-prod" value="' +
+          esc(r.confirmed_sku || r.confirmed_product || '') + '">' +
           '<div class="pay-hint" id="vf-prod-hint">Check the photo / invoice and confirm which product this is.</div><div id="vf-items" style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px"></div></div>' +
       '</div>' +
       '<div class="pay-hint" id="vf-res">Check the order ID against the invoice photo, then click Check.</div>' +
@@ -6071,31 +6268,19 @@ function drawCaseMark(PDFLib, page, font, mark, spot, rotation) {
     var prodEl = document.getElementById('vf-prod'), prodHint = document.getElementById('vf-prod-hint');
     wireInvoiceAsk(r);
     var checked = false;   // last Check passed and nothing it depends on changed since
-    // UC SKU match (case/spacing-insensitive) → the canonical SKU, else null (= Other)
-    function ucSkuOf(v) {
-      var k = skuKey(v); if (!k || !skuList) return null;
-      for (var i = 0; i < skuList.length; i++) if (skuKey(skuList[i]) === k) return skuList[i];
-      return null;
-    }
     function prodState() {
-      var v = prodEl.value.trim(), sku = ucSkuOf(v);
-      if (!v) { prodHint.innerHTML = 'Check the photo / invoice and confirm which product this is.'; prodHint.style.color = ''; }
-      else if (sku) { prodHint.innerHTML = '&#10003; UC SKU <b>' + esc(sku) + '</b>'; prodHint.style.color = 'var(--green, var(--green))'; }
-      else { prodHint.textContent = 'Not a UC SKU — will be saved as Other: "' + v + '"'; prodHint.style.color = 'var(--accent)'; }
-      go.disabled = !(checked && v);
-      return { v: v, sku: sku };
+      var sku = TMSku.read(prodEl).sku || '';
+      prodHint.textContent = sku ? '' : 'Check the photo / invoice and pick which product this is.';
+      go.disabled = !(checked && sku);
+      return { sku: sku };
     }
-    loadSkuSources().then(function () {
-      var dl = document.getElementById('vf-skus');
-      if (dl) dl.innerHTML = (skuList || []).map(function (x) { return '<option value="' + esc(x) + '">'; }).join('');
-      if (document.getElementById('vf-prod')) prodState();
-    });
-    prodEl.addEventListener('input', prodState);
+    TMSku.attach(prodEl, { onPick: prodState });
+    loadSkuSources().then(function () { if (document.getElementById('vf-prod') === prodEl) prodState(); });
     function payload(dry) {
       var ps = prodState();
       return { claim_id: r.claim_id, order_id: document.getElementById('vf-oid').value.trim(),
         platform: document.getElementById('vf-plat').value, order_date: document.getElementById('vf-date').value, dry_run: dry,
-        product_sku: ps.sku || '', product_other: ps.sku ? '' : ps.v };
+        product_sku: ps.sku };
     }
     // Any change means the last check no longer applies
     ['vf-oid', 'vf-plat', 'vf-date'].forEach(function (id) {
@@ -6121,22 +6306,22 @@ function drawCaseMark(PDFLib, page, font, mark, spot, rotation) {
           ' → becomes <b>' + esc(p.prefix) + '-</b>';
         // Order found → offer its items as one-click product picks (single item: pre-filled)
         var items = p.item_skus || [], box = document.getElementById('vf-items');
-        if (items.length === 1 && !prodEl.value.trim()) prodEl.value = items[0];
+        if (items.length === 1 && !prodEl.value.trim()) TMSku.set(prodEl, items[0]);
         box.innerHTML = items.length > 1 ? '<span class="pay-hint" style="align-self:center">Items in this order:</span>' + items.map(function (x) {
           return '<button type="button" class="co-edit" data-item="' + esc(x) + '">' + esc(x) + '</button>'; }).join('') : '';
         box.querySelectorAll('[data-item]').forEach(function (b) {
-          b.addEventListener('click', function () { prodEl.value = b.dataset.item; prodState(); });
+          b.addEventListener('click', function () { TMSku.set(prodEl, b.dataset.item); prodState(); });
         });
         checked = true;
         prodState();
-        if (!prodEl.value.trim()) res.insertAdjacentHTML('beforeend', '<br><span style="color:var(--accent)">Now confirm the product to convert.</span>');
+        if (!TMSku.read(prodEl).sku) res.insertAdjacentHTML('beforeend', '<br><span style="color:var(--accent)">Now confirm the product to convert.</span>');
       } catch (e) { res.innerHTML = '<span style="color:var(--red)">' + esc(e.message) + '</span>'; }
       finally { chk.disabled = false; }
     });
     go.addEventListener('click', async function () {
       var ps = prodState();
-      if (!ps.v) { alert('Confirm the product first.'); return; }
-      if (!confirm('Convert ' + r.claim_id + ' now?\nProduct: ' + (ps.sku || 'Other — ' + ps.v) + '\n\nIt moves to "To review" with its new ID.')) return;
+      if (!ps.sku) { alert(TMSku.read(prodEl).error); return; }
+      if (!confirm('Convert ' + r.claim_id + ' now?\nProduct: ' + ps.sku + '\n\nIt moves to "To review" with its new ID.')) return;
       go.disabled = true; go.textContent = 'Converting…';
       try {
         var x = await post('ccClaimVerify', payload(false));
