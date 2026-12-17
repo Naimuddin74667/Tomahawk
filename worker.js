@@ -1891,6 +1891,7 @@ const ACTION_TIERS = {
   invoiceUploadInfo: 'public', invoiceUploadSubmit: 'public', // customer re-uploads the invoice — single-use link token, rate-limited
   ccAnalyticsData: 'viewer_read',  // Customer Care Analysis page (04-Nov-2026)
   shopShipList: 'viewer_read', shopShipRefresh: 'manager_up', shopShipReceived: 'manager_up', // Customer Care → Shopify Orders (16-Nov-2026)
+  dsProducts: 'viewer_read', dsList: 'viewer_read', dsCreate: 'manager_up', dsCancel: 'manager_up', dsHandover: 'manager_up', // Customer Care → Direct Sale (17-Dec-2026)
   amzClaimList: 'viewer_read', amzClaimSet: 'manager_up', // Customer Care → Amazon Claims: SAFE-T + FBA (10-Dec-2026)
   ccCloseRequest: 'manager_up',   // Customer Care: close a request with a reason (+ WhatsApp request_closed)
   ccMediaRequest: 'manager_up',   // Customer Care: ask for photos / video again (WhatsApp + upload link)
@@ -2210,7 +2211,8 @@ const ACTION_TIERS = {
 // Only add actions whose frontend already sends X-Tomahawk-Session.
 const ALWAYS_GATED = new Set(['ccDeliveredDate', 'mailBotList', 'mailBotZohoOpen', 'mailBotThread', 'mailBotRefine', 'mailBotRedraft', 'mailBotLearn', 'mailBotLessons', 'mailBotLessonDelete', 'mailBotRate', 'mailBotTest', 'mailBotSend', 'mailBotTemplates', 'ccNotesList', 'ccNoteAdd', 'ccApprovalPending', 'ccApprovalCreate', 'ccApprovalList', 'ccApprovalGet', 'ccApprovalDraftGet', 'ccApprovalDraftSave', 'ccApprovalDraftDelete', 'ccResolutionGet', 'ccResolutionSave', 'ccSlipPrints', 'ccSlipPrinted', 'otherCourierCreate', 'otherCourierUpdate', 'ccDrnToWrn', 'ccClaimsList', 'ccClaimGet', 'ccClaimFiles', 'ccClaimAction', 'ccInvoiceRequest', 'ccMediaRequest', 'ccCloseRequest', 'ccAnalyticsData',
   'ccPaymentInfo', 'ccPaymentCreate', 'ccPaymentGet', 'ccPaymentVoid', 'ccPaymentFinal', 'ccPaymentSkipRepair', 'ccPaymentWaive', 'ccLogisticsQuote', 'ccVersion',
-  'shopShipList', 'shopShipRefresh', 'shopShipReceived', 'amzClaimList', 'amzClaimSet']);
+  'shopShipList', 'shopShipRefresh', 'shopShipReceived', 'amzClaimList', 'amzClaimSet',
+  'dsProducts', 'dsList', 'dsCreate', 'dsCancel', 'dsHandover']);
 
 function getAuthRequirement(act) {
   return ACTION_TIERS[act] || 'manager_up'; // fail-closed default for anything unmapped
@@ -4133,6 +4135,22 @@ export default {
         if (!user) return json({ ok: false, error: 'Please log in again' }, 401);
         const r = await srInvoiceRequest(env, user, body || {});
         return json(r, r.ok ? 200 : 400);
+      }
+      // ── Customer Care → Direct Sale (17-Dec-2026): Shopify payment links for SKUs / spare parts ──
+      if ((request.method === 'GET' && ['dsProducts', 'dsList'].includes(action)) || (request.method === 'POST' && ['dsCreate', 'dsCancel', 'dsHandover'].includes(act))) {
+        try {
+          if (request.method === 'GET') return json(action === 'dsProducts' ? await dsProducts(env) : await dsList(env, url.searchParams.get('force') === '1'));
+          const user = authResult.user;
+          if (!user) return json({ ok: false, error: 'Please log in again' }, 401);
+          const b = body || {};
+          await ensureDirectSalesTable(env.DB);
+          if (act === 'dsCreate') return json(await dsCreate(env, b, user));
+          if (act === 'dsCancel') return json(await dsCancel(env, b.id, user));
+          return json(await dsHandover(env, b.id, !!b.undo, user));
+        } catch (e) {
+          if (!e.userError) console.error((act || action) + ':', e.message);
+          return json({ ok: false, error: dsFriendly(e) }, e.userError ? 400 : 502);
+        }
       }
       // ── Customer Care → Shopify Orders (16-Nov-2026): Delhivery / Ekart shipments + RTO with reason ──
       if (request.method === 'GET' && action === 'shopShipList') {
@@ -11892,6 +11910,237 @@ async function shopifyScopes(env) {
   const has = h => scopes.includes(h) || (h.startsWith('read_') && scopes.includes('write_' + h.slice(5)));
   const missing = need.filter(h => !has(h));
   return { ok: true, walk_in_ready: missing.length === 0, missing, scopes };
+}
+
+// ══════════════════════════════════════════════════════════════════
+// DIRECT SALE (17-Dec-2026) — Customer Care → Direct Sale
+// ══════════════════════════════════════════════════════════════════
+// Team picks SKUs / types a spare part → we make a Shopify DRAFT order →
+// customer pays on the normal Shopify checkout link → Shopify itself turns the
+// draft into a real order, which reaches Unicommerce like any website order.
+//  - Needs scopes write_draft_orders + read_products on the "Tomahawk Worker" app.
+//  - Product prices are never sent by the page: Shopify uses its own price for a
+//    SKU. Only typed (custom) items carry a price. Total saved = Shopify's total.
+//  - No auto-discounts / codes at checkout, so the customer pays what we quoted.
+//  - Cancel deletes the draft (the link stops working); refused once ordered.
+//  - "Handed over" (pickup) is only our own note. Fulfilment stays in Unicommerce.
+const DS_STATES = { 'Andaman and Nicobar Islands': 'AN', 'Andhra Pradesh': 'AP', 'Arunachal Pradesh': 'AR', 'Assam': 'AS', 'Bihar': 'BR',
+  'Chandigarh': 'CH', 'Chhattisgarh': 'CG', 'Dadra and Nagar Haveli': 'DN', 'Daman and Diu': 'DD', 'Delhi': 'DL', 'Goa': 'GA', 'Gujarat': 'GJ',
+  'Haryana': 'HR', 'Himachal Pradesh': 'HP', 'Jammu and Kashmir': 'JK', 'Jharkhand': 'JH', 'Karnataka': 'KA', 'Kerala': 'KL', 'Ladakh': 'LA',
+  'Lakshadweep': 'LD', 'Madhya Pradesh': 'MP', 'Maharashtra': 'MH', 'Manipur': 'MN', 'Meghalaya': 'ML', 'Mizoram': 'MZ', 'Nagaland': 'NL',
+  'Odisha': 'OR', 'Puducherry': 'PY', 'Punjab': 'PB', 'Rajasthan': 'RJ', 'Sikkim': 'SK', 'Tamil Nadu': 'TN', 'Telangana': 'TS', 'Tripura': 'TR',
+  'Uttar Pradesh': 'UP', 'Uttarakhand': 'UK', 'West Bengal': 'WB' };
+const DS_NOT_READY = 'Shopify permission is still missing on the "Tomahawk Worker" app (write_draft_orders, read_products). Links can be made once it is added.';
+
+const ensureDirectSalesTable = onceEnsure('ensureDirectSalesTable', async function ensureDirectSalesTable_run(DB) {
+  // status: creating → open → (cancelled). Paid / fulfilled are read from the Shopify order columns.
+  await DB.prepare(`CREATE TABLE IF NOT EXISTS direct_sales (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, req_key TEXT UNIQUE, status TEXT, created_at TEXT, created_by TEXT,
+    draft_id TEXT, draft_name TEXT, invoice_url TEXT,
+    name TEXT, phone TEXT, email TEXT, address TEXT, city TEXT, state TEXT, pincode TEXT,
+    delivery TEXT, items_json TEXT, discount_type TEXT, discount_value REAL, shipping REAL, total REAL, note TEXT,
+    order_id TEXT, order_name TEXT, order_at TEXT, financial TEXT, fulfillment TEXT, gateway TEXT, order_cancelled INTEGER DEFAULT 0,
+    handed_at TEXT, handed_by TEXT, cancelled_at TEXT, cancelled_by TEXT, synced_at TEXT)`).run();
+});
+
+const dsErr = m => Object.assign(new Error(m), { userError: true });
+const dsMoney = v => Math.round(Number(v) * 100) / 100;
+function dsFriendly(e) {
+  if (e.userError) return e.message;
+  if (/access denied|ACCESS_DENIED|required access/i.test(e.message)) return DS_NOT_READY;
+  return 'Shopify did not answer properly — please try again. (' + String(e.message).slice(0, 160) + ')';
+}
+
+// Products for the search box: every active Shopify variant + whether UC knows the SKU.
+async function dsProducts(env) {
+  const [rows, links] = await Promise.all([
+    supabaseGetAll(env, 'shopify_products?select=variant_id,sku,title,variant_title,product_type,price,inventory_qty,main_image_url&status=eq.active&order=variant_id'),
+    supabaseGetAll(env, 'uc_channel_listings?select=seller_sku,uniware_sku&channel_name=eq.SHOPIFY&status_code=eq.LINKED&order=seller_sku,uniware_sku')
+  ]);
+  const uc = {}; links.forEach(l => { uc[l.seller_sku] = l.uniware_sku; });
+  let missing = [], readyError = null;
+  try {
+    // Cheap check with the current token; only if something is missing ask again with a fresh token
+    const d = await shopifyGql(env, '{ currentAppInstallation { accessScopes { handle } } }');
+    const has = d.currentAppInstallation.accessScopes.map(x => x.handle);
+    if (!has.includes('write_draft_orders') || !has.includes('read_products')) missing = (await shopifyScopes(env)).missing || [];
+  }
+  catch (e) { readyError = e.message.slice(0, 200); }
+  return { ok: true, ready: !missing.length && !readyError, missing, ready_error: readyError, states: Object.keys(DS_STATES),
+    products: rows.map(p => ({ v: String(p.variant_id), sku: p.sku || '', title: p.title || '', vt: p.variant_title && p.variant_title !== 'Default Title' ? p.variant_title : '',
+      type: p.product_type || '', price: Number(p.price) || 0, qty: p.inventory_qty, img: p.main_image_url || '', uc: uc[p.sku] || '' })) };
+}
+
+// Checks everything the page sent and returns a clean sale, or throws a message for the team.
+function dsValidate(b) {
+  const t = (v, n) => String(v == null ? '' : v).replace(/\s+/g, ' ').trim().slice(0, n);
+  const s = { name: t(b.name, 80), phone: normPhone(b.phone), email: t(b.email, 120).toLowerCase(), address: t(b.address, 200), city: t(b.city, 60),
+    state: t(b.state, 60), pincode: t(b.pincode, 6), delivery: b.delivery === 'pickup' ? 'pickup' : b.delivery === 'courier' ? 'courier' : '', note: t(b.note, 300) };
+  if (!s.name) throw dsErr('Enter the customer name.');
+  if (!s.phone) throw dsErr('Enter a valid 10-digit mobile number.');
+  if (s.email && !validEmail(s.email)) throw dsErr('The email address is not valid.');
+  if (!s.delivery) throw dsErr('Choose Courier or Warehouse pickup.');
+  const anyAddr = s.address || s.city || s.pincode;
+  if (s.delivery === 'courier' || anyAddr) {
+    if (!s.address || !s.city || !/^[1-9]\d{5}$/.test(s.pincode) || !DS_STATES[s.state]) throw dsErr('Enter the full address: address, city, state and 6-digit pincode.');
+  }
+  const raw = Array.isArray(b.items) ? b.items : [];
+  if (!raw.length) throw dsErr('Add at least one item.');
+  if (raw.length > 30) throw dsErr('Maximum 30 items on one link.');
+  s.items = raw.map(i => {
+    const qty = Number(i.qty);
+    if (!Number.isInteger(qty) || qty < 1 || qty > 999) throw dsErr('Quantity must be a whole number, 1 or more.');
+    if (i.v) {
+      if (!/^\d{5,20}$/.test(String(i.v))) throw dsErr('One item is not valid — remove it and add it again.');
+      return { v: String(i.v), qty };
+    }
+    const title = t(i.title, 120), price = dsMoney(i.price);
+    if (!title) throw dsErr('Enter a name for the typed item.');
+    if (!(price > 0 && price <= 500000)) throw dsErr('Enter a price for "' + title + '".');
+    return { title, sku: t(i.sku, 60), price, qty };
+  });
+  s.shipping = s.delivery === 'pickup' ? 0 : dsMoney(b.shipping || 0);
+  if (!(s.shipping >= 0 && s.shipping <= 50000)) throw dsErr('The delivery charge is not valid.');
+  s.dtype = b.discount_type === 'percent' ? 'percent' : 'amount';
+  s.dvalue = dsMoney(b.discount_value || 0);
+  if (!(s.dvalue >= 0)) throw dsErr('The discount is not valid.');
+  if (s.dtype === 'percent' && s.dvalue >= 100) throw dsErr('The discount must be less than 100%.');
+  return s;
+}
+
+async function dsCreate(env, b, user) {
+  const s = dsValidate(b), DB = env.DB;
+  const key = String(b.key || '');
+  if (!/^[\w-]{16,64}$/.test(key)) throw dsErr('Please reload the page and try again.');
+  if (!shopifyConfigured(env)) throw dsErr('Shopify is not connected on the Worker.');
+
+  // Names / prices of the Shopify items, for our list and the discount check.
+  const vids = [...new Set(s.items.filter(i => i.v).map(i => i.v))];
+  if (vids.length) {
+    const rows = await supabaseGetAll(env, 'shopify_products?select=variant_id,sku,title,price&status=eq.active&variant_id=in.(' + vids.join(',') + ')&order=variant_id');
+    const by = {}; rows.forEach(r => { by[String(r.variant_id)] = r; });
+    s.items.forEach(i => { if (i.v) { const p = by[i.v]; if (!p) throw dsErr('One item is no longer active on Shopify — remove it.'); i.title = p.title; i.sku = p.sku || ''; i.price = Number(p.price) || 0; } });
+  }
+  const sub = s.items.reduce((n, i) => n + i.price * i.qty, 0);
+  if (s.dtype === 'amount' && s.dvalue >= sub && s.dvalue > 0) throw dsErr('The discount must be less than the items total.');
+
+  // Save first: the unique key stops a double click making two links.
+  const now = new Date().toISOString(), by = user.display_name || user.username || 'unknown';
+  const ins = await DB.prepare(`INSERT OR IGNORE INTO direct_sales (req_key, status, created_at, created_by, name, phone, email, address, city, state, pincode,
+      delivery, items_json, discount_type, discount_value, shipping, note) VALUES (?, 'creating', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+    .bind(key, now, by, s.name, s.phone, s.email, s.address, s.city, s.state, s.pincode, s.delivery, JSON.stringify(s.items), s.dtype, s.dvalue, s.shipping, s.note).run();
+  if (!ins.meta || !ins.meta.changes) {
+    const old = await DB.prepare('SELECT * FROM direct_sales WHERE req_key = ?').bind(key).first();
+    if (old && old.invoice_url) return { ok: true, sale: old, already: true };
+    throw dsErr('This link is already being made — check the list below.');
+  }
+  const id = ins.meta.last_row_id;
+
+  const inr = n => ({ amount: String(dsMoney(n)), currencyCode: 'INR' });
+  const sp = s.name.indexOf(' ');
+  const addr = { firstName: sp > 0 ? s.name.slice(0, sp) : '', lastName: sp > 0 ? s.name.slice(sp + 1) : s.name, phone: '+91' + s.phone,
+    address1: s.address, city: s.city, provinceCode: DS_STATES[s.state], countryCode: 'IN', zip: s.pincode };
+  const input = {
+    phone: '+91' + s.phone,
+    lineItems: s.items.map(i => i.v
+      ? { variantId: 'gid://shopify/ProductVariant/' + i.v, quantity: i.qty }
+      : { title: i.title, ...(i.sku ? { sku: i.sku } : {}), originalUnitPriceWithCurrency: inr(i.price), quantity: i.qty, requiresShipping: true, taxable: true }),
+    shippingLine: { title: s.delivery === 'pickup' ? 'Warehouse pickup - Bhiwandi' : s.shipping ? 'Delivery charge' : 'Free delivery', priceWithCurrency: inr(s.shipping) },
+    tags: ['direct-sale', s.delivery === 'pickup' ? 'warehouse-pickup' : 'direct-courier'],
+    note: ['Direct Sale DS-' + id + ' by ' + by, s.delivery === 'pickup' ? 'WAREHOUSE PICKUP - do not book courier' : '', s.name + ' ' + s.phone, s.note].filter(Boolean).join(' | '),
+    acceptAutomaticDiscounts: false, allowDiscountCodesInCheckout: false
+  };
+  if (s.email) input.email = s.email;
+  if (s.address) { input.shippingAddress = addr; input.billingAddress = addr; }
+  if (s.dvalue > 0) input.appliedDiscount = { title: 'Direct sale discount', value: s.dvalue, valueType: s.dtype === 'percent' ? 'PERCENTAGE' : 'FIXED_AMOUNT' };
+
+  let d;
+  try {
+    const r = await shopifyGql(env, `mutation($input: DraftOrderInput!) { draftOrderCreate(input: $input) {
+      draftOrder { id name invoiceUrl totalPriceSet { shopMoney { amount } } } userErrors { field message } } }`, { input });
+    const c = r.draftOrderCreate || {};
+    if (c.userErrors && c.userErrors.length) throw dsErr('Shopify: ' + c.userErrors.map(x => x.message).join(' · '));
+    d = c.draftOrder;
+    if (!d || !d.invoiceUrl) throw new Error('no checkout link returned');
+  } catch (e) {
+    await DB.prepare("DELETE FROM direct_sales WHERE id = ? AND status = 'creating'").bind(id).run();
+    throw e;
+  }
+  const total = Number(d.totalPriceSet && d.totalPriceSet.shopMoney && d.totalPriceSet.shopMoney.amount) || 0;
+  await DB.prepare("UPDATE direct_sales SET status = 'open', draft_id = ?, draft_name = ?, invoice_url = ?, total = ?, synced_at = ? WHERE id = ?")
+    .bind(d.id, d.name || '', d.invoiceUrl, total, now, id).run();
+  return { ok: true, sale: await DB.prepare('SELECT * FROM direct_sales WHERE id = ?').bind(id).first() };
+}
+
+// Reads payment / order status from Shopify for links that can still change.
+async function dsSync(env, rows) {
+  const DB = env.DB, now = new Date().toISOString();
+  for (let i = 0; i < rows.length; i += 50) {
+    const part = rows.slice(i, i + 50);
+    const r = await shopifyGql(env, `query($ids: [ID!]!) { nodes(ids: $ids) { ... on DraftOrder { id status
+      totalPriceSet { shopMoney { amount } }
+      order { id name createdAt cancelledAt displayFinancialStatus displayFulfillmentStatus paymentGatewayNames totalPriceSet { shopMoney { amount } } } } } }`, { ids: part.map(x => x.draft_id) });
+    const by = {}; (r.nodes || []).forEach(n => { if (n && n.id) by[n.id] = n; });
+    const st = part.map(x => {
+      const n = by[x.draft_id];
+      // Draft deleted inside Shopify admin → the link is dead, unless we already saw its order.
+      if (!n) return x.order_id ? DB.prepare('UPDATE direct_sales SET synced_at = ? WHERE id = ?').bind(now, x.id)
+        : DB.prepare("UPDATE direct_sales SET status = 'cancelled', cancelled_at = ?, cancelled_by = 'Shopify admin', synced_at = ? WHERE id = ? AND status = 'open'").bind(now, now, x.id);
+      const o = n.order, m = (o || n).totalPriceSet;
+      const total = m && m.shopMoney ? Number(m.shopMoney.amount) : x.total;
+      if (!o) return DB.prepare('UPDATE direct_sales SET total = ?, synced_at = ? WHERE id = ?').bind(total, now, x.id);
+      return DB.prepare('UPDATE direct_sales SET order_id = ?, order_name = ?, order_at = ?, financial = ?, fulfillment = ?, gateway = ?, order_cancelled = ?, total = ?, synced_at = ? WHERE id = ?')
+        .bind(String(o.id).split('/').pop(), o.name, o.createdAt, o.displayFinancialStatus || '', o.displayFulfillmentStatus || '', (o.paymentGatewayNames || []).join(', '), o.cancelledAt ? 1 : 0, total, now, x.id);
+    });
+    if (st.length) await DB.batch(st);
+  }
+}
+
+async function dsList(env, force) {
+  await ensureDirectSalesTable(env.DB);
+  // Still changing: open links, and orders not yet finished (last 60 days). Checked at most once a minute.
+  const since = new Date(Date.now() - 60 * 86400000).toISOString(), stale = new Date(Date.now() - (force ? 5000 : 60000)).toISOString();
+  const due = (await env.DB.prepare(`SELECT id, draft_id, order_id, total FROM direct_sales WHERE status = 'open' AND draft_id IS NOT NULL AND created_at > ?
+      AND (synced_at IS NULL OR synced_at < ?) AND order_cancelled = 0 AND NOT (COALESCE(financial, '') = 'PAID' AND COALESCE(fulfillment, '') = 'FULFILLED')
+    ORDER BY created_at DESC LIMIT 200`).bind(since, stale).all()).results || [];
+  let sync_error = null;
+  if (due.length) { try { await dsSync(env, due); } catch (e) { console.error('dsSync:', e.message); sync_error = dsFriendly(e); } }
+  const rows = (await env.DB.prepare("SELECT * FROM direct_sales WHERE status != 'creating' ORDER BY id DESC LIMIT 500").all()).results || [];
+  return { ok: true, rows: rows.map(({ req_key, ...r }) => r), sync_error };
+}
+
+async function dsGetOpen(env, id) {
+  const row = await env.DB.prepare('SELECT * FROM direct_sales WHERE id = ?').bind(Number(id) || 0).first();
+  if (!row) throw dsErr('Sale not found.');
+  if (row.status === 'cancelled') throw dsErr('This link is already cancelled.');
+  await dsSync(env, [row]);   // fresh from Shopify before any decision
+  return env.DB.prepare('SELECT * FROM direct_sales WHERE id = ?').bind(row.id).first();
+}
+
+async function dsCancel(env, id, user) {
+  const row = await dsGetOpen(env, id);
+  if (row.order_id) throw dsErr('The customer has already placed this order (' + row.order_name + '). Cancel or refund it in Shopify.');
+  if (row.status !== 'cancelled') {
+    const r = await shopifyGql(env, 'mutation($input: DraftOrderDeleteInput!) { draftOrderDelete(input: $input) { deletedId userErrors { message } } }', { input: { id: row.draft_id } });
+    const c = r.draftOrderDelete || {};
+    if (!c.deletedId) throw dsErr('Shopify: ' + ((c.userErrors || []).map(x => x.message).join(' · ') || 'could not cancel the link'));
+    await env.DB.prepare("UPDATE direct_sales SET status = 'cancelled', cancelled_at = ?, cancelled_by = ? WHERE id = ?")
+      .bind(new Date().toISOString(), user.display_name || user.username || 'unknown', row.id).run();
+  }
+  return { ok: true };
+}
+
+async function dsHandover(env, id, undo, user) {
+  if (undo) {
+    await env.DB.prepare('UPDATE direct_sales SET handed_at = NULL, handed_by = NULL WHERE id = ?').bind(Number(id) || 0).run();
+    return { ok: true };
+  }
+  const row = await dsGetOpen(env, id);
+  if (row.delivery !== 'pickup') throw dsErr('This sale goes by courier.');
+  if (!row.order_id || row.financial !== 'PAID' || row.order_cancelled) throw dsErr('Not paid yet — do not hand over the item.');
+  await env.DB.prepare('UPDATE direct_sales SET handed_at = COALESCE(handed_at, ?), handed_by = COALESCE(handed_by, ?) WHERE id = ?')
+    .bind(new Date().toISOString(), user.display_name || user.username || 'unknown', row.id).run();
+  return { ok: true };
 }
 
 async function orderCancel(env, b) {
