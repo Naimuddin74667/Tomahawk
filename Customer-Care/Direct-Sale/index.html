@@ -610,7 +610,7 @@ table, .tile-n, .pay-total, .money { font-variant-numeric: tabular-nums; }
 .ds-top { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; flex-wrap: wrap; margin-bottom: 18px; }
 .ds-sub { font-size: 13px; color: var(--text2); margin-top: 4px; }
 .ds-warn { background: var(--warn-soft); color: var(--text); border: 1px solid var(--warn); border-radius: 12px; padding: 12px 16px; font-size: 13.5px; margin-bottom: 16px; }
-.ds-warn[hidden], .ds-form[hidden], [data-addr][hidden], .ds-btn[hidden] { display: none; }
+.ds-warn[hidden], .ds-form[hidden], #ds-addrhint[hidden], .ds-btn[hidden] { display: none; }
 .ds-form { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 16px; align-items: start; margin-bottom: 18px; }
 .ds-left { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; min-width: 0; }
 .ds-bill { position: sticky; top: 78px; }
@@ -721,14 +721,7 @@ table, .tile-n, .pay-total, .money { font-variant-numeric: tabular-nums; }
           <div class="field"><label for="dn-phone">Mobile</label><input id="dn-phone" type="tel" inputmode="numeric" maxlength="14"></div>
           <div class="field"><label for="dn-email">Email <span class="opt">(optional)</span></label><input id="dn-email" type="email" maxlength="120"></div>
         </div>
-        <div data-addr>
-          <div class="form-row single"><div class="field"><label for="dn-address">Address</label><input id="dn-address" maxlength="200"></div></div>
-          <div class="form-row three">
-            <div class="field"><label for="dn-pincode">Pincode</label><input id="dn-pincode" inputmode="numeric" maxlength="6"></div>
-            <div class="field"><label for="dn-city">City</label><input id="dn-city" maxlength="60"></div>
-            <div class="field"><label for="dn-state">State</label><select id="dn-state"><option value="">Choose</option></select></div>
-          </div>
-        </div>
+        <div class="ds-mut" id="ds-addrhint" style="margin:-2px 0 14px">The customer enters the delivery address on the payment page.</div>
         <div class="field"><label for="dn-note">Note for the order <span class="opt">(optional)</span></label><input id="dn-note" maxlength="300"></div>
       </div>
     </div>
@@ -848,30 +841,16 @@ table, .tile-n, .pay-total, .money { font-variant-numeric: tabular-nums; }
   function seg(id, on) { $(id).querySelectorAll('button').forEach(function (b) { b.classList.toggle('on', b === on); b.setAttribute('aria-pressed', b === on); }); }
   function setDelivery(d) {
     delivery = d; seg('ds-delivery', $('ds-delivery').querySelector('[data-d="' + d + '"]'));
-    document.querySelector('[data-addr]').hidden = d === 'pickup'; $('ds-shipf').hidden = d === 'pickup'; $('ds-shipf').style.display = d === 'pickup' ? 'none' : ''; drawBill();
+    $('ds-addrhint').hidden = d === 'pickup'; $('ds-shipf').hidden = d === 'pickup'; $('ds-shipf').style.display = d === 'pickup' ? 'none' : ''; drawBill();
   }
   function err(m) { $('ds-err').textContent = m || ''; }
-
-  // Pincode → city + state, from the Worker's Delhivery pincode check
-  $('dn-pincode').oninput = async function () {
-    var pin = this.value.trim(); if (!/^[1-9]\d{5}$/.test(pin)) return;
-    try {
-      var r = await get('delhiveryCheckPincode&pin=' + pin);
-      if ($('dn-pincode').value.trim() !== pin) return;
-      if (r.city && !$('dn-city').value) $('dn-city').value = r.city;
-      var code = { AN: 'Andaman and Nicobar Islands', AP: 'Andhra Pradesh', AR: 'Arunachal Pradesh', AS: 'Assam', BR: 'Bihar', CH: 'Chandigarh', CG: 'Chhattisgarh', CT: 'Chhattisgarh', DN: 'Dadra and Nagar Haveli', DD: 'Daman and Diu', DL: 'Delhi', GA: 'Goa', GJ: 'Gujarat', HR: 'Haryana', HP: 'Himachal Pradesh', JK: 'Jammu and Kashmir', JH: 'Jharkhand', KA: 'Karnataka', KL: 'Kerala', LA: 'Ladakh', LD: 'Lakshadweep', MP: 'Madhya Pradesh', MH: 'Maharashtra', MN: 'Manipur', ML: 'Meghalaya', MZ: 'Mizoram', NL: 'Nagaland', OR: 'Odisha', OD: 'Odisha', PY: 'Puducherry', PB: 'Punjab', RJ: 'Rajasthan', SK: 'Sikkim', TN: 'Tamil Nadu', TS: 'Telangana', TG: 'Telangana', TR: 'Tripura', UP: 'Uttar Pradesh', UK: 'Uttarakhand', UT: 'Uttarakhand', WB: 'West Bengal' }[String(r.state || '').toUpperCase()] || r.state;
-      if (code && !$('dn-state').value) $('dn-state').value = code;
-    } catch (e) { /* just type city and state */ }
-  };
 
   $('ds-make').onclick = async function () {
     var btn = this, v = function (i) { return $(i).value.trim(); }, b = bill();
     err('');
     btn.disabled = true; btn.textContent = 'Creating link…';
     try {
-      var pickup = delivery === 'pickup';
       var r = await post('dsCreate', { key: key, name: v('dn-name'), phone: v('dn-phone'), email: v('dn-email'), delivery: delivery, note: v('dn-note'),
-        address: pickup ? '' : v('dn-address'), city: pickup ? '' : v('dn-city'), state: pickup ? '' : $('dn-state').value, pincode: pickup ? '' : v('dn-pincode'),
         discount_type: dtype, discount_value: b.dv, shipping: b.ship,
         items: cart.map(function (c) { return c.v ? { v: c.v, qty: c.qty } : { title: c.title, sku: c.sku, price: c.price, qty: c.qty }; }) });
       reset(); $('ds-form').hidden = true; $('ds-new').hidden = false;
@@ -881,7 +860,7 @@ table, .tile-n, .pay-total, .money { font-variant-numeric: tabular-nums; }
     btn.textContent = 'Create payment link'; btn.disabled = !ready;
   };
   function reset() {
-    cart = []; key = newKey(); ['dn-name', 'dn-phone', 'dn-email', 'dn-address', 'dn-pincode', 'dn-city', 'dn-state', 'dn-note', 'ds-dv', 'ds-ship'].forEach(function (i) { $(i).value = ''; });
+    cart = []; key = newKey(); ['dn-name', 'dn-phone', 'dn-email', 'dn-note', 'ds-dv', 'ds-ship'].forEach(function (i) { $(i).value = ''; });
     dtype = 'amount'; seg('ds-dt', $('ds-dt').querySelector('[data-t="amount"]')); setDelivery('courier'); drawCart(); err('');
   }
   $('ds-new').onclick = function () { $('ds-form').hidden = false; $('ds-new').hidden = true; $('ds-q').focus(); };
@@ -889,8 +868,9 @@ table, .tile-n, .pay-total, .money { font-variant-numeric: tabular-nums; }
   // ── Link popup: WhatsApp, copy, QR ──
   function items(r) { try { return JSON.parse(r.items_json) || []; } catch (e) { return []; } }
   function waUrl(r) {
-    var msg = 'Hello ' + r.name + ',\n\nHere is your TOMAHAWK Tools payment link:\n' + items(r).map(function (i) { return '• ' + i.title + ' × ' + i.qty; }).join('\n') +
-      '\n\nTotal: ' + inr(r.total) + '\n' + r.invoice_url + '\n\n' + (r.delivery === 'pickup' ? 'You can collect it from our Bhiwandi warehouse after payment.' : 'We will dispatch your order after payment.');
+    var msg = 'Hello ' + r.name + ',\n\nHere is your TOMAHAWK Tools order:\n' + items(r).map(function (i) { return '• ' + i.title + ' × ' + i.qty; }).join('\n') +
+      '\n\nTotal: ' + inr(r.total) + '\n\n' + (r.delivery === 'pickup' ? 'Open this link to pay:' : 'Open this link to enter your delivery address and pay:') + '\n' + r.invoice_url + '\n\n' +
+      (r.delivery === 'pickup' ? 'You can collect it from our Bhiwandi warehouse after payment.' : 'We will dispatch your order after payment.');
     return 'https://wa.me/91' + r.phone + '?text=' + encodeURIComponent(msg);
   }
   var lastFocus = null;
@@ -970,7 +950,6 @@ table, .tile-n, .pay-total, .money { font-variant-numeric: tabular-nums; }
   }
   async function loadProducts() {
     var r = await get('dsProducts'); products = r.products; ready = r.ready;
-    $('dn-state').innerHTML = '<option value="">Choose</option>' + r.states.map(function (s) { return '<option>' + esc(s) + '</option>'; }).join('');
     $('ds-make').disabled = !ready; $('ds-warn').hidden = ready;
     if (!ready) $('ds-warn').textContent = r.ready_error ? 'Shopify could not be checked, so links cannot be made right now. Reload to try again.'
       : 'Links cannot be made yet. The Shopify app "Tomahawk Worker" still needs: ' + r.missing.join(', ') + '.';

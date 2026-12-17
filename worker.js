@@ -11966,7 +11966,7 @@ async function dsProducts(env) {
     if (!has.includes('write_draft_orders') || !has.includes('read_products')) missing = (await shopifyScopes(env)).missing || [];
   }
   catch (e) { readyError = e.message.slice(0, 200); }
-  return { ok: true, ready: !missing.length && !readyError, missing, ready_error: readyError, states: Object.keys(DS_STATES),
+  return { ok: true, ready: !missing.length && !readyError, missing, ready_error: readyError,
     products: rows.map(p => ({ v: String(p.variant_id), sku: p.sku || '', title: p.title || '', vt: p.variant_title && p.variant_title !== 'Default Title' ? p.variant_title : '',
       type: p.product_type || '', price: Number(p.price) || 0, qty: p.inventory_qty, img: p.main_image_url || '', uc: uc[p.sku] || '' })) };
 }
@@ -11980,8 +11980,8 @@ function dsValidate(b) {
   if (!s.phone) throw dsErr('Enter a valid 10-digit mobile number.');
   if (s.email && !validEmail(s.email)) throw dsErr('The email address is not valid.');
   if (!s.delivery) throw dsErr('Choose Courier or Warehouse pickup.');
-  const anyAddr = s.address || s.city || s.pincode;
-  if (s.delivery === 'courier' || anyAddr) {
+  // Address is normally left out: the customer types it on the Shopify checkout (17-Dec-2026)
+  if (s.address || s.city || s.pincode) {
     if (!s.address || !s.city || !/^[1-9]\d{5}$/.test(s.pincode) || !DS_STATES[s.state]) throw dsErr('Enter the full address: address, city, state and 6-digit pincode.');
   }
   const raw = Array.isArray(b.items) ? b.items : [];
@@ -12079,7 +12079,7 @@ async function dsSync(env, rows) {
     const part = rows.slice(i, i + 50);
     const r = await shopifyGql(env, `query($ids: [ID!]!) { nodes(ids: $ids) { ... on DraftOrder { id status
       totalPriceSet { shopMoney { amount } }
-      order { id name createdAt cancelledAt displayFinancialStatus displayFulfillmentStatus paymentGatewayNames totalPriceSet { shopMoney { amount } } } } } }`, { ids: part.map(x => x.draft_id) });
+      order { id name createdAt cancelledAt displayFinancialStatus displayFulfillmentStatus paymentGatewayNames shippingAddress { city province zip } totalPriceSet { shopMoney { amount } } } } } }`, { ids: part.map(x => x.draft_id) });
     const by = {}; (r.nodes || []).forEach(n => { if (n && n.id) by[n.id] = n; });
     const st = part.map(x => {
       const n = by[x.draft_id];
@@ -12089,8 +12089,9 @@ async function dsSync(env, rows) {
       const o = n.order, m = (o || n).totalPriceSet;
       const total = m && m.shopMoney ? Number(m.shopMoney.amount) : x.total;
       if (!o) return DB.prepare('UPDATE direct_sales SET total = ?, synced_at = ? WHERE id = ?').bind(total, now, x.id);
-      return DB.prepare('UPDATE direct_sales SET order_id = ?, order_name = ?, order_at = ?, financial = ?, fulfillment = ?, gateway = ?, order_cancelled = ?, total = ?, synced_at = ? WHERE id = ?')
-        .bind(String(o.id).split('/').pop(), o.name, o.createdAt, o.displayFinancialStatus || '', o.displayFulfillmentStatus || '', (o.paymentGatewayNames || []).join(', '), o.cancelledAt ? 1 : 0, total, now, x.id);
+      return DB.prepare("UPDATE direct_sales SET order_id = ?, order_name = ?, order_at = ?, financial = ?, fulfillment = ?, gateway = ?, order_cancelled = ?, total = ?, city = COALESCE(NULLIF(?, ''), city), state = COALESCE(NULLIF(?, ''), state), pincode = COALESCE(NULLIF(?, ''), pincode), synced_at = ? WHERE id = ?")
+        .bind(String(o.id).split('/').pop(), o.name, o.createdAt, o.displayFinancialStatus || '', o.displayFulfillmentStatus || '', (o.paymentGatewayNames || []).join(', '), o.cancelledAt ? 1 : 0, total,
+          (o.shippingAddress || {}).city || '', (o.shippingAddress || {}).province || '', (o.shippingAddress || {}).zip || '', now, x.id);
     });
     if (st.length) await DB.batch(st);
   }
