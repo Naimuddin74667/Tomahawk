@@ -3883,16 +3883,31 @@ export default {
         // FOC spare parts from the UC gatepass (08-Dec-2026): the UC SKU shows what actually went out
         // on the GP, not the machine typed in Product. One GP can cover several FOC rows → each GP item
         // goes to the row whose text names its model (CHA-1500, TLP-8005…). → { rowId: [{sku, qty}] }
+        // 17-Dec-2026: a GP made on the portal also carries Repair / Replacement units, so each FOC row takes
+        // only its own line from cc_gp_items. Model matching is left for GPs linked by hand, minus those lines.
         const ccFocGpItems = async (env, rows, extraText) => {
           const out = {};
           try {
+            await ensureCcGpTables(env.DB);
             // Same rule as the Approvals page typeOf(): job type FOC, or a FOC-… shipment ID
             const isFoc = r => /^foc$/i.test(String(r.job_type || '').trim()) || String(r.order_id || '').toUpperCase().split('-')[0] === 'FOC';
             const gpOf = r => String(r.gatepass_no || '').trim().toUpperCase();
             const codes = [...new Set(rows.filter(r => isFoc(r) && /^GP-/.test(gpOf(r))).map(gpOf))];
             for (const code of codes) {
-              const items = await supabaseGetAll(env, 'uc_gatepass?select=sku,quantity&gatepass_code=eq.' + encodeURIComponent(code));
-              const mine = rows.filter(r => isFoc(r) && gpOf(r) === code);
+              const own = (await env.DB.prepare('SELECT i.row_id, i.uc_sku, i.qty FROM cc_gp_items i JOIN cc_gp_batches b ON b.gp_no = i.gp_no WHERE UPPER(TRIM(b.uc_gp_code)) = ?').bind(code).all()).results || [];
+              const used = {};   // SKU → qty already belonging to a request on this GP
+              own.forEach(l => { used[l.uc_sku] = (used[l.uc_sku] || 0) + (Number(l.qty) || 1); });
+              const mine = [];
+              rows.filter(r => isFoc(r) && gpOf(r) === code).forEach(r => {
+                const l = own.filter(x => Number(x.row_id) === Number(r.id));
+                if (l.length) out[r.id] = l.map(x => ({ sku: x.uc_sku, qty: Number(x.qty) || 1 })); else mine.push(r);
+              });
+              if (!mine.length) continue;
+              const items = (await supabaseGetAll(env, 'uc_gatepass?select=sku,quantity&gatepass_code=eq.' + encodeURIComponent(code))).map(it => {
+                const q = Number(it.quantity) || 1, u = Math.min(q, used[it.sku] || 0);
+                if (u) used[it.sku] -= u;
+                return { sku: it.sku, quantity: q - u };
+              }).filter(it => it.quantity > 0);
               const text = r => (String(r.payload_json || '') + ' ' + (r.remark || '') + ' ' + (extraText(r) || '')).toUpperCase();
               const take = (r, it) => { (out[r.id] = out[r.id] || []).push({ sku: it.sku, qty: Number(it.quantity) || 1 }); };
               const left = [];
