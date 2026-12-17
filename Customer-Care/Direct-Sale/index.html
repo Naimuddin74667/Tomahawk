@@ -610,7 +610,7 @@ table, .tile-n, .pay-total, .money { font-variant-numeric: tabular-nums; }
 .ds-top { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; flex-wrap: wrap; margin-bottom: 18px; }
 .ds-sub { font-size: 13px; color: var(--text2); margin-top: 4px; }
 .ds-warn { background: var(--warn-soft); color: var(--text); border: 1px solid var(--warn); border-radius: 12px; padding: 12px 16px; font-size: 13.5px; margin-bottom: 16px; }
-.ds-warn[hidden], .ds-form[hidden], #ds-addrhint[hidden], .ds-btn[hidden] { display: none; }
+.ds-warn[hidden], .ds-form[hidden], .ds-btn[hidden] { display: none; }
 .ds-form { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 16px; align-items: start; margin-bottom: 18px; }
 .ds-left { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; min-width: 0; }
 .ds-bill { position: sticky; top: 78px; }
@@ -712,17 +712,12 @@ table, .tile-n, .pay-total, .money { font-variant-numeric: tabular-nums; }
         </div>
       </div>
       <div class="panel">
-        <div class="panel-title">Customer</div>
+        <div class="panel-title">Delivery</div>
         <div class="ds-seg" id="ds-delivery" role="group" aria-label="Delivery" style="margin-bottom:16px">
           <button type="button" data-d="courier" class="on">Courier</button><button type="button" data-d="pickup">Warehouse pickup</button>
         </div>
-        <div class="form-row three">
-          <div class="field"><label for="dn-name">Name</label><input id="dn-name" maxlength="80"></div>
-          <div class="field"><label for="dn-phone">Mobile</label><input id="dn-phone" type="tel" inputmode="numeric" maxlength="14"></div>
-          <div class="field"><label for="dn-email">Email <span class="opt">(optional)</span></label><input id="dn-email" type="email" maxlength="120"></div>
-        </div>
-        <div class="ds-mut" id="ds-addrhint" style="margin:-2px 0 14px">The customer enters the delivery address on the payment page.</div>
-        <div class="field"><label for="dn-note">Note for the order <span class="opt">(optional)</span></label><input id="dn-note" maxlength="300"></div>
+        <div class="ds-mut" style="margin:-2px 0 14px">The customer enters their name, mobile and address on the payment page.</div>
+        <div class="field"><label for="dn-note">Note for the order <span class="opt">(optional)</span></label><input id="dn-note" maxlength="300" placeholder="e.g. who it is for, to find it in the list"></div>
       </div>
     </div>
     <div class="panel ds-bill">
@@ -841,7 +836,7 @@ table, .tile-n, .pay-total, .money { font-variant-numeric: tabular-nums; }
   function seg(id, on) { $(id).querySelectorAll('button').forEach(function (b) { b.classList.toggle('on', b === on); b.setAttribute('aria-pressed', b === on); }); }
   function setDelivery(d) {
     delivery = d; seg('ds-delivery', $('ds-delivery').querySelector('[data-d="' + d + '"]'));
-    $('ds-addrhint').hidden = d === 'pickup'; $('ds-shipf').hidden = d === 'pickup'; $('ds-shipf').style.display = d === 'pickup' ? 'none' : ''; drawBill();
+    $('ds-shipf').hidden = d === 'pickup'; $('ds-shipf').style.display = d === 'pickup' ? 'none' : ''; drawBill();
   }
   function err(m) { $('ds-err').textContent = m || ''; }
 
@@ -850,7 +845,7 @@ table, .tile-n, .pay-total, .money { font-variant-numeric: tabular-nums; }
     err('');
     btn.disabled = true; btn.textContent = 'Creating link…';
     try {
-      var r = await post('dsCreate', { key: key, name: v('dn-name'), phone: v('dn-phone'), email: v('dn-email'), delivery: delivery, note: v('dn-note'),
+      var r = await post('dsCreate', { key: key, delivery: delivery, note: v('dn-note'),
         discount_type: dtype, discount_value: b.dv, shipping: b.ship,
         items: cart.map(function (c) { return c.v ? { v: c.v, qty: c.qty } : { title: c.title, sku: c.sku, price: c.price, qty: c.qty }; }) });
       reset(); $('ds-form').hidden = true; $('ds-new').hidden = false;
@@ -860,23 +855,24 @@ table, .tile-n, .pay-total, .money { font-variant-numeric: tabular-nums; }
     btn.textContent = 'Create payment link'; btn.disabled = !ready;
   };
   function reset() {
-    cart = []; key = newKey(); ['dn-name', 'dn-phone', 'dn-email', 'dn-note', 'ds-dv', 'ds-ship'].forEach(function (i) { $(i).value = ''; });
+    cart = []; key = newKey(); ['dn-note', 'ds-dv', 'ds-ship'].forEach(function (i) { $(i).value = ''; });
     dtype = 'amount'; seg('ds-dt', $('ds-dt').querySelector('[data-t="amount"]')); setDelivery('courier'); drawCart(); err('');
   }
   $('ds-new').onclick = function () { $('ds-form').hidden = false; $('ds-new').hidden = true; $('ds-q').focus(); };
 
   // ── Link popup: WhatsApp, copy, QR ──
   function items(r) { try { return JSON.parse(r.items_json) || []; } catch (e) { return []; } }
+  // No mobile until the customer pays: WhatsApp then opens its own contact picker
   function waUrl(r) {
-    var msg = 'Hello ' + r.name + ',\n\nHere is your TOMAHAWK Tools order:\n' + items(r).map(function (i) { return '• ' + i.title + ' × ' + i.qty; }).join('\n') +
-      '\n\nTotal: ' + inr(r.total) + '\n\n' + (r.delivery === 'pickup' ? 'Open this link to pay:' : 'Open this link to enter your delivery address and pay:') + '\n' + r.invoice_url + '\n\n' +
+    var msg = 'Hello' + (r.name ? ' ' + r.name : '') + ',\n\nHere is your TOMAHAWK Tools order:\n' + items(r).map(function (i) { return '• ' + i.title + ' × ' + i.qty; }).join('\n') +
+      '\n\nTotal: ' + inr(r.total) + '\n\n' + (r.delivery === 'pickup' ? 'Open this link to enter your details and pay:' : 'Open this link to enter your name, mobile and delivery address, and pay:') + '\n' + r.invoice_url + '\n\n' +
       (r.delivery === 'pickup' ? 'You can collect it from our Bhiwandi warehouse after payment.' : 'We will dispatch your order after payment.');
-    return 'https://wa.me/91' + r.phone + '?text=' + encodeURIComponent(msg);
+    return 'https://wa.me/' + (r.phone ? '91' + r.phone : '') + '?text=' + encodeURIComponent(msg);
   }
   var lastFocus = null;
   function show(r, quoted) {
     lastFocus = document.activeElement;
-    $('ds-modal').innerHTML = '<div class="page-title" id="dp-title" style="font-size:19px">' + inr(r.total) + ' payment link</div><div class="ds-sub">' + esc(r.name) + ' · ' + esc(r.phone) + (r.delivery === 'pickup' ? ' · Warehouse pickup' : '') + '</div>' +
+    $('ds-modal').innerHTML = '<div class="page-title" id="dp-title" style="font-size:19px">' + inr(r.total) + ' payment link</div><div class="ds-sub">' + esc([r.name, r.phone, r.delivery === 'pickup' ? 'Warehouse pickup' : 'Courier', r.note].filter(Boolean).join(' · ')) + '</div>' +
       (quoted != null ? '<div class="ds-warn" style="margin:12px 0 0">Shopify\'s total is ' + inr(r.total) + ', not ' + inr(quoted) + '. A price changed on Shopify. Check it before sending.</div>' : '') +
       '<div class="ds-qr" id="dp-qr">Loading QR…</div><input class="ds-in" readonly value="' + esc(r.invoice_url) + '" aria-label="Payment link">' +
       '<div class="ds-mbtns"><a class="ds-btn primary" target="_blank" rel="noopener" href="' + esc(waUrl(r)) + '">WhatsApp</a><button class="ds-btn" id="dp-copy">Copy link</button></div>' +
@@ -930,14 +926,14 @@ table, .tile-n, .pay-total, .money { font-variant-numeric: tabular-nums; }
       if (edit && k === 'paid' && r.delivery === 'pickup' && r.financial === 'PAID') a = '<button class="ds-btn sm primary" data-hand="' + r.id + '">Handed over</button>';
       if (edit && k === 'done' && r.delivery === 'pickup') a = '<button class="ds-btn sm" data-undo="' + r.id + '">Undo</button>';
       return '<tr><td>' + (r.order_id ? '<a class="ds-link" target="_blank" rel="noopener" href="https://admin.shopify.com/store/tomahawk-tools/orders/' + esc(r.order_id) + '"><b>' + esc(r.order_name) + '</b></a>' : '<b>DS-' + r.id + '</b>') +
-        '<div class="ds-mut">' + when(r.created_at) + '<br>' + esc(r.created_by) + '</div></td><td>' + esc(r.name) + '<div class="ds-mut">' + esc(r.phone) + (r.city ? '<br>' + esc(r.city) : '') + '</div></td>' +
+        '<div class="ds-mut">' + when(r.created_at) + '<br>' + esc(r.created_by) + '</div></td><td>' + (r.name ? esc(r.name) : '<span class="ds-mut">' + (k === 'pending' ? 'Filled in when paid' : '—') + '</span>') + '<div class="ds-mut">' + esc(r.phone) + (r.city ? '<br>' + esc(r.city) : '') + '</div></td>' +
         '<td>' + items(r).map(function (i) { return '<div>' + esc(i.sku || i.title) + ' × ' + i.qty + '</div>'; }).join('') + (r.note ? '<div class="ds-mut">' + esc(r.note) + '</div>' : '') + '</td>' +
         '<td class="ds-price">' + inr(r.total) + (r.discount_value ? '<div class="ds-mut">' + (r.discount_type === 'percent' ? r.discount_value + '%' : inr(r.discount_value)) + ' off</div>' : '') + '</td>' +
         '<td>' + (r.delivery === 'pickup' ? 'Warehouse pickup' : 'Courier') + '</td><td>' + badge(r) + '</td><td><div class="ds-acts">' + a + '</div></td></tr>';
     }).join('') + '</tbody>';
     var on = function (attr, fn) { $('ds-tbl').querySelectorAll('[data-' + attr + ']').forEach(function (b) { b.onclick = function () { fn(rows.find(function (r) { return r.id === +b.dataset[attr]; }), b); }; }); };
     on('show', function (r) { show(r, null); });
-    on('cancel', function (r, b) { if (confirm('Cancel the ' + inr(r.total) + ' link for ' + r.name + '? The customer can no longer pay on it.')) act(b, 'dsCancel', { id: r.id }); });
+    on('cancel', function (r, b) { if (confirm('Cancel the ' + inr(r.total) + ' link' + (r.name ? ' for ' + r.name : ' DS-' + r.id) + '? The customer can no longer pay on it.')) act(b, 'dsCancel', { id: r.id }); });
     on('hand', function (r, b) { act(b, 'dsHandover', { id: r.id }); });
     on('undo', function (r, b) { act(b, 'dsHandover', { id: r.id, undo: true }); });
   }

@@ -11976,8 +11976,9 @@ function dsValidate(b) {
   const t = (v, n) => String(v == null ? '' : v).replace(/\s+/g, ' ').trim().slice(0, n);
   const s = { name: t(b.name, 80), phone: normPhone(b.phone), email: t(b.email, 120).toLowerCase(), address: t(b.address, 200), city: t(b.city, 60),
     state: t(b.state, 60), pincode: t(b.pincode, 6), delivery: b.delivery === 'pickup' ? 'pickup' : b.delivery === 'courier' ? 'courier' : '', note: t(b.note, 300) };
-  if (!s.name) throw dsErr('Enter the customer name.');
-  if (!s.phone) throw dsErr('Enter a valid 10-digit mobile number.');
+  // Name / mobile are normally left out too: the customer enters them on the checkout,
+  // and dsSync copies them from the Shopify order after payment (17-Dec-2026)
+  if (b.phone && !s.phone) throw dsErr('Enter a valid 10-digit mobile number.');
   if (s.email && !validEmail(s.email)) throw dsErr('The email address is not valid.');
   if (!s.delivery) throw dsErr('Choose Courier or Warehouse pickup.');
   // Address is normally left out: the customer types it on the Shopify checkout (17-Dec-2026)
@@ -12038,18 +12039,18 @@ async function dsCreate(env, b, user) {
 
   const inr = n => ({ amount: String(dsMoney(n)), currencyCode: 'INR' });
   const sp = s.name.indexOf(' ');
-  const addr = { firstName: sp > 0 ? s.name.slice(0, sp) : '', lastName: sp > 0 ? s.name.slice(sp + 1) : s.name, phone: '+91' + s.phone,
+  const addr = { firstName: sp > 0 ? s.name.slice(0, sp) : '', lastName: sp > 0 ? s.name.slice(sp + 1) : s.name, ...(s.phone ? { phone: '+91' + s.phone } : {}),
     address1: s.address, city: s.city, provinceCode: DS_STATES[s.state], countryCode: 'IN', zip: s.pincode };
   const input = {
-    phone: '+91' + s.phone,
     lineItems: s.items.map(i => i.v
       ? { variantId: 'gid://shopify/ProductVariant/' + i.v, quantity: i.qty }
       : { title: i.title, ...(i.sku ? { sku: i.sku } : {}), originalUnitPriceWithCurrency: inr(i.price), quantity: i.qty, requiresShipping: true, taxable: true }),
     shippingLine: { title: s.delivery === 'pickup' ? 'Warehouse pickup - Bhiwandi' : s.shipping ? 'Delivery charge' : 'Free delivery', priceWithCurrency: inr(s.shipping) },
     tags: ['direct-sale', s.delivery === 'pickup' ? 'warehouse-pickup' : 'direct-courier'],
-    note: ['Direct Sale DS-' + id + ' by ' + by, s.delivery === 'pickup' ? 'WAREHOUSE PICKUP - do not book courier' : '', s.name + ' ' + s.phone, s.note].filter(Boolean).join(' | '),
+    note: ['Direct Sale DS-' + id + ' by ' + by, s.delivery === 'pickup' ? 'WAREHOUSE PICKUP - do not book courier' : '', (s.name + ' ' + s.phone).trim(), s.note].filter(Boolean).join(' | '),
     acceptAutomaticDiscounts: false, allowDiscountCodesInCheckout: false
   };
+  if (s.phone) input.phone = '+91' + s.phone;
   if (s.email) input.email = s.email;
   if (s.address) { input.shippingAddress = addr; input.billingAddress = addr; }
   if (s.dvalue > 0) input.appliedDiscount = { title: 'Direct sale discount', value: s.dvalue, valueType: s.dtype === 'percent' ? 'PERCENTAGE' : 'FIXED_AMOUNT' };
@@ -12079,7 +12080,7 @@ async function dsSync(env, rows) {
     const part = rows.slice(i, i + 50);
     const r = await shopifyGql(env, `query($ids: [ID!]!) { nodes(ids: $ids) { ... on DraftOrder { id status
       totalPriceSet { shopMoney { amount } }
-      order { id name createdAt cancelledAt displayFinancialStatus displayFulfillmentStatus paymentGatewayNames shippingAddress { city province zip } totalPriceSet { shopMoney { amount } } } } } }`, { ids: part.map(x => x.draft_id) });
+      order { id name createdAt cancelledAt displayFinancialStatus displayFulfillmentStatus paymentGatewayNames phone email shippingAddress { name phone city province zip } billingAddress { name phone } totalPriceSet { shopMoney { amount } } } } } }`, { ids: part.map(x => x.draft_id) });
     const by = {}; (r.nodes || []).forEach(n => { if (n && n.id) by[n.id] = n; });
     const st = part.map(x => {
       const n = by[x.draft_id];
@@ -12088,10 +12089,12 @@ async function dsSync(env, rows) {
         : DB.prepare("UPDATE direct_sales SET status = 'cancelled', cancelled_at = ?, cancelled_by = 'Shopify admin', synced_at = ? WHERE id = ? AND status = 'open'").bind(now, now, x.id);
       const o = n.order, m = (o || n).totalPriceSet;
       const total = m && m.shopMoney ? Number(m.shopMoney.amount) : x.total;
+      const sh = (o && o.shippingAddress) || {}, bl = (o && o.billingAddress) || {};
       if (!o) return DB.prepare('UPDATE direct_sales SET total = ?, synced_at = ? WHERE id = ?').bind(total, now, x.id);
-      return DB.prepare("UPDATE direct_sales SET order_id = ?, order_name = ?, order_at = ?, financial = ?, fulfillment = ?, gateway = ?, order_cancelled = ?, total = ?, city = COALESCE(NULLIF(?, ''), city), state = COALESCE(NULLIF(?, ''), state), pincode = COALESCE(NULLIF(?, ''), pincode), synced_at = ? WHERE id = ?")
+      return DB.prepare("UPDATE direct_sales SET order_id = ?, order_name = ?, order_at = ?, financial = ?, fulfillment = ?, gateway = ?, order_cancelled = ?, total = ?, name = COALESCE(NULLIF(?, ''), name), phone = COALESCE(NULLIF(?, ''), phone), email = COALESCE(NULLIF(?, ''), email), city = COALESCE(NULLIF(?, ''), city), state = COALESCE(NULLIF(?, ''), state), pincode = COALESCE(NULLIF(?, ''), pincode), synced_at = ? WHERE id = ?")
         .bind(String(o.id).split('/').pop(), o.name, o.createdAt, o.displayFinancialStatus || '', o.displayFulfillmentStatus || '', (o.paymentGatewayNames || []).join(', '), o.cancelledAt ? 1 : 0, total,
-          (o.shippingAddress || {}).city || '', (o.shippingAddress || {}).province || '', (o.shippingAddress || {}).zip || '', now, x.id);
+          sh.name || bl.name || '', normPhone(sh.phone) || normPhone(o.phone) || normPhone(bl.phone), o.email || '',
+          sh.city || '', sh.province || '', sh.zip || '', now, x.id);
     });
     if (st.length) await DB.batch(st);
   }
