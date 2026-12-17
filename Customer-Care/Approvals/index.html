@@ -1807,19 +1807,26 @@ window.TMSku = (function () {
         if (cut > 0) { extra = desc.slice(cut).replace(/^\s*-\s*/, '').trim(); desc = desc.slice(0, cut).trim(); }
         desc = desc.split(' | ')[0].trim();   // full listing names (typed as "Other") → keep the part before the first |
         var prod = (desc || '-') + (q > 1 ? '  x' + q : '');
-        // FOC: UC SKU = spare parts on the UC gatepass (worker sends gp_items), machine goes to Remark (08-Dec-2026)
+        // FOC: UC SKU = spare parts on the UC gatepass (worker sends gp_items), the product the customer ordered goes
+        // in small brackets under it (17-Dec-2026, replaces "For <machine>" in Remark)
         var gpi = o.gp_items && o.gp_items.length ? o.gp_items : null;
-        if (gpi) { extra = 'For ' + (desc || '-'); prod = gpi.map(function (it) { return it.sku + (it.qty > 1 ? '  x' + it.qty : ''); }).join('\n'); }
-        // FOC with gatepass "Not needed" → just "Spare part" for now; the machine goes to Remark (08-Dec-2026)
-        else if (focNoGp(o)) { var part = /^Other:\s*(.+)$/i.exec(desc); extra = part ? '' : 'For ' + (desc || '-'); prod = 'Spare part' + (part ? ': ' + part[1] : '') + (q > 1 ? '  x' + q : ''); gpi = true; }
+        if (gpi) { extra = ''; prod = gpi.map(function (it) { return it.sku + (it.qty > 1 ? '  x' + it.qty : ''); }).join('\n'); }
+        // FOC with gatepass "Not needed" → just "Spare part" for now (08-Dec-2026)
+        else if (focNoGp(o)) { var part = /^Other:\s*(.+)$/i.exec(desc); extra = ''; prod = 'Spare part' + (part ? ': ' + part[1] : '') + (q > 1 ? '  x' + q : ''); gpi = true; }
+        // Ordered product from the request; no request → the machine typed at booking, if it isn't the part itself
+        var isFoc = g.t.key === 'FOC', ord = isFoc ? String(o.ordered_product || '').split(' | ')[0].trim() : '';
+        if (isFoc && !ord && gpi && desc && !/^Other:/i.test(desc) && !(o.gp_items || []).some(function (it) { return it.sku === desc; })) ord = desc;
+        // Gatepass not needed and booked under another SKU than the ordered one → keep that SKU visible in Remark
+        if (focNoGp(o) && ord && desc && !/^Other:/i.test(desc) && ord.indexOf(desc) < 0) extra = 'Booked as ' + desc;
         var reason = String(o.remark || '').replace(/^[A-Z]+-\d{6}-\d{2}\s*·\s*/, '').replace(/^FOC\s*·\s*/i, '');
-        var remark = gpi ? [extra, o.resolution || reason].filter(Boolean).join('  ·  ')
+        var remark = gpi ? [extra, o.resolution || reason].filter(Boolean).join('  ·  ') || '-'
           : o.resolution || [extra, reason].filter(Boolean).join('  ·  ') || '-';   // saved Remark (resolution) first
         // Gatepass part lists print smaller (7.5 pt) so long SPR_ SKUs fit on one line (08-Dec-2026)
         var pS = gpi ? 7.5 : 9, pG = gpi ? 3.2 : 3.8;
         var pL = lines(prod, cols[2].w - 5, pS, true, gpi ? 6 : 2), rL = lines(remark, cols[3].w - 5, 8, false, 3);
+        var oL = ord ? lines('(' + ord + ')', cols[2].w - 5, 6.5, false, 3) : [], oH = oL.length ? oL.length * 2.8 + 0.4 : 0;
         var cust = lines(s.name || '-', cols[1].w - 5, 7.5, false, 1)[0];
-        var h = Math.max(10, 3.5 + Math.max(pL.length * pG, rL.length * 3.4, 4.5) + 2.5);
+        var h = Math.max(10, 3.5 + Math.max(pL.length * pG + oH, rL.length * 3.4, 4.5) + 2.5);
         // the last row keeps the section subtotal on the same page
         if (y + h + (k === g.rows.length - 1 ? 9 : 0) > 250) newPage();
         if (k % 2 === 1) { doc.setFillColor(GREY); doc.rect(M, y, CW, h, 'F'); }
@@ -1829,7 +1836,10 @@ window.TMSku = (function () {
           if (ci > 0) { doc.setDrawColor(170); doc.line(x, y, x, y + h); doc.setDrawColor(0); }
           if (ci === 0) T(n, cxm, mid, 9, false, 'center');
           else if (ci === 1) { T(o.claim_id || o.order_id || '-', x + 2.5, top, 9.5, true); T(cust, x + 2.5, top + 4, 7.5, false); }
-          else if (ci === 2) pL.forEach(function (l, li) { T(l, x + 2.5, top + li * pG, pS, true); });
+          else if (ci === 2) {
+            pL.forEach(function (l, li) { T(l, x + 2.5, top + li * pG, pS, true); });
+            oL.forEach(function (l, li) { T(l, x + 2.5, top + pL.length * pG + 0.4 + li * 2.8, 6.5, false); });
+          }
           else if (ci === 3) rL.forEach(function (l, li) { T(l, x + 2.5, top + li * 3.4, 8, false); });
           else if (ci === 4) {   // gatepass no. (+ "PO <purchase order no.>" for Replacement / Repair), centred, up to 3 lines
             var gl = lines(g.t.none ? 'No action' : o.gatepass_no || '-', c.w - 3, 8, !g.t.none, 2);

@@ -3943,9 +3943,24 @@ export default {
               rs.forEach(x => { if (x.claim_id) po[x.claim_id] = x.batch_no; po[x.order_id] = x.batch_no; });
             }
           } catch (e) { console.error('cc inward po:', e.message); }
+          // Product the customer ordered (17-Dec-2026) — printed in brackets under the FOC part on the sheet.
+          // SKU the team confirmed, else the SKU(s) on the order, else the product name on the request.
+          const ordered = {};
+          try {
+            await ensureServiceRequestCols(env.DB);
+            for (let i = 0; i < keys.length; i += 45) {
+              const part = keys.slice(i, i + 45), q = part.map(() => '?').join(',');
+              const rs = (await env.DB.prepare('SELECT claim_id, prev_claim_id, confirmed_sku, order_skus, confirmed_product, product FROM warranty_claims WHERE claim_id IN (' + q + ') OR prev_claim_id IN (' + q + ')').bind(...part, ...part).all()).results || [];
+              rs.forEach(x => {
+                const p = String(x.confirmed_sku || x.order_skus || x.confirmed_product || x.product || '').trim();
+                if (p) { ordered[x.claim_id] = p; if (x.prev_claim_id) ordered[x.prev_claim_id] = p; }
+              });
+            }
+          } catch (e) { console.error('cc approval ordered product:', e.message); }
           const gpItems = await ccFocGpItems(env, rows, r => map[r.claim_id] || map[r.order_id] || '');
           return rows.map(r => { const o = clean(r); o.resolution = map[r.claim_id] || map[r.linked_order_id] || map[r.order_id] || map[r.prev_order_id] || null;
             o.gp_items = gpItems[r.id] || null;
+            o.ordered_product = ordered[r.claim_id] || ordered[r.linked_order_id] || ordered[r.order_id] || ordered[r.prev_order_id] || null;
             o.cc_inward_po = po[r.claim_id] || po[r.linked_order_id] || po[r.order_id] || po[r.prev_order_id] || null; return o; });
         };
         if (request.method === 'GET' && action === 'ccApprovalPending') {
