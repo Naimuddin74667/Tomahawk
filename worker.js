@@ -11845,7 +11845,7 @@ function srSteps(row, legs) {
 // Queries land in Customer Care Dashboard → General queries. The team's reply
 // goes to the customer by email from no-reply@ (the customer cannot answer it;
 // the email points back to the form). Own table, own daily number:
-// QRY-YYMMDD-NN. We promise a reply in 3–5 working days (Mon–Sat).
+// QRY-YYMMDD-NN. Replies may take up to 7 working days (Mon–Sat).
 const QRY_TOPICS = ['Refund or payment', 'GST invoice', 'Product question', 'Bulk order', 'Complaint', 'Other'];
 const QRY_PAGE_URL = 'https://tomahawk.tools/pages/help';
 const QRY_MAX_BYTES = 12 * 1024 * 1024;   // all photos together (base64 size)
@@ -11914,7 +11914,7 @@ async function submitGeneralQuery(env, b, ip) {
   }
   try {
     await qryEmail(env, { query_id: id, name: f.name, email: f.email }, "We've received your query · " + id, 'Query received',
-      'We have received your query. You will get a reply in 3–5 working days.', [['Request ID', id], ['Topic', f.topic]]);
+      'We have received your query. Replies may take up to 7 working days.', [['Request ID', id], ['Topic', f.topic]]);
   } catch (e) {
     console.error('query confirmation email failed:', e.message);
     await env.DB.prepare('UPDATE general_queries SET confirm_error = ? WHERE query_id = ?').bind(String(e.message).slice(0, 200), id).run().catch(() => {});
