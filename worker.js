@@ -1880,6 +1880,8 @@ const ACTION_TIERS = {
   validateSession: 'viewer_read', // any authenticated role may confirm their own session
   warrantyLookup: 'public', // public Warranty Check page — non-personal order facts only, rate-limited
   warrantyClaimSubmit: 'public', // public warranty claim form — rate-limited, emails support
+  helpSubmit: 'public', // public 'Need help with something else' form (tomahawk.tools/pages/help) — rate-limited (17-Dec-2026)
+  qryList: 'viewer_read', qryFiles: 'viewer_read', qryReply: 'manager_up', qryClose: 'manager_up', qryReopen: 'manager_up', // Customer Care → General queries
   requestTrack: 'public', // public 'track your request' page — request ID/order ID + mobile, steps only, rate-limited
   orderTrack: 'public', // public 'Track my order' (Shopify) — order no. + mobile, status/items/courier only, rate-limited
   drnLookup: 'public', // public 'Report a delivery issue' (DRN) — order no. + mobile/email must match, item list only, rate-limited
@@ -2212,7 +2214,8 @@ const ACTION_TIERS = {
 const ALWAYS_GATED = new Set(['ccDeliveredDate', 'mailBotList', 'mailBotZohoOpen', 'mailBotThread', 'mailBotRefine', 'mailBotRedraft', 'mailBotLearn', 'mailBotLessons', 'mailBotLessonDelete', 'mailBotRate', 'mailBotTest', 'mailBotSend', 'mailBotTemplates', 'ccNotesList', 'ccNoteAdd', 'ccApprovalPending', 'ccApprovalCreate', 'ccApprovalList', 'ccApprovalGet', 'ccApprovalDraftGet', 'ccApprovalDraftSave', 'ccApprovalDraftDelete', 'ccResolutionGet', 'ccResolutionSave', 'ccSlipPrints', 'ccSlipPrinted', 'otherCourierCreate', 'otherCourierUpdate', 'ccDrnToWrn', 'ccClaimsList', 'ccClaimGet', 'ccClaimFiles', 'ccClaimAction', 'ccInvoiceRequest', 'ccMediaRequest', 'ccCloseRequest', 'ccAnalyticsData',
   'ccPaymentInfo', 'ccPaymentCreate', 'ccPaymentGet', 'ccPaymentVoid', 'ccPaymentFinal', 'ccPaymentSkipRepair', 'ccPaymentWaive', 'ccLogisticsQuote', 'ccVersion',
   'shopShipList', 'shopShipRefresh', 'shopShipReceived', 'amzClaimList', 'amzClaimSet',
-  'dsProducts', 'dsList', 'dsCreate', 'dsCancel', 'dsHandover']);
+  'dsProducts', 'dsList', 'dsCreate', 'dsCancel', 'dsHandover',
+  'qryList', 'qryFiles', 'qryReply', 'qryClose', 'qryReopen']);
 
 function getAuthRequirement(act) {
   return ACTION_TIERS[act] || 'manager_up'; // fail-closed default for anything unmapped
@@ -3725,6 +3728,29 @@ export default {
         }
         try { return json(await srTrack(env, url.searchParams.get('id'), url.searchParams.get('phone'))); }
         catch (e) { console.error('requestTrack failed:', e.message); return json({ ok: false, error: 'Something went wrong — please try again later.' }, 500); }
+      }
+      // ── GENERAL QUERIES (17-Dec-2026) — 'Need help with something else' form ──
+      // POST { action:'helpSubmit', name, phone, email, topic, message, order_id?, photo? | files?:[{name,type,data(base64)}], test? }
+      //   → { ok:true, request_id:'QRY-261217-01' } | { ok:false, error }. No Zoho ticket. See submitGeneralQuery().
+      if (request.method === 'POST' && act === 'helpSubmit') {
+        const ip = request.headers.get('CF-Connecting-IP') || 'unknown';
+        if (!(await warrantyRateOk(env.DB, 'help:' + ip, 5))) return json({ ok: false, code: 'rate_limited', error: 'Too many queries from this connection. Please try again in an hour.' }, 429);
+        try { return json(await submitGeneralQuery(env, body || {}, ip)); }
+        catch (e) {
+          if (e.userError) return json({ ok: false, error: e.message }, 400);
+          console.error('helpSubmit failed:', e.message);
+          return json({ ok: false, error: 'Something went wrong. Please try again in a few minutes.' }, 500);
+        }
+      }
+      if ((request.method === 'GET' && ['qryList', 'qryFiles'].includes(action)) || (request.method === 'POST' && ['qryReply', 'qryClose', 'qryReopen'].includes(act))) {
+        const user = authResult.user || (await resolveSession(request, env.DB));
+        if (!user) return json({ ok: false, error: 'Please log in again' }, 401);
+        try {
+          const b = body || {};
+          const r = action === 'qryList' ? await qryList(env) : action === 'qryFiles' ? await qryFiles(env, url.searchParams.get('id'))
+            : act === 'qryReply' ? await qryReply(env, user, b) : act === 'qryClose' ? await qryClose(env, user, b) : await qryReopen(env, user, b);
+          return json(r, r.ok ? 200 : 400);
+        } catch (e) { console.error(act || action, e.message); return json({ ok: false, error: e.message }, 502); }
       }
       if (request.method === 'GET' && action === 'ccClaimsList') {
         await ensureServiceRequestCols(env.DB);
@@ -11811,12 +11837,183 @@ function srSteps(row, legs) {
   return { steps, final: !!delivered };
 }
 
+// ══════════════════════════════════════════════════════════════════
+// GENERAL QUERIES — QRY- (17-Dec-2026)
+// ══════════════════════════════════════════════════════════════════
+// "Need help with something else" form on tomahawk.tools/pages/help: refund,
+// GST invoice, product question, bulk order, complaint, other. No Zoho ticket.
+// Queries land in Customer Care Dashboard → General queries. The team's reply
+// goes to the customer by email from no-reply@ (the customer cannot answer it;
+// the email points back to the form). Own table, own daily number:
+// QRY-YYMMDD-NN. We promise a reply in 3–5 working days (Mon–Sat).
+const QRY_TOPICS = ['Refund or payment', 'GST invoice', 'Product question', 'Bulk order', 'Complaint', 'Other'];
+const QRY_PAGE_URL = 'https://tomahawk.tools/pages/help';
+const QRY_MAX_BYTES = 12 * 1024 * 1024;   // all photos together (base64 size)
+const QRY_IMAGE_TYPES = /^image\/(jpe?g|png|webp|heic|heif)$/i;
+
+let queriesReady = null;
+function ensureQueriesTable(DB) {
+  if (!queriesReady) queriesReady = DB.prepare(`CREATE TABLE IF NOT EXISTS general_queries (
+    query_id TEXT PRIMARY KEY, created_at TEXT DEFAULT (datetime('now')), updated_at TEXT,
+    name TEXT, phone TEXT, email TEXT, topic TEXT, message TEXT, order_id TEXT,
+    files_json TEXT, file_error INTEGER DEFAULT 0, confirm_error TEXT,
+    status TEXT DEFAULT 'open',          -- open | replied | closed
+    replies_json TEXT, close_note TEXT, done_by TEXT, done_at TEXT,
+    sending_at TEXT,                     -- short lock, so a double click never sends two emails
+    is_test INTEGER DEFAULT 0, ip TEXT
+  )`).run().catch(e => { queriesReady = null; throw e; });
+  return queriesReady;
+}
+
+// Working days passed since the query came in: Sundays and care holidays don't count.
+function qryWorkDays(createdAt, now) {
+  const day = ms => Math.floor((ms + 330 * 60000) / 86400000);   // IST day number
+  const from = day(Date.parse(String(createdAt).replace(' ', 'T') + 'Z')), to = day(now || Date.now());
+  let n = 0;
+  for (let d = from + 1; d <= to && n < 60; d++) {
+    const dt = new Date(d * 86400000);
+    if (CC_OPEN_DAYS.includes(dt.getUTCDay()) && !CC_HOLIDAYS.includes(dt.toISOString().slice(0, 10))) n++;
+  }
+  return n;
+}
+
+async function submitGeneralQuery(env, b, ip) {
+  const clean = (v, max) => String(v == null ? '' : v).replace(/\s+/g, ' ').trim().slice(0, max);
+  const f = { name: clean(b.name, 80), phone: normPhone(clean(b.phone, 20)), email: clean(b.email, 120).toLowerCase(),
+    topic: clean(b.topic, 40), order_id: clean(b.order_id, 40), message: String(b.message || '').trim().slice(0, 3000) };
+  if (f.name.length < 2) throw claimErr('Please enter your full name.');
+  if (!f.phone) throw claimErr('Please enter a valid 10-digit mobile number.');
+  if (!validEmail(f.email)) throw claimErr('Please enter a valid email. We will send our reply there.');
+  if (!QRY_TOPICS.includes(f.topic)) throw claimErr('Please choose a topic.');
+  if (f.message.length < 10) throw claimErr('Please tell us a little more (at least 10 characters).');
+  // Photos: files:[{name,type,data}], or one photo:{name,type,data} / photo:'data:image/jpeg;base64,…' (the live form)
+  let sent = Array.isArray(b.files) ? b.files : b.photo ? [].concat(b.photo) : [];
+  sent = sent.map(x => typeof x !== 'string' ? x : { data: x, type: (/^data:([^;,]+)/.exec(x) || [])[1] || '' });
+  if (sent.length > 3) throw claimErr('Up to 3 photos, please.');
+  const files = sent.map((x, i) => ({ mime: String((x && x.type) || ''), base64: String((x && x.data) || '').replace(/^data:[^,]*,/, ''),
+    filename: String((x && x.name) || ('photo' + (i + 1))).slice(0, 80) }));
+  if (files.some(x => !x.base64 || !QRY_IMAGE_TYPES.test(x.mime))) throw claimErr('Please add photos only (JPG or PNG).');
+  if (files.reduce((n, x) => n + x.base64.length, 0) > QRY_MAX_BYTES) throw claimErr('Photos are too large. Please use fewer or smaller photos.');
+
+  await ensureQueriesTable(env.DB);
+  // Submit pressed twice → same ID back, no second query
+  const dup = await env.DB.prepare("SELECT query_id FROM general_queries WHERE phone = ? AND email = ? AND topic = ? AND message = ? AND created_at > datetime('now','-15 minutes') LIMIT 1")
+    .bind(f.phone, f.email, f.topic, f.message).first();
+  if (dup) return { ok: true, existing: true, request_id: dup.query_id, query_id: dup.query_id };
+
+  const id = await insertWithSerialId(env.DB, 'QRY', 'general_queries', 'query_id', qid => env.DB.prepare(
+    'INSERT INTO general_queries (query_id, name, phone, email, topic, message, order_id, is_test, ip) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+    .bind(qid, f.name, f.phone, f.email, f.topic, f.message, f.order_id || null, b.test === true ? 1 : 0, ip));
+
+  // The query is saved. A photo or email problem is noted for the team, never shown as a failed submit.
+  if (files.length) {
+    let saved = [];
+    try { saved = await srUploadFiles(env, id, files); } catch (e) { console.error('query photos failed:', e.message); }
+    await env.DB.prepare('UPDATE general_queries SET files_json = ?, file_error = ? WHERE query_id = ?')
+      .bind(JSON.stringify(saved), saved.length < files.length ? 1 : 0, id).run().catch(e => console.error('query photo save:', e.message));
+  }
+  try {
+    await qryEmail(env, { query_id: id, name: f.name, email: f.email }, "We've received your query · " + id, 'Query received',
+      'We have received your query. You will get a reply in 3–5 working days.', [['Request ID', id], ['Topic', f.topic]]);
+  } catch (e) {
+    console.error('query confirmation email failed:', e.message);
+    await env.DB.prepare('UPDATE general_queries SET confirm_error = ? WHERE query_id = ?').bind(String(e.message).slice(0, 200), id).run().catch(() => {});
+  }
+  return { ok: true, request_id: id, query_id: id };
+}
+
+// One look for both emails (received + our reply). `text` may have line breaks.
+async function qryEmail(env, q, subject, heading, text, rows, quote) {
+  const esc = x => String(x == null ? '' : x).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  const br = x => esc(x).replace(/\r?\n/g, '<br>');
+  const plain = ['Hi ' + srFirstName(q) + ',', '', text, '', ...rows.map(r => r[0] + ': ' + r[1]), ...(quote ? ['', 'Your query:', quote] : []), '',
+    'Please do not reply to this mail. Need more help? ' + QRY_PAGE_URL, '', 'Thanks & Regards,', 'Team TOMAHAWK® Tools – Customer Care', 'Mon–Sat, 9:00 AM – 5:00 PM'].join('\n');
+  const html = '<div style="font-family:Arial,Helvetica,sans-serif;background:#f2f2f2;padding:20px 8px"><div style="max-width:600px;margin:0 auto;background:#fff;border-radius:8px;overflow:hidden">' +
+    '<div style="background:#111;border-bottom:4px solid #F5A800;padding:18px 28px;color:#fff;font-size:19px;font-weight:700">TOMAHAWK® Tools</div>' +
+    '<div style="padding:24px 28px;color:#1a1a1a;font-size:15px;line-height:1.6"><div style="font-size:18px;font-weight:700;margin-bottom:12px">' + esc(heading) + '</div>' +
+      '<p style="margin:0 0 12px">Hi ' + esc(srFirstName(q)) + ',</p><p style="margin:0 0 18px">' + br(text) + '</p>' +
+      '<table style="border-collapse:collapse;font-size:14px">' + rows.map(r => '<tr><td style="padding:4px 16px 4px 0;color:#666">' + esc(r[0]) + '</td><td style="padding:4px 0;font-weight:700">' + esc(r[1]) + '</td></tr>').join('') + '</table>' +
+      (quote ? '<div style="margin-top:16px;padding:12px 14px;background:#f7f7f5;border-radius:6px;font-size:13px;color:#555"><b>Your query</b><br>' + br(quote) + '</div>' : '') + '</div>' +
+    '<div style="padding:14px 28px;border-top:1px solid #e4e4e4;font-size:14px;color:#1a1a1a"><b>Please do not reply to this mail.</b> Need more help? <a href="' + QRY_PAGE_URL + '" style="color:#8A5F00">Send us a new query</a>.</div>' +
+    '<div style="background:#f8f8f8;padding:14px 28px;font-size:13px;line-height:1.6;color:#444">Thanks &amp; Regards,<br><b>Team TOMAHAWK® Tools – Customer Care</b><br>Mon–Sat, 9:00 AM – 5:00 PM</div></div></div>';
+  return sendNoReplyEmail(env, { to: q.email, subject, text: plain, html });
+}
+
+function qryJson(s) { try { const v = JSON.parse(s || '[]'); return Array.isArray(v) ? v : []; } catch (e) { return []; } }
+
+// Everything still open + the last 90 days
+async function qryList(env) {
+  await ensureQueriesTable(env.DB);
+  const rows = (await env.DB.prepare("SELECT * FROM general_queries WHERE status = 'open' OR created_at > datetime('now','-90 days') ORDER BY CASE status WHEN 'open' THEN 0 ELSE 1 END, created_at DESC LIMIT 1000").all()).results || [];
+  return { ok: true, queries: rows.map(r => ({ query_id: r.query_id, created_at: r.created_at, name: r.name, phone: r.phone, email: r.email,
+    topic: r.topic, message: r.message, order_id: r.order_id, status: r.status || 'open', replies: qryJson(r.replies_json),
+    files: qryJson(r.files_json).length, file_error: !!r.file_error, confirm_error: r.confirm_error || null,
+    close_note: r.close_note, done_by: r.done_by, done_at: r.done_at, is_test: !!r.is_test, work_days: qryWorkDays(r.created_at) })) };
+}
+async function qryRow(env, id) {
+  await ensureQueriesTable(env.DB);
+  return env.DB.prepare('SELECT * FROM general_queries WHERE query_id = ?').bind(String(id || '').trim()).first();
+}
+async function qryFiles(env, id) {
+  const row = await qryRow(env, id);
+  return row ? { ok: true, files: await srSignedFiles(env, row) } : { ok: false, error: 'No such query' };
+}
+
+// POST { query_id, text } → emails the customer, then the query moves to Replied.
+// If the email is refused nothing changes: it stays open and the team sees the error.
+async function qryReply(env, user, b) {
+  const row = await qryRow(env, b.query_id);
+  if (!row) return { ok: false, error: 'No such query' };
+  const text = String(b.text || '').trim().slice(0, 5000);
+  if (text.length < 5) return { ok: false, error: 'Type the reply first.' };
+  const lock = await env.DB.prepare("UPDATE general_queries SET sending_at = datetime('now') WHERE query_id = ? AND (sending_at IS NULL OR sending_at < datetime('now','-2 minutes')) RETURNING query_id").bind(row.query_id).first();
+  if (!lock) return { ok: false, error: 'A reply to this query is being sent right now. Refresh in a moment.' };
+  try {
+    await qryEmail(env, row, 'Reply to your query · ' + row.query_id, 'Reply to your query', text, [['Request ID', row.query_id], ['Topic', row.topic]], row.message);
+  } catch (e) {
+    await env.DB.prepare('UPDATE general_queries SET sending_at = NULL WHERE query_id = ?').bind(row.query_id).run().catch(() => {});
+    return { ok: false, error: 'Email not sent: ' + e.message };
+  }
+  const fresh = await qryRow(env, row.query_id);
+  const replies = qryJson(fresh && fresh.replies_json).concat({ at: new Date().toISOString(), by: user.username || '', text });
+  await env.DB.prepare("UPDATE general_queries SET status = 'replied', replies_json = ?, close_note = NULL, done_by = ?, done_at = datetime('now'), updated_at = datetime('now'), sending_at = NULL WHERE query_id = ?")
+    .bind(JSON.stringify(replies), user.username || '', row.query_id).run();
+  return { ok: true };
+}
+// Close without an email (solved on call, spam, duplicate…) — needs a short note
+async function qryClose(env, user, b) {
+  const row = await qryRow(env, b.query_id);
+  const note = String(b.note || '').replace(/\s+/g, ' ').trim().slice(0, 300);
+  if (!row) return { ok: false, error: 'No such query' };
+  if (note.length < 3) return { ok: false, error: 'Write why it is being closed.' };
+  if (row.status !== 'open') return { ok: false, error: 'This query is already ' + row.status + '.' };
+  await env.DB.prepare("UPDATE general_queries SET status = 'closed', close_note = ?, done_by = ?, done_at = datetime('now'), updated_at = datetime('now') WHERE query_id = ? AND status = 'open'")
+    .bind(note, user.username || '', row.query_id).run();
+  return { ok: true };
+}
+async function qryReopen(env, user, b) {
+  const row = await qryRow(env, b.query_id);
+  if (!row) return { ok: false, error: 'No such query' };
+  await env.DB.prepare("UPDATE general_queries SET status = 'open', close_note = NULL, done_by = NULL, done_at = NULL, updated_at = datetime('now') WHERE query_id = ?").bind(row.query_id).run();
+  return { ok: true };
+}
+// Track Your Request page: same answer shape as srTrack, using step keys the page already knows
+async function qryTrack(env, id, phone) {
+  await ensureQueriesTable(env.DB);
+  const row = await env.DB.prepare('SELECT * FROM general_queries WHERE query_id = ? AND phone = ?').bind(id, phone).first();
+  if (!row) return { ok: false, notFound: true, error: 'We could not find a request with these details.' };
+  const done = row.status !== 'open';
+  return { ok: true, claim_id: row.query_id, product: row.topic, created_at: row.created_at, status: done ? 'closed' : 'new',
+    steps: [{ key: 'received', state: 'done', at: row.created_at }, done ? { key: 'resolved', state: 'done', at: row.done_at } : { key: 'review', state: 'now' }], final: done };
+}
+
 // Public: GET ?action=requestTrack&id=<WRN-/SRN-/NV- (older WN-/SN-/WC-)… or order ID>&phone=<10 digits>
 async function srTrack(env, idRaw, phoneRaw) {
   await ensureServiceRequestCols(env.DB);
   const id = String(idRaw || '').trim().toUpperCase().replace(/[\s#]/g, '');
   const phone = String(phoneRaw || '').replace(/\D/g, '').slice(-10);
   if (!id || phone.length !== 10) return { ok: false, error: 'Enter your request ID (or order ID) and mobile number.' };
+  if (/^QRY-/.test(id)) return qryTrack(env, id, phone);   // general query (17-Dec-2026)
   const row = await env.DB.prepare(
     "SELECT * FROM warranty_claims WHERE (UPPER(claim_id) = ? OR UPPER(prev_claim_id) = ? OR order_key IN (?, ?)) AND phone = ? ORDER BY created_at DESC LIMIT 1"
   ).bind(id, id, id, normOrderId(idRaw), phone).first();
@@ -12372,11 +12569,12 @@ async function srMilestoneEmails(env) {
 // team actions, courier tracking, payment checks, even edits made directly
 // in D1 — so no code path can forget to bump it.
 let CC_TRIGGERS_READY = false;
-const CC_WATCHED_TABLES = ['warranty_claims', 'delhivery_orders', 'repair_payments'];
+const CC_WATCHED_TABLES = ['warranty_claims', 'delhivery_orders', 'repair_payments', 'general_queries'];
 async function ensureCcChangeCounter(DB) {
   if (CC_TRIGGERS_READY) return;
   await DB.prepare('CREATE TABLE IF NOT EXISTS cc_changes (k TEXT PRIMARY KEY, v INTEGER NOT NULL DEFAULT 0)').run();
   await DB.prepare("INSERT OR IGNORE INTO cc_changes (k, v) VALUES ('cc', 0)").run();
+  await ensureQueriesTable(DB);   // its trigger needs the table
   for (const tbl of CC_WATCHED_TABLES) {
     for (const ev of ['INSERT', 'UPDATE', 'DELETE']) {
       try {

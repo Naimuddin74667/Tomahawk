@@ -280,7 +280,7 @@ table.log-table tr:last-child td { border-bottom: none; }
 /* ── Customer Care Dashboard ── */
 .back-link { font-size: 12px; font-weight: 600; color: var(--text2); text-decoration: none; display: inline-block; margin-bottom: 10px; }
 .back-link:hover { color: var(--accent); }
-.tiles { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 12px; margin-bottom: 18px; }
+.tiles { display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); gap: 12px; margin-bottom: 18px; }
 /* New requests (service requests from the website) */
 .req-chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 12px; }
 .req-chip { display: inline-flex; align-items: center; gap: 6px; padding: 5px 12px; border-radius: 999px; border: 1px solid var(--border); background: transparent; color: var(--text2); font: inherit; font-size: 12px; font-weight: 600; cursor: pointer; }
@@ -932,6 +932,18 @@ body .req-head .req-chips { flex: 1; min-width: 0; display: flex; flex-wrap: now
 .req-card-done b { color: var(--text2); }
 @media (max-width: 1100px) { .req-head { flex-wrap: wrap; } .req-head .req-chips { order: 3; flex-basis: 100%; } }
 </style>
+<style>
+/* General queries (17-Dec-2026): queries from tomahawk.tools/pages/help */
+#qry-panel .case-table { height: auto !important; table-layout: fixed; }
+#qry-panel .case-table td { padding-top: 9px !important; padding-bottom: 9px !important; }
+.qry-msg { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+.qry-text { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13.5px; line-height: 1.55; border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; }
+.qry-text.ours { background: var(--hero-soft); border-color: transparent; }
+@media (min-width: 701px) { #qry-modal .cm-grid { grid-template-columns: 1fr .8fr 1.6fr .8fr; } }
+#qry-modal .cm-grid > div { min-width: 0; overflow-wrap: anywhere; font-size: 13px; }
+#qry-modal textarea.sb-input { font-size: 13.5px; line-height: 1.5; padding: 10px 12px; resize: vertical; }
+.qry-err { color: var(--red); font-size: 12.5px; margin-top: 8px; }
+</style>
 <style id="control-room">
 @font-face { font-family: 'Manrope'; src: url('/Tomahawk/assets/fonts/Manrope-var.woff2') format('woff2'); font-weight: 200 800; font-display: swap; }
 
@@ -1185,6 +1197,7 @@ html[data-theme="light"] { --todo: #ECECE6; --todo-ink: #8A8A83; }
     if (/Track$/.test(action)) return 'Fetching tracking…';
     if (action === 'ccClaimAction') return body && body.kind === 'approve' ? 'Marking the request approved…' : 'Updating the request…';
     var M = {
+      qryReply: 'Sending the reply…', qryClose: 'Closing the query…', qryReopen: 'Reopening the query…', qryFiles: 'Loading photos…',
       ccClaimsList: 'Loading requests…', delhiveryListOrders: 'Loading cases…', ccClaimFiles: 'Loading attachments…',
       ccPaymentGet: 'Loading payments…', ccPaymentInfo: 'Loading payments…', delhiveryNextOrderId: 'Getting the order ID…',
       ccClaimVerify: 'Verifying the request…', ccPaymentCreate: 'Creating the payment link…', ccPaymentVoid: 'Cancelling the payment link…',
@@ -1305,6 +1318,30 @@ html[data-theme="light"] { --todo: #ECECE6; --todo-ink: #8A8A83; }
     </div>
   </div>
 
+  <!-- General queries (17-Dec-2026): "Need help with something else" form on the website -->
+  <div class="panel" id="qry-panel" style="display:none">
+    <div class="panel-head-row req-head">
+      <div class="panel-title">General queries</div>
+      <div class="req-chips" id="qry-chips"></div>
+      <div class="tools">
+        <input type="search" id="qry-q" placeholder="Search request ID, customer, phone, message…">
+        <span class="log-refresh cc-upd" title="Updates by itself while this tab is open"></span><span class="log-refresh" id="qry-refresh">&#8635; Refresh</span>
+      </div>
+    </div>
+    <div class="table-wrap">
+      <table class="case-table">
+        <colgroup><col style="width:14%"><col style="width:15%"><col style="width:13%"><col style="width:38%"><col style="width:11%"><col style="width:9%"></colgroup>
+        <thead><tr><th>Request ID</th><th>Customer</th><th>Topic</th><th>Message</th><th>Status</th><th>Age</th></tr></thead>
+        <tbody id="qry-body"></tbody>
+      </table>
+    </div>
+    <div class="pager" id="qry-pager">
+      <button class="pager-btn" id="qry-prev">&#8592; Prev</button>
+      <span class="pager-ind" id="qry-ind"></span>
+      <button class="pager-btn" id="qry-next">Next &#8594;</button>
+    </div>
+  </div>
+
   <div class="panel" id="case-panel">
     <div class="panel-head-row">
       <div class="panel-title" id="panel-title">All cases</div>
@@ -1325,6 +1362,17 @@ html[data-theme="light"] { --todo: #ECECE6; --todo-ink: #8A8A83; }
       <span class="pager-ind" id="pager-ind"></span>
       <button class="pager-btn" id="pager-next">Next &#8594;</button>
     </div>
+  </div>
+</div>
+
+<!-- General query: read + reply by email (17-Dec-2026) -->
+<div class="modal-backdrop" id="qry-modal" hidden>
+  <div class="modal" style="max-width:720px">
+    <div class="modal-head">
+      <div><div class="modal-title" id="qry-title"></div><div class="modal-sub" id="qry-sub"></div></div>
+      <button class="modal-close" id="qry-close" title="Close">&#10005;</button>
+    </div>
+    <div id="qry-view"></div>
   </div>
 </div>
 
@@ -2475,6 +2523,7 @@ window.TMSku = (function () {
   //   Going out — green: forward booked until delivered (+ delivery problems)
   var TILES = [
     { key: 'requests', label: 'New requests', c: 'var(--text)', test: function () { return false; } },
+    { key: 'queries', label: 'General queries', c: 'var(--text)', test: function () { return false; } },
     { key: 'verify', label: 'Needs attention', c: 'var(--accent)', test: needsAttention },
     { key: 'upcoming', label: 'Upcoming', c: 'var(--accent)', test: function (c) { return c.st.tone === 'in' || c.st.tone === 'bad-in'; } },
     { key: 'inprocess', label: 'In process', c: 'var(--text)', test: function (c) { return c.st.tone === 'house'; } },
@@ -3039,7 +3088,7 @@ window.TMSku = (function () {
   function renderTiles() {
     var el = document.getElementById('tiles');
     el.innerHTML = TILES.map(function (t) {
-      var n = t.key === 'requests' ? reqToReview().length : cases.filter(t.test).length;
+      var n = t.key === 'requests' ? reqToReview().length : t.key === 'queries' ? queries.filter(qryOpen).length : cases.filter(t.test).length;
       var split = '';
       if (t.key === 'verify' && n) {   // "3 verify · 1 arriving · 15 escalate"
         var g = [0, 0, 0, 0]; cases.filter(t.test).forEach(function (c) { g[attnGroup(c)]++; });
@@ -3053,7 +3102,7 @@ window.TMSku = (function () {
     el.querySelectorAll('.tile').forEach(function (t) {
       t.addEventListener('click', function () {
         tileFilter = t.dataset.f; page = 1; renderTiles();
-        if (tileFilter === 'requests') { reqFilter = pickDefaultReqTab(); reqPage = 1; showView('requests'); renderRequests(); } else { showView('cases'); renderTable(); }
+        if (tileFilter === 'requests') { reqFilter = pickDefaultReqTab(); reqPage = 1; showView('requests'); renderRequests(); } else if (tileFilter === 'queries') { qryFilter = 'open'; qryPage = 1; showView('queries'); renderQueries(); } else { showView('cases'); renderTable(); }
       });
     });
   }
@@ -5797,6 +5846,7 @@ window.TMSku = (function () {
     // style.display, not [hidden]: the fit-to-screen layout sets display on .panel
     document.getElementById('case-panel').style.display = which === 'cases' ? '' : 'none';
     document.getElementById('req-panel').style.display = which === 'requests' ? '' : 'none';
+    document.getElementById('qry-panel').style.display = which === 'queries' ? '' : 'none';
   }
 
   function warrantyBadge(w) {
@@ -7297,6 +7347,127 @@ window.TMSku = (function () {
   document.getElementById('req-q').addEventListener('input', function () { reqPage = 1; renderRequests(); });
   document.getElementById('req-refresh').addEventListener('click', function () { load(false).then(ccMarkFresh); });
 
+  // ══ GENERAL QUERIES (17-Dec-2026) ═════════════════════════════════════
+  // From the website's "Need help with something else" form. The reply typed
+  // here is emailed to the customer from no-reply@ and the query moves to Replied.
+  // Order: Complaint / Refund first, then the oldest. Age = working days
+  // (Mon–Sat): amber from 3, red from 5 — we promise a reply in 3–5 working days.
+  var queries = [], qryFilter = 'open', qryPage = 1, openQryId = null, qryDraft = {}, qryLoadErr = '';
+  var QRY_STATUS = { open: ['Open', 'b-amber'], replied: ['Replied', 'b-green'], closed: ['Closed', 'b-gray'] };
+  function qryOpen(x) { return x.status === 'open'; }
+  function qryPriority(x) { return x.topic === 'Complaint' || x.topic === 'Refund or payment'; }
+  async function loadQueries() {
+    try {
+      var r = await api('qryList');
+      if (r && r.ok) { queries = r.queries || []; qryLoadErr = ''; } else qryLoadErr = (r && r.error) || 'Could not load the queries.';
+    } catch (e) { qryLoadErr = 'Could not load the queries. Check the internet and refresh.'; }
+  }
+  function qryAge(x) {
+    if (!qryOpen(x)) return '<span class="sub">' + esc(fmtWhen(x.done_at)) + '</span>';
+    var d = x.work_days || 0;
+    return '<div class="tat-b ' + (d >= 5 ? 'tat-red' : d >= 3 ? 'tat-amber' : 'tat-grey') + '" title="Working days since ' + esc(fmtWhen(x.created_at)) + '"><b>' + d + '</b><span>' + (d === 0 ? 'Today' : d === 1 ? 'work day' : 'work days') + '</span></div>';
+  }
+  function renderQueries() {
+    var chips = document.getElementById('qry-chips');
+    chips.innerHTML = [['open', 'Open'], ['replied', 'Replied'], ['closed', 'Closed']].map(function (f) {
+      return '<button class="req-card' + (qryFilter === f[0] ? ' on' : '') + '" data-k="' + f[0] + '"><b>' + queries.filter(function (x) { return x.status === f[0]; }).length + '</b><span>' + f[1] + '</span></button>';
+    }).join('');
+    chips.querySelectorAll('.req-card').forEach(function (b) { b.addEventListener('click', function () { qryFilter = b.dataset.k; qryPage = 1; renderQueries(); }); });
+    var q = document.getElementById('qry-q').value.trim().toLowerCase();
+    // While searching, look in every status
+    var rows = queries.filter(function (x) {
+      return q ? [x.query_id, x.name, x.phone, x.email, x.order_id, x.topic, x.message].join(' ').toLowerCase().indexOf(q) !== -1 : x.status === qryFilter;
+    }).sort(function (a, b) {
+      if (qryOpen(a) !== qryOpen(b)) return qryOpen(a) ? -1 : 1;
+      if (!qryOpen(a)) return String(b.done_at || '').localeCompare(String(a.done_at || ''));
+      return (qryPriority(a) ? 0 : 1) - (qryPriority(b) ? 0 : 1) || String(a.created_at).localeCompare(String(b.created_at));
+    });
+    var pages = Math.max(1, Math.ceil(rows.length / PAGE_SIZE));
+    qryPage = Math.min(Math.max(1, qryPage), pages);
+    var body = document.getElementById('qry-body');
+    body.innerHTML = (qryLoadErr ? '<tr><td colspan="6" class="muted">' + esc(qryLoadErr) + '</td></tr>' : '') +
+      (rows.slice((qryPage - 1) * PAGE_SIZE, qryPage * PAGE_SIZE).map(function (x) {
+        var st = QRY_STATUS[x.status] || [x.status, 'b-gray'];
+        return '<tr class="case-row" data-id="' + esc(x.query_id) + '">' +
+          '<td class="mono">' + esc(x.query_id) + (x.is_test ? ' <span class="badge b-blue">TEST</span>' : '') + '<div class="sub">' + esc(fmtWhen(x.created_at)) + '</div></td>' +
+          '<td class="name-cell" title="' + esc(x.name) + '">' + esc(x.name) + '<div class="sub">' + esc(x.phone) + '</div></td>' +
+          '<td>' + (qryPriority(x) && qryOpen(x) ? '<span class="badge b-red">' + esc(x.topic) + '</span>' : esc(x.topic)) + '</td>' +
+          '<td><div class="qry-msg">' + esc(x.message) + '</div></td>' +
+          '<td><span class="badge ' + st[1] + '">' + esc(st[0]) + '</span>' + (x.files ? '<div class="sub">' + x.files + ' photo' + (x.files > 1 ? 's' : '') + '</div>' : '') + '</td>' +
+          '<td>' + qryAge(x) + '</td></tr>';
+      }).join('') || (qryLoadErr ? '' : '<tr><td colspan="6" class="muted">' + (q ? 'No query matches this search.' : qryFilter === 'open' ? 'No open queries.' : 'Nothing here yet.') + '</td></tr>'));
+    body.querySelectorAll('tr[data-id]').forEach(function (tr) { tr.addEventListener('click', function () { openQuery(tr.dataset.id); }); });
+    document.getElementById('qry-pager').style.display = pages > 1 ? '' : 'none';
+    document.getElementById('qry-ind').textContent = 'Page ' + qryPage + ' of ' + pages + ' · ' + rows.length + ' queries';
+    document.getElementById('qry-prev').disabled = qryPage <= 1;
+    document.getElementById('qry-next').disabled = qryPage >= pages;
+  }
+  function closeQuery() { document.getElementById('qry-modal').hidden = true; openQryId = null; }
+  function openQuery(id) {
+    var x = queries.filter(function (y) { return y.query_id === id; })[0];
+    if (!x) return;
+    openQryId = id;
+    var can = canEditOrder(), st = QRY_STATUS[x.status] || [x.status, 'b-gray'];
+    function cell(k, v) { return '<div><div class="cm-k">' + k + '</div>' + esc(v || '\u2014') + '</div>'; }
+    document.getElementById('qry-title').innerHTML = esc(x.query_id) + ' <span class="badge ' + st[1] + '">' + esc(st[0]) + '</span>';
+    document.getElementById('qry-sub').textContent = x.topic + ' · received ' + fmtWhen(x.created_at);
+    document.getElementById('qry-view').innerHTML =
+      '<div class="cm-grid">' + cell('Customer', x.name) + cell('Mobile', x.phone) + cell('Email', x.email) + cell('Order ID', x.order_id) + '</div>' +
+      (x.confirm_error ? '<div class="qry-err">The confirmation email did not reach this customer. Check the email address, or call them.</div>' : '') +
+      (x.file_error ? '<div class="qry-err">Some photos could not be saved. Ask the customer for them again if you need them.</div>' : '') +
+      '<div class="cm-sec"><span class="cm-sec-title">Message</span></div><div class="qry-text">' + esc(x.message) + '</div>' +
+      (x.files ? '<div class="cm-sec"><span class="cm-sec-title">Photos</span></div><div class="req-files" id="qry-files"></div>' : '') +
+      (x.replies || []).map(function (r) {
+        return '<div class="cm-sec"><span class="cm-sec-title">Our reply</span><span class="cm-muted">' + esc(r.by) + ' · ' + esc(fmtWhen(r.at)) + '</span></div><div class="qry-text ours">' + esc(r.text) + '</div>';
+      }).join('') +
+      (x.status === 'closed' ? '<div class="cm-sec"><span class="cm-sec-title">Closed without a reply</span><span class="cm-muted">' + esc(x.done_by) + ' · ' + esc(fmtWhen(x.done_at)) + '</span></div><div class="qry-text">' + esc(x.close_note) + '</div>' : '') +
+      (!can ? '' : x.status === 'closed' ? '<div class="cm-acts"><button type="button" class="case-act" id="qry-reopen">Reopen</button></div>'
+        : '<div class="cm-sec"><label class="cm-sec-title" for="qry-reply">' + (x.status === 'replied' ? 'Send another reply' : 'Your reply') + '</label><span class="cm-muted">Greeting and signature are added by themselves</span></div>' +
+          '<textarea class="sb-input" id="qry-reply" rows="6" maxlength="5000" placeholder="Type the reply for the customer"></textarea>' +
+          '<div class="cm-acts"><button type="button" class="case-act primary" id="qry-send">Send reply</button>' +
+          (x.status === 'open' ? '<button type="button" class="case-act" id="qry-shut">Close without reply</button>' : '<button type="button" class="case-act" id="qry-reopen">Reopen</button>') + '</div>') +
+      '<div class="qry-err" id="qry-err" role="alert"></div>';
+    document.getElementById('qry-modal').hidden = false;
+
+    function err(m) { var e = document.getElementById('qry-err'); if (e && openQryId === id) e.textContent = m || ''; }
+    async function act(btn, action, data) {
+      err(''); btn.disabled = true;
+      try {
+        var r = await post(action, Object.assign({ query_id: id }, data));
+        if (!r || !r.ok) throw new Error((r && r.error) || 'Something went wrong. Please try again.');
+        if (action === 'qryReply') delete qryDraft[id];
+        await loadQueries(); renderTiles(); if (tileFilter === 'queries') renderQueries();
+        if (openQryId === id) { if (action === 'qryReopen') openQuery(id); else closeQuery(); }
+      } catch (e) { btn.disabled = false; err(e.message); }
+    }
+    var box = document.getElementById('qry-reply'), send = document.getElementById('qry-send'), shut = document.getElementById('qry-shut'), re = document.getElementById('qry-reopen');
+    if (box) { box.value = qryDraft[id] || ''; box.addEventListener('input', function () { qryDraft[id] = box.value; err(''); }); }   // kept if the popup is closed by mistake
+    if (send) send.addEventListener('click', function () {
+      var t = box.value.trim();
+      if (t.length < 5) { err('Type the reply first.'); box.focus(); return; }
+      if (confirm('Send this reply to ' + x.email + '?')) act(send, 'qryReply', { text: t });
+    });
+    if (shut) shut.addEventListener('click', function () {
+      var n = prompt('Why is ' + id + ' being closed without a reply? (The customer gets no email)');
+      if (n === null) return;
+      if (n.trim().length < 3) { err('Write why it is being closed.'); return; }
+      act(shut, 'qryClose', { note: n.trim() });
+    });
+    if (re) re.addEventListener('click', function () { act(re, 'qryReopen', {}); });
+    if (x.files) api('qryFiles&id=' + encodeURIComponent(id)).then(function (r) {
+      var el = document.getElementById('qry-files'); if (!el || openQryId !== id) return;
+      var ok = ((r && r.files) || []).filter(function (f) { return f.url; });
+      el.innerHTML = ok.map(function (f) { return '<a href="' + esc(f.url) + '" target="_blank" rel="noopener"><img src="' + esc(f.url) + '" alt="' + esc(f.name) + '"></a>'; }).join('') || '<span class="cm-muted">Photos could not be loaded.</span>';
+    }).catch(function () { var el = document.getElementById('qry-files'); if (el && openQryId === id) el.innerHTML = '<span class="cm-muted">Photos could not be loaded.</span>'; });
+  }
+  document.getElementById('qry-close').addEventListener('click', closeQuery);
+  document.getElementById('qry-modal').addEventListener('mousedown', function (e) { if (e.target === this) closeQuery(); });
+  document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && openQryId) closeQuery(); });
+  document.getElementById('qry-q').addEventListener('input', function () { qryPage = 1; renderQueries(); });
+  document.getElementById('qry-prev').addEventListener('click', function () { qryPage--; renderQueries(); });
+  document.getElementById('qry-next').addEventListener('click', function () { qryPage++; renderQueries(); });
+  document.getElementById('qry-refresh').addEventListener('click', function () { load(false).then(ccMarkFresh); });
+
   // ══ GLOBAL SEARCH (17-Nov-2026) ═══════════════════════════════════════
   // One box above the tiles: finds any request (DRN / NV / SRN / WRN, open or
   // closed, last 90 days + everything still open) and any case (the latest 500
@@ -7326,6 +7497,10 @@ window.TMSku = (function () {
       out.push({ kind: 'req', id: r.claim_id, title: r.claim_id, name: r.name, sub: [r.phone, r.product].filter(Boolean).join(' · '),
         badge: st, at: r.created_at || '' });
     });
+    queries.forEach(function (x) {
+      if (!gsMatch(gsNorm([x.query_id, x.name, x.phone, x.email, x.order_id, x.topic, x.message].join(' ')), words)) return;
+      out.push({ kind: 'qry', id: x.query_id, title: x.query_id, name: x.name, sub: [x.phone, x.topic].filter(Boolean).join(' · '), badge: QRY_STATUS[x.status], at: x.created_at || '' });
+    });
     cases.forEach(function (c) {
       var r = caseRequest(c);
       var hay = gsNorm(c.search + ' ' + (r ? [r.claim_id, r.prev_claim_id, r.email, r.order_id].join(' ') : ''));
@@ -7350,9 +7525,10 @@ window.TMSku = (function () {
         '<span class="mono">' + esc(h.title) + '</span><span class="gs-sub">' + (h.name ? '<b class="gs-name">' + esc(h.name) + '</b>' + (h.sub ? ' · ' : '') : '') + esc(h.sub || (h.name ? '' : '\u2014')) + '</span>' +
         (h.badge[0] ? '<span class="badge ' + h.badge[1] + '">' + esc(h.badge[0]) + '</span>' : '<span></span>') + '</button>';
     };
-    var reqs = gsHits.filter(function (h) { return h.kind === 'req'; }), cs = gsHits.filter(function (h) { return h.kind === 'case'; });
-    pop.innerHTML = !gsHits.length ? '<div class="gs-empty">No request or case matches “' + esc(q.trim()) + '”.</div>' :
+    var qs = gsHits.filter(function (h) { return h.kind === 'qry'; }), reqs = gsHits.filter(function (h) { return h.kind === 'req'; }), cs = gsHits.filter(function (h) { return h.kind === 'case'; });
+    pop.innerHTML = !gsHits.length ? '<div class="gs-empty">No request, query or case matches “' + esc(q.trim()) + '”.</div>' :
       (reqs.length ? '<div class="gs-grp">Requests (' + reqs.length + ')</div>' + reqs.map(function (h) { return row(h, gsHits.indexOf(h)); }).join('') : '') +
+      (qs.length ? '<div class="gs-grp">General queries (' + qs.length + ')</div>' + qs.map(function (h) { return row(h, gsHits.indexOf(h)); }).join('') : '') +
       (cs.length ? '<div class="gs-grp">Cases (' + cs.length + ')</div>' + cs.map(function (h) { return row(h, gsHits.indexOf(h)); }).join('') : '');
     pop.hidden = false;
     pop.querySelectorAll('.gs-row').forEach(function (b) {
@@ -7364,6 +7540,7 @@ window.TMSku = (function () {
     document.getElementById('gs-pop').hidden = true;
     document.getElementById('gs-q').blur();
     if (h.kind === 'req') openRequest(h.id);
+    else if (h.kind === 'qry') openQuery(h.id);
     else { var c = cases.filter(function (x) { return x.id === h.id; })[0]; if (c) openCase(c); }
   }
   (function wireGlobalSearch() {
@@ -7387,7 +7564,7 @@ window.TMSku = (function () {
 
   async function load(force) {
     try {
-      var reqP = loadRequests();
+      var reqP = Promise.all([loadRequests(), loadQueries()]);
       var res = await api('delhiveryListOrders&limit=500' + (force ? '&refresh=1' : ''));
       await reqP;
       if (!res || !res.ok) throw new Error((res && res.error) || 'failed');
@@ -7400,7 +7577,7 @@ window.TMSku = (function () {
         tileChosen = true;
       }
       renderTiles();
-      if (tileFilter === 'requests') { showView('requests'); renderRequests(); } else { showView('cases'); renderTable(); }
+      if (tileFilter === 'requests') { showView('requests'); renderRequests(); } else if (tileFilter === 'queries') { showView('queries'); renderQueries(); } else { showView('cases'); renderTable(); }
     } catch (e) {
       skClear();
       document.getElementById('case-body').innerHTML = '<tr><td colspan="5" class="muted">Couldn\'t load cases: ' + esc(e.message) + '</td></tr>';
@@ -7425,10 +7602,10 @@ window.TMSku = (function () {
     document.querySelectorAll('.cc-upd').forEach(function (el) { el.textContent = txt; });
   }
   function ccUserBusy() {
-    if (['case-modal', 'esc-modal', 'rs-modal'].some(function (id) { var m = document.getElementById(id); return m && !m.hidden; })) return true;
+    if (['case-modal', 'esc-modal', 'rs-modal', 'qry-modal'].some(function (id) { var m = document.getElementById(id); return m && !m.hidden; })) return true;
     if (document.querySelector('.rq-lb:not([hidden])')) return true;          // photo viewer
     var a = document.activeElement;                                          // typing in a form (search boxes are fine)
-    return !!(a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName) && ['q', 'req-q', 'gs-q'].indexOf(a.id) === -1);
+    return !!(a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName) && ['q', 'req-q', 'qry-q', 'gs-q'].indexOf(a.id) === -1);
   }
   async function ccTick() {
     ccShowAge();
@@ -7445,7 +7622,7 @@ window.TMSku = (function () {
   }
   setInterval(ccTick, CC_CHECK_MS);
   document.addEventListener('visibilitychange', function () { if (!document.hidden) ccTick(); });   // back on the tab → check now
-  ['case-modal', 'esc-modal', 'rs-modal'].forEach(function (id) {   // popup just closed → catch up now
+  ['case-modal', 'esc-modal', 'rs-modal', 'qry-modal'].forEach(function (id) {   // popup just closed → catch up now
     var m = document.getElementById(id); if (!m) return;
     new MutationObserver(function () { if (m.hidden) setTimeout(ccTick, 300); }).observe(m, { attributes: true, attributeFilter: ['hidden'] });
   });
