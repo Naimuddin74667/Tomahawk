@@ -467,6 +467,10 @@ html[data-theme="light"] .bt-red   { color: #dc2626; }
 .nt-text { white-space: pre-wrap; word-break: break-word; }
 .nt-add { display: flex; gap: 8px; align-items: flex-start; margin-top: 10px; }
 .nt-add textarea { flex: 1; resize: vertical; }
+/* Missed-call buttons under the note box (21-Dec-2026) */
+.ct-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 10px; }
+.ct-info { font-size: 12px; color: var(--text2); }
+.ct-row .case-act:disabled { cursor: not-allowed; }
 .res-card { border: 1px solid var(--border); border-left: 3px solid var(--accent); border-radius: 10px; padding: 12px 14px; background: var(--surface2); }
 .res-text { font-weight: 600; white-space: pre-wrap; word-break: break-word; }
 .res-req { font-size: 10px; font-weight: 700; color: var(--accent); margin-left: 6px; letter-spacing: .04em; }
@@ -1203,7 +1207,7 @@ html[data-theme="light"] { --todo: #ECECE6; --todo-ink: #8A8A83; }
       ccClaimVerify: 'Verifying the request…', ccPaymentCreate: 'Creating the payment link…', ccPaymentVoid: 'Cancelling the payment link…',
       ccPaymentFinal: 'Creating the final invoice…', ccPaymentSkipRepair: 'Skipping the repair payment…',
       delhiveryRepairDone: 'Updating repair status…', ucsku: 'Looking up the product…', delhiveryAmzProductInfo: 'Looking up the product…',
-      ccOrderLookup: 'Looking up the order…', ccInvoiceRequest: 'Fetching the invoice…', ccMediaRequest: 'Sending the upload link…', ccCloseRequest: 'Closing the request…', refundGetBank: 'Loading bank details…',
+      ccOrderLookup: 'Looking up the order…', ccInvoiceRequest: 'Fetching the invoice…', ccMediaRequest: 'Sending the upload link…', ccCloseRequest: 'Closing the request…', ccCallTry: 'Saving the call…', refundGetBank: 'Loading bank details…',
       refundCreateLink: 'Creating the refund link…', delhiveryStartRefund: 'Starting the refund…', delhiveryApproveRefund: 'Approving the refund…',
       delhiveryMarkRefunded: 'Marking refunded…'
     };
@@ -5001,9 +5005,9 @@ window.TMSku = (function () {
   //   closed = folded to "Internal notes (n) · Show", no add box.
   var notesCtx = null;
   function notesHtml() { return '<div id="cc-notes"></div>'; }
-  async function loadNotes(keys, legacy, closed) {
+  async function loadNotes(keys, legacy, closed, req) {
     keys = keys.filter(Boolean).filter(function (k, i, a) { return a.indexOf(k) === i; });
-    var ctx = notesCtx = { keys: keys, legacy: legacy || [], closed: !!closed, list: null };
+    var ctx = notesCtx = { keys: keys, legacy: legacy || [], closed: !!closed, list: null, req: req || null };   // req = open request → missed-call buttons
     drawNotes();
     try {
       var res = await api('ccNotesList&keys=' + encodeURIComponent(keys.join(',')));
@@ -5027,10 +5031,12 @@ window.TMSku = (function () {
       (!loading && !all.length ? '<div class="cm-muted">No notes yet.</div>' : '') +
       (ctx.err ? '<div class="cm-muted">Couldn\'t load notes (' + esc(ctx.err) + ')</div>' : '') + items +
       (!ctx.closed && canEditOrder() ? '<div class="nt-add"><textarea class="sb-input" id="nt-box" rows="2" maxlength="1000" placeholder="Add an internal note (team only)"></textarea>' +
-        '<button class="case-act primary" id="nt-save">Add note</button></div>' : '');
+        '<button class="case-act primary" id="nt-save">Add note</button></div>' +
+        (ctx.req && !ctx.req.case_id ? '<div class="ct-row" id="ct-row"></div>' : '') : '');
     el.innerHTML = '<div class="cm-sec"><div class="cm-sec-title">Internal notes' + (all.length ? ' (' + all.length + ')' : '') + '</div>' +
       (ctx.closed && all.length ? '<button type="button" class="linkish pay-toggle" id="nt-toggle">' + (ctx.open ? 'Hide' : 'Show') + '</button>' : '') + '</div>' +
       (ctx.closed && !ctx.open ? '' : '<div class="nt-card">' + body + '</div>');
+    drawCallTries();
     var tg = document.getElementById('nt-toggle');
     if (tg) tg.addEventListener('click', function () { ctx.open = !ctx.open; drawNotes(); });
     var save = document.getElementById('nt-save');
@@ -5046,12 +5052,57 @@ window.TMSku = (function () {
     });
   }
 
+  // ── Missed calls (21-Dec-2026) ── worker ccCallTry.
+  // Both buttons count as the same try. Try 1 + 2 send the customer a WhatsApp,
+  // try 3 closes the request. Locked for 3 hours after each try.
+  var CALL_GAP_MS = 3 * 3600 * 1000, callTimer = null;
+  function callNextAt(r) {
+    var t = r.call_try_at ? Date.parse(String(r.call_try_at).replace(' ', 'T') + 'Z') : NaN;
+    return isNaN(t) ? 0 : t + CALL_GAP_MS;
+  }
+  function drawCallTries() {
+    clearTimeout(callTimer);
+    var el = document.getElementById('ct-row'), ctx = notesCtx;
+    if (!el || !ctx || !ctx.req) return;
+    var r = ctx.req, n = Number(r.call_tries || 0), next = callNextAt(r), wait = next - Date.now();
+    var info = n >= 3 ? '3 of 3 tries done — use Close request below'
+      : wait > 0 ? n + ' of 3 tries done · next try after ' + fmtWhen(new Date(next).toISOString())
+      : n === 2 ? 'Try 3 of 3 — this closes the request'
+      : 'Try ' + (n + 1) + ' of 3 — customer gets a WhatsApp';
+    var off = n >= 3 || wait > 0 ? ' disabled' : '';
+    el.innerHTML = '<button type="button" class="case-act" data-ct="not_received"' + off + '>&#128245; Call not received</button>' +
+      '<button type="button" class="case-act" data-ct="unreachable"' + off + '>&#128683; Unable to reach</button>' +
+      '<span class="ct-info">' + esc(info) + '</span>';
+    el.querySelectorAll('[data-ct]').forEach(function (b) { b.addEventListener('click', function () { callTry(ctx, b.dataset.ct); }); });
+    if (n < 3 && wait > 0) callTimer = setTimeout(drawCallTries, wait + 1000);   // unlocks by itself
+  }
+  async function callTry(ctx, kind) {
+    var r = ctx.req, n = Number(r.call_tries || 0);
+    if (n === 2 && !confirm(r.claim_id + ': this is the 3rd try without an answer.\n\nThe request will be closed as "Customer not responding" and the customer gets the closing WhatsApp. Continue?')) return;
+    document.querySelectorAll('#ct-row [data-ct]').forEach(function (b) { b.disabled = true; });
+    try {
+      var x = await post('ccCallTry', { claim_id: r.claim_id, kind: kind });
+      if (x && x.tries !== undefined) { r.call_tries = x.tries; r.call_try_at = x.try_at; }
+      if (!x || !x.ok) throw new Error((x && x.error) || 'failed');
+      if (notesCtx === ctx) {
+        var box = document.getElementById('nt-box'), draft = box ? box.value : '';   // keep a half-typed note
+        ctx.list = (ctx.list || []).concat([x.note]); drawNotes();
+        box = document.getElementById('nt-box'); if (box) box.value = draft;
+      }
+      if (x.close_error) alert('The 3rd try is saved, but the request is still open:\n' + x.close_error);
+      else if (!x.whatsapp) alert((x.closed ? 'Request closed' : 'Try saved') + ', but the WhatsApp was not sent: ' + (x.whatsapp_note || 'unknown reason'));
+      await loadRequests(); renderTiles(); renderRequests();
+      if (x.closed && notesCtx === ctx && openReqId === r.claim_id) openRequest(r.claim_id);
+    } catch (e) { alert("Couldn't save the try: " + e.message); if (notesCtx === ctx) drawCallTries(); }
+  }
+
   // Internal note required (27-Nov-2026): Book Pickup, Send FOC part and Customer
   // self-shipped stay blocked until the request has at least one internal note
   // (any length). Returns true when the action may go ahead.
   function noteGate() {
     var ctx = notesCtx;
-    var n = ctx ? (ctx.list || []).length + ctx.legacy.filter(function (e) { return e.kind === 'note' && e.by !== 'system' && e.note; }).length : 0;
+    // a missed-call note alone doesn't count — nobody has spoken to the customer yet
+    var n = ctx ? (ctx.list || []).filter(function (x) { return x.kind !== 'call_try'; }).length + ctx.legacy.filter(function (e) { return e.kind === 'note' && e.by !== 'system' && e.note; }).length : 0;
     if (ctx && ctx.list !== null && n > 0) return true;
     var el = document.getElementById('cc-notes');
     if (el) {
@@ -5768,7 +5819,7 @@ window.TMSku = (function () {
   var REQ_ACT_LABEL = { ask_info: 'Ask for info / video', tip: 'Send a tip', quote: 'Repair quote', not_covered: 'Not covered', resolve: 'Resolved', note: 'Internal note',
     payment_link: 'Payment link sent', payment_received: 'Payment received', payment_void: 'Invoice voided', verified: 'Order verified', consent: 'Customer agreed to charges',
     invoice_request: 'Asked for invoice again', invoice_uploaded: 'Customer uploaded invoice',
-    media_request: 'Asked for photos / video again', media_uploaded: 'Customer uploaded photos / video', whatsapp: 'WhatsApp', closed: 'Closed', feedback: 'Customer feedback',
+    media_request: 'Asked for photos / video again', media_uploaded: 'Customer uploaded photos / video', whatsapp: 'WhatsApp', closed: 'Closed', call_try: 'Call not connected', feedback: 'Customer feedback',
     handed_over: 'Customer collected', converted: 'Converted to warranty request',
     pickup_cancelled: 'Pickup cancelled by courier', rebooked: 'Pickup re-booked' };
   function canActReq() { return window.TM_ROLE === 'admin' || window.TM_ROLE === 'manager'; }
@@ -6120,7 +6171,7 @@ window.TMSku = (function () {
           (res && res.status ? esc(String(res.status).replace(/_/g, ' ').toLowerCase()) : 'Not delivered yet') + '</span>';
       }).catch(function () { var el = document.getElementById('rq-delivered'); if (el) el.textContent = '—'; });
     }
-    loadNotes([r.claim_id, r.prev_claim_id], r.events, r.status === 'closed' || r.status === 'not_covered' || !!(nCase && nCase.st && nCase.st.tone === 'closed'));
+    loadNotes([r.claim_id, r.prev_claim_id], r.events, r.status === 'closed' || r.status === 'not_covered' || !!(nCase && nCase.st && nCase.st.tone === 'closed'), r);
     loadRes([r.claim_id, r.prev_claim_id], r.status === 'closed' || r.status === 'not_covered' || !!(nCase && nCase.st && nCase.st.tone === 'closed'));
     var ht = document.getElementById('hist-toggle');
     if (ht) ht.addEventListener('click', function () {

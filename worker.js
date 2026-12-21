@@ -2140,6 +2140,7 @@ const ACTION_TIERS = {
   ccSetOrderId: 'manager_up', ccOrderLookup: 'viewer_read', ccDeliveredDate: 'viewer_read',
   // Internal notes on requests / cases (20-Nov-2026)
   ccNotesList: 'viewer_read', ccNoteAdd: 'manager_up',
+  ccCallTry: 'manager_up', // Customer Care: call not received / unable to reach (21-Dec-2026)
   // Outward approval sheet (02-Dec-2026) — list un-approved forwards / tag them with an APR- no.
   ccApprovalPending: 'viewer_read', ccApprovalCreate: 'manager_up',
   // Analysis page approvals section + Dashboard reprint by APR no. (04-Dec-2026)
@@ -2211,7 +2212,7 @@ const ACTION_TIERS = {
 
 // Actions that need a valid session + role even when enforce_auth = '0'.
 // Only add actions whose frontend already sends X-Tomahawk-Session.
-const ALWAYS_GATED = new Set(['ccDeliveredDate', 'mailBotList', 'mailBotZohoOpen', 'mailBotThread', 'mailBotRefine', 'mailBotRedraft', 'mailBotLearn', 'mailBotLessons', 'mailBotLessonDelete', 'mailBotRate', 'mailBotTest', 'mailBotSend', 'mailBotTemplates', 'ccNotesList', 'ccNoteAdd', 'ccApprovalPending', 'ccApprovalCreate', 'ccApprovalList', 'ccApprovalGet', 'ccApprovalDraftGet', 'ccApprovalDraftSave', 'ccApprovalDraftDelete', 'ccResolutionGet', 'ccResolutionSave', 'ccSlipPrints', 'ccSlipPrinted', 'otherCourierCreate', 'otherCourierUpdate', 'ccDrnToWrn', 'ccClaimsList', 'ccClaimGet', 'ccClaimFiles', 'ccClaimAction', 'ccInvoiceRequest', 'ccMediaRequest', 'ccCloseRequest', 'ccAnalyticsData',
+const ALWAYS_GATED = new Set(['ccDeliveredDate', 'mailBotList', 'mailBotZohoOpen', 'mailBotThread', 'mailBotRefine', 'mailBotRedraft', 'mailBotLearn', 'mailBotLessons', 'mailBotLessonDelete', 'mailBotRate', 'mailBotTest', 'mailBotSend', 'mailBotTemplates', 'ccNotesList', 'ccNoteAdd', 'ccCallTry', 'ccApprovalPending', 'ccApprovalCreate', 'ccApprovalList', 'ccApprovalGet', 'ccApprovalDraftGet', 'ccApprovalDraftSave', 'ccApprovalDraftDelete', 'ccResolutionGet', 'ccResolutionSave', 'ccSlipPrints', 'ccSlipPrinted', 'otherCourierCreate', 'otherCourierUpdate', 'ccDrnToWrn', 'ccClaimsList', 'ccClaimGet', 'ccClaimFiles', 'ccClaimAction', 'ccInvoiceRequest', 'ccMediaRequest', 'ccCloseRequest', 'ccAnalyticsData',
   'ccPaymentInfo', 'ccPaymentCreate', 'ccPaymentGet', 'ccPaymentVoid', 'ccPaymentFinal', 'ccPaymentSkipRepair', 'ccPaymentWaive', 'ccLogisticsQuote', 'ccVersion',
   'shopShipList', 'shopShipRefresh', 'shopShipReceived', 'amzClaimList', 'amzClaimSet',
   'dsProducts', 'dsList', 'dsCreate', 'dsCancel', 'dsHandover',
@@ -3756,7 +3757,7 @@ export default {
         await ensureServiceRequestCols(env.DB);
         const days = Math.min(365, Math.max(1, parseInt(url.searchParams.get('days') || '90', 10) || 90));
         const rows = (await env.DB.prepare(
-          "SELECT claim_id, created_at, updated_at, order_id, platform, product, name, phone, email, issue_type, description, address, pincode, city, state, warranty_status, order_date, warranty_until, order_skus, file_count, status, case_id, events_json, prev_claim_id, confirmed_sku, confirmed_product, repeat_of, repeat_kind, repeat_delivered_at, request_type, issue_detail, delivered_at, line_id, spare_only FROM warranty_claims WHERE created_at > datetime('now', ?) OR COALESCE(status, 'new') NOT IN ('closed','not_covered') ORDER BY created_at DESC LIMIT 500"
+          "SELECT claim_id, created_at, updated_at, order_id, platform, product, name, phone, email, issue_type, description, address, pincode, city, state, warranty_status, order_date, warranty_until, order_skus, file_count, status, case_id, events_json, prev_claim_id, confirmed_sku, confirmed_product, repeat_of, repeat_kind, repeat_delivered_at, request_type, issue_detail, delivered_at, line_id, spare_only, call_tries, call_try_at FROM warranty_claims WHERE created_at > datetime('now', ?) OR COALESCE(status, 'new') NOT IN ('closed','not_covered') ORDER BY created_at DESC LIMIT 500"
         ).bind('-' + days + ' days').all()).results || [];
         // Payment chip for the list (16-Nov-2026): latest advance per step →
         // 'free' (Free service) | 'pending' (a link is out) | 'paid' (all sent links paid)
@@ -3801,12 +3802,11 @@ export default {
       // ── Internal notes (20-Nov-2026): team-only, many per request / case,
       //   keyed by Request ID (manual cases: case ID). No edit / delete.
       if (action === 'ccNotesList' || act === 'ccNoteAdd') {
-        await env.DB.prepare("CREATE TABLE IF NOT EXISTS cc_notes (id INTEGER PRIMARY KEY AUTOINCREMENT, case_key TEXT NOT NULL, note TEXT NOT NULL, by_user TEXT, created_at TEXT DEFAULT (datetime('now')))").run();
-        await env.DB.prepare("CREATE INDEX IF NOT EXISTS idx_cc_notes_key ON cc_notes (case_key)").run();
+        await ensureCcNotes(env.DB);
         if (request.method === 'GET' && action === 'ccNotesList') {
           const keys = String(url.searchParams.get('keys') || '').split(',').map(function (k) { return k.trim(); }).filter(Boolean).slice(0, 5);
           if (!keys.length) return json({ ok: true, notes: [] });
-          const rows = (await env.DB.prepare('SELECT id, case_key, note, by_user, created_at FROM cc_notes WHERE case_key IN (' + keys.map(function () { return '?'; }).join(',') + ') ORDER BY created_at DESC, id DESC')
+          const rows = (await env.DB.prepare('SELECT id, case_key, note, by_user, created_at, kind FROM cc_notes WHERE case_key IN (' + keys.map(function () { return '?'; }).join(',') + ') ORDER BY created_at DESC, id DESC')
             .bind(...keys).all()).results || [];
           return json({ ok: true, notes: rows });
         }
@@ -4241,6 +4241,13 @@ export default {
         if (!(await warrantyRateOk(env.DB, 'fbup:' + ip, 10))) return json({ ok: false, error: 'Too many tries — please try again in an hour.' }, 429);
         try { const r = await srFeedbackSubmit(env, body || {}); return json(r, r.ok ? 200 : 400); }
         catch (e) { console.error('feedback submit failed:', e.message); return json({ ok: false, error: 'Something went wrong — please try again.' }, 500); }
+      }
+      // ── Call not received / Unable to reach (21-Dec-2026) — see srCallTry ──
+      if (request.method === 'POST' && act === 'ccCallTry') {
+        const user = authResult.user || (await resolveSession(request, env.DB));
+        if (!user) return json({ ok: false, error: 'Please log in again' }, 401);
+        try { const r = await srCallTry(env, user, body || {}); return json(r, r.ok ? 200 : 400); }
+        catch (e) { console.error('ccCallTry:', e.message); return json({ ok: false, error: e.message }, 502); }
       }
       // ── Close a request with a reason (04-Nov-2026) — see srCloseRequest ──
       if (request.method === 'POST' && act === 'ccCloseRequest') {
@@ -10218,7 +10225,9 @@ async function ensureServiceRequestColsOnce(DB) {
                      'claim_not_used INTEGER',
                      // 1 = "Send spare part" (10-Dec-2026): out of warranty, the customer repairs it
                      // themselves — we only sell + ship the part (one advance: part(s) + delivery), no pickup
-                     'spare_only INTEGER']) {
+                     'spare_only INTEGER',
+                     // Missed calls (21-Dec-2026): how many tries so far (max 3, reset on Reopen) + time of the last one (UTC)
+                     'call_tries INTEGER', 'call_try_at TEXT']) {
     if (have.has(col.split(' ')[0].toLowerCase())) continue;
     try { await DB.prepare('ALTER TABLE warranty_claims ADD COLUMN ' + col).run(); } catch (e) { /* exists */ }
   }
@@ -10397,6 +10406,7 @@ async function srAction(env, user, b) {
     return { ok: false, error: 'Write the message to the customer first' };
   const sets = {};
   if (k.status) sets.status = k.status;
+  if (kind === 'reopen') { sets.call_tries = 0; sets.call_try_at = null; }   // missed calls start again from 0
   if (kind === 'approve') {
     const caseId = String(b.case_id || '').trim();
     if (!caseId) return { ok: false, error: 'Book the pickup first (case_id missing)' };
@@ -10528,6 +10538,69 @@ async function srFeedbackSubmit(env, b) {
   return { ok: true, claim_id: row.claim_id };
 }
 
+// ── Missed calls (21-Dec-2026) ──
+// "Call not received" / "Unable to reach" on a request, before a pickup is booked.
+// Both count as the same try. Try 1 + 2: internal note + WhatsApp template
+// call_not_connected. Try 3: internal note, then the request closes as "Customer
+// not responding" (only the request_closed WhatsApp goes out). At least 3 hours
+// between tries. If money was paid the request stays open — the team closes it by hand.
+const CALL_TRY_MAX = 3, CALL_TRY_GAP_MIN = 180;
+const CALL_TRY_KINDS = { not_received: 'Call not received', unreachable: 'Unable to reach' };
+
+// Internal notes table; kind = 'call_try' marks a missed-call note (does not unlock Book Pickup).
+let ccNotesReady = null;
+function ensureCcNotes(DB) {
+  if (!ccNotesReady) ccNotesReady = (async function () {
+    await DB.prepare("CREATE TABLE IF NOT EXISTS cc_notes (id INTEGER PRIMARY KEY AUTOINCREMENT, case_key TEXT NOT NULL, note TEXT NOT NULL, by_user TEXT, created_at TEXT DEFAULT (datetime('now')), kind TEXT)").run();
+    await DB.prepare("CREATE INDEX IF NOT EXISTS idx_cc_notes_key ON cc_notes (case_key)").run();
+    const cols = ((await DB.prepare('PRAGMA table_info(cc_notes)').all()) || {}).results || [];
+    if (!cols.some(function (c) { return c.name === 'kind'; })) await DB.prepare('ALTER TABLE cc_notes ADD COLUMN kind TEXT').run();
+  })().catch(function (e) { ccNotesReady = null; throw e; });
+  return ccNotesReady;
+}
+
+// body: { claim_id, kind: 'not_received' | 'unreachable' }
+async function srCallTry(env, user, b) {
+  await ensureServiceRequestCols(env.DB);
+  await ensureCcNotes(env.DB);
+  const label = CALL_TRY_KINDS[String(b.kind || '')];
+  if (!label) return { ok: false, error: 'Pick Call not received or Unable to reach' };
+  const id = String(b.claim_id || '').trim();
+  // One guarded UPDATE, so two people clicking together can't count twice
+  const row = await env.DB.prepare(
+    `UPDATE warranty_claims SET call_tries = COALESCE(call_tries, 0) + 1, call_try_at = datetime('now')
+     WHERE claim_id = ? AND COALESCE(case_id, '') = '' AND COALESCE(status, 'new') NOT IN ('closed', 'not_covered')
+       AND COALESCE(call_tries, 0) < ${CALL_TRY_MAX}
+       AND (call_try_at IS NULL OR call_try_at <= datetime('now', '-${CALL_TRY_GAP_MIN} minutes'))
+     RETURNING *`).bind(id).first();
+  if (!row) {
+    const cur = await env.DB.prepare('SELECT status, case_id, call_tries, call_try_at FROM warranty_claims WHERE claim_id = ?').bind(id).first();
+    if (!cur) return { ok: false, error: 'No such request' };
+    const st = { ok: false, tries: Number(cur.call_tries || 0), try_at: cur.call_try_at };
+    if (['closed', 'not_covered'].includes(cur.status)) return { ...st, error: 'This request is already closed' };
+    if (cur.case_id) return { ...st, error: 'A pickup is already booked for this request' };
+    if (st.tries >= CALL_TRY_MAX) return { ...st, error: 'All 3 tries are done — close the request' };
+    return { ...st, error: 'Wait at least 3 hours between two tries' };
+  }
+  const n = Number(row.call_tries), by = (user && user.username) || 'unknown';
+  const text = label + ' · try ' + n + ' of ' + CALL_TRY_MAX;
+  const note = await env.DB.prepare("INSERT INTO cc_notes (case_key, note, by_user, kind) VALUES (?, ?, ?, 'call_try') RETURNING id, case_key, note, by_user, created_at, kind")
+    .bind(row.claim_id, text, by).first();
+  await srAddEvent(env.DB, row.claim_id, { by, kind: 'call_try', note: text });
+  const out = { ok: true, tries: n, try_at: row.call_try_at, note, closed: false, whatsapp: false, whatsapp_note: '' };
+  if (n >= CALL_TRY_MAX) {
+    let c;
+    try { c = await srCloseRequest(env, user, { claim_id: row.claim_id, reason: 'not_responding' }); }
+    catch (e) { c = { ok: false, error: e.message }; }
+    if (!c.ok) return { ...out, close_error: c.error };
+    return { ...out, closed: true, whatsapp: c.whatsapp, whatsapp_note: c.whatsapp_note };
+  }
+  let wa;
+  try { wa = await srSendWhatsAppFollowup(env, row, 'call_not_connected', {}, 'try' + n + ' ' + row.call_try_at, by); }
+  catch (e) { wa = { sent: false, error: e.message }; }
+  return { ...out, whatsapp: !!wa.sent, whatsapp_note: wa.sent ? '' : (wa.skipped || wa.error || '') };
+}
+
 // ── Close request (04-Nov-2026) ──
 // One "Close request" button with a reason (replaces Resolved / Not covered).
 // Blocks while a pickup is live (cancel it, or send the product back first);
@@ -10564,7 +10637,10 @@ async function srCloseRequest(env, user, b) {
   if (key === 'refund' && !canApproveRefund(user)) return { ok: false, error: 'Only Admin or Shikhar can approve a refund.' };
   const other = String(b.other || '').replace(/\s+/g, ' ').trim().slice(0, 200);
   if (key === 'other' && !other) return { ok: false, error: 'Type the reason' };
-  const custText = key === 'other' ? other : rs.text.replace('{platform}', row.platform && row.platform !== 'Website (Shopify)' ? row.platform : 'Amazon / Flipkart');
+  // 3 logged missed calls → say so (they can all be on the same day)
+  const custText = key === 'other' ? other
+    : key === 'not_responding' && Number(row.call_tries || 0) >= CALL_TRY_MAX ? "We tried calling you 3 times but couldn't connect"
+    : rs.text.replace('{platform}', row.platform && row.platform !== 'Website (Shopify)' ? row.platform : 'Amazon / Flipkart');
   // 1) A live pickup / product still with us → can't close yet
   let pickedUp = false;
   if (row.case_id) {
@@ -13218,7 +13294,7 @@ async function srSendWhatsAppVerified(env, row, oldId) {
 const SR_WA_FOLLOWUP_FROM = '2026-11-04 04:30:00';   // UTC — cron never back-fills older cases
 const SR_WA_FOLLOWUP_NAMES = {
   payment_pickup: 'Pickup payment link', product_received: 'Product received',
-  payment_repair: 'Repair payment link', request_delivered: 'Delivered', media_reupload: 'Photos/video upload link', request_closed: 'Request closed',
+  payment_repair: 'Repair payment link', request_delivered: 'Delivered', media_reupload: 'Photos/video upload link', request_closed: 'Request closed', call_not_connected: 'Call not connected',
   request_delivered_invoice: 'Delivered + tax invoice', refund_bank_link: 'Refund bank details link'
 };
 async function srWaEnsureSent(DB) {
