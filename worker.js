@@ -13960,7 +13960,10 @@ async function websiteDelivery(env, orderNum) {
   if (delivered) return { at: dates.length ? dates[dates.length - 1] : null, first: datesKnown ? dates[0] || null : null, state: 'delivered' };
   // No delivery seen: check Unicommerce too before saying "not delivered"
   const uc = await ucPackageStatuses(env, num);
-  if (!uc || uc.some(x => /^(DELIVERED|RETURN)/i.test(x))) return { at: null, state: uc ? 'delivered' : 'unknown' };
+  if (!uc) return none;
+  if (uc.some(x => /^DELIVERED/i.test(x))) return { at: null, state: 'delivered' };
+  // UC "RETURN…" = RTO or a customer return. Courier says RTO on every parcel → never delivered; else don't guess.
+  if (uc.some(x => /^RETURN/i.test(x)) && !(stages.length && stages.every(x => /^RTO/.test(x || '')))) return none;
   // Courier gave no answer on an older order → don't guess
   const ageDays = (Date.now() - Date.parse(o.createdAt)) / 86400000;
   if (stages.some(x => !x) && !(ageDays <= 15)) return none;
