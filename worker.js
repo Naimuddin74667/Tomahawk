@@ -13767,6 +13767,9 @@ async function submitWarrantyClaim(env, b, ip) {
   // Fetch our own order facts (never trust the browser for these).
   let w = { found: false };
   try { w = await warrantyLookup(env, f.order_id); } catch (e) { /* lookup down — claim still goes through */ }
+  // Only delivered products (21-Dec-2026) — same check as the page, so it can't be skipped
+  w = await withWebsiteDeliveredAt(env, f.order_id, w);
+  if (w.can_request === false) throw claimErr(w.use_delivery_issue ? USE_DELIVERY_ISSUE_MSG : NOT_DELIVERED_MSG);
   let warrantyStatus = !w.found ? 'Order not verified' : w.cancelled ? 'Order cancelled'
     : w.under_warranty ? 'Under warranty' : 'Out of warranty';
   // Repeat claim (14-Nov-2026): we already serviced this order and delivered it back.
@@ -13927,37 +13930,83 @@ function istDaysSince(iso) {
 // ── Delivery date for a website order (26-Nov-2026) ──
 // Used by the public warrantyLookup so the Service Request page can send
 // customers within 7 days of delivery to the Delivery Issue form.
-// Latest delivered parcel of the order (live courier scan first, Shopify's
-// own date as fallback). null = not delivered yet / not found / Shopify down.
-async function websiteDeliveredAt(env, orderNum) {
+// 21-Dec-2026: also says whether the order is delivered at all, because a
+// request may be raised only for a delivered product.
+//   state: 'delivered' | 'not_delivered' | 'unknown'
+// 'unknown' (Shopify / courier down, no tracking on an old order) is never blocked.
+const NOT_DELIVERED_MSG = 'This order is not delivered yet. You can raise a request only after you receive the product.';
+const USE_DELIVERY_ISSUE_MSG = 'Your order was delivered less than 7 days ago, so please raise this as a delivery issue.';
+async function websiteDelivery(env, orderNum) {
+  const none = { at: null, state: 'unknown' };
   const num = String(orderNum || '').replace(/\D/g, '');
-  if (!num || num.length > 6 || !shopifyConfigured(env)) return null;
+  if (!num || num.length > 6 || !shopifyConfigured(env)) return none;
   const data = await shopifyGql(env, `query($q: String!) { orders(first: 5, query: $q) { nodes {
-      name cancelledAt fulfillments(first: 10) { status deliveredAt displayStatus trackingInfo(first: 3) { company number } } } } }`, { q: shopifyNameQuery(num) });
+      name createdAt cancelledAt fulfillments(first: 10) { status deliveredAt displayStatus trackingInfo(first: 3) { company number } } } } }`, { q: shopifyNameQuery(num) });
   const o = ((data && data.orders && data.orders.nodes) || []).find(x => String(x.name).replace(/\D/g, '') === num);
-  if (!o || o.cancelledAt) return null;
-  const dates = [];
+  if (!o || o.cancelledAt) return none;
+  const dates = [], stages = [];
+  let delivered = false, datesKnown = true;
   for (const f of (o.fulfillments || []).filter(x => String(x.status || '').toUpperCase() !== 'CANCELLED')) {
     const ti = (f.trackingInfo || [])[0] || {};
     const live = await drnParcelDelivered(env, ti.company, ti.number).catch(() => ({}));
-    const at = live.delivered_at || f.deliveredAt || null;
+    const at = live.delivered_at || f.deliveredAt || null;   // courier scan first, Shopify's own date as fallback
     if (at) dates.push(at);
+    if (at || live.stage === 'Delivered' || String(f.displayStatus || '').toUpperCase() === 'DELIVERED') { delivered = true; if (!at) datesKnown = false; }
+    stages.push(live.stage || null);
   }
-  return dates.length ? dates.sort().pop() : null;
+  // One delivered parcel is enough — the customer may need help with that one
+  // first = oldest known delivery, only when every delivered parcel has a date
+  dates.sort();
+  if (delivered) return { at: dates.length ? dates[dates.length - 1] : null, first: datesKnown ? dates[0] || null : null, state: 'delivered' };
+  // No delivery seen: check Unicommerce too before saying "not delivered"
+  const uc = await ucPackageStatuses(env, num);
+  if (!uc || uc.some(x => /^(DELIVERED|RETURN)/i.test(x))) return { at: null, state: uc ? 'delivered' : 'unknown' };
+  // Courier gave no answer on an older order → don't guess
+  const ageDays = (Date.now() - Date.parse(o.createdAt)) / 86400000;
+  if (stages.some(x => !x) && !(ageDays <= 15)) return none;
+  return { at: null, state: 'not_delivered' };
 }
 
-// Adds delivered_at (+ days_since_delivery, IST days) to a warrantyLookup()
-// result for website orders. Never fails the lookup — on any error the
-// fields are simply left empty and the page keeps its old behaviour.
+// Unicommerce package statuses of an order; null = could not check.
+async function ucPackageStatuses(env, orderId) {
+  if (!env.SUPABASE_URL || !env.SUPABASE_SECRET_KEY) return null;
+  try {
+    const sb = env.SUPABASE_URL.replace(/\/$/, '') + '/rest/v1/';
+    const get = async path => {
+      const x = await fetch(sb + path, { headers: supabaseHeaders(env) });
+      if (!x.ok) throw new Error('Supabase ' + x.status);
+      return x.json();
+    };
+    const enc = encodeURIComponent(orderId);
+    const ords = await get('uc_orders?select=code&or=(display_order_code.eq.' + enc + ',code.eq.' + enc + ')&limit=5');
+    if (!ords.length) return [];
+    const pk = await get('uc_shipping_packages?select=status&sale_order_code=in.(' + ords.map(o => encodeURIComponent(o.code)).join(',') + ')');
+    return pk.map(p => String(p.status || ''));
+  } catch (e) { console.warn('ucPackageStatuses', e.message); return null; }
+}
+
+// Adds delivered_at, days_since_delivery (IST days) and delivery_state to a
+// warrantyLookup() result for website orders. can_request: false = the page must
+// stop the customer: show not_delivered_message, or (use_delivery_issue) send them to the delivery issue form. Never fails the lookup.
 async function withWebsiteDeliveredAt(env, orderId, w) {
   if (!w || !w.found || w.cancelled || !/website|shopify/i.test(w.platform || '')) return w;
-  try {
-    const at = await websiteDeliveredAt(env, orderId);
-    return { ...w, delivered_at: at, days_since_delivery: at ? istDaysSince(at) : null };
-  } catch (e) {
-    console.warn('warrantyLookup delivered_at', e.message);
-    return { ...w, delivered_at: null, days_since_delivery: null };
+  let d = { at: null, state: 'unknown' };
+  try { d = await websiteDelivery(env, orderId); } catch (e) { console.warn('warrantyLookup delivered_at', e.message); }
+  const blocked = d.state === 'not_delivered';
+  // Within 7 days of delivery → delivery issue (DRN), not a service request. Counted from the
+  // OLDEST parcel, so an order with one older item can still raise a service request for it.
+  // Skipped if this order already had a DRN: that form takes each item only once.
+  let useDrn = !!d.first && istDaysSince(d.first) <= DRN_WINDOW_DAYS;
+  if (useDrn) {
+    try {
+      await ensureServiceRequestCols(env.DB);
+      const had = await env.DB.prepare("SELECT claim_id FROM warranty_claims WHERE order_key = ? AND (request_type = 'DRN' OR claim_id LIKE 'DRN-%' OR prev_claim_id LIKE 'DRN-%') LIMIT 1").bind(normOrderId(orderId)).first();
+      if (had) useDrn = false;
+    } catch (e) { console.warn('earlier DRN check', e.message); useDrn = false; }
   }
+  return { ...w, delivered_at: d.at, days_since_delivery: d.at ? istDaysSince(d.at) : null,
+    delivery_state: d.state, can_request: !blocked && !useDrn,
+    use_delivery_issue: useDrn, ...(useDrn ? { delivery_issue_message: USE_DELIVERY_ISSUE_MSG } : {}), ...(blocked ? { not_delivered_message: NOT_DELIVERED_MSG } : {}) };
 }
 
 // Live courier check of one website parcel → { stage, delivered_at } (best effort).
