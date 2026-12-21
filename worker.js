@@ -3639,8 +3639,7 @@ export default {
           let openRequest = false;
           try {
             await ensureServiceRequestCols(env.DB);
-            const o = await env.DB.prepare("SELECT 1 FROM warranty_claims WHERE order_key = ? AND COALESCE(status, 'new') NOT IN ('closed','not_covered') AND created_at > datetime('now','-30 days') LIMIT 1").bind(oc.order_id).first();
-            openRequest = !!o;
+            openRequest = (await srOpenTickets(env.DB, normOrderId(oc.order_id))).length > 0;   // any type
           } catch (e) { /* ignore — the submit check still applies */ }
           return json({ ok: true, format_ok: true, order_id: oc.order_id, platform_detected: oc.platform, open_request: openRequest,
             ...(openRequest ? { open_request_message: 'A request already exists for this order. If it is yours, track it on the Track Your Request page using the mobile number you gave then.' } : {}),
@@ -7668,6 +7667,8 @@ export default {
           const pdc = await ccCleanProductsDesc(env, o.products_desc, o.job_type);   // enabled single UC SKU only (16-Dec-2026)
           if (!pdc.ok) return json({ ok: false, error: pdc.error }, 400);
           o.products_desc = pdc.products_desc;
+          const second = await ccSecondOutward(env.DB, o, await resolveSession(request, env.DB));   // one free outward per order (21-Dec-2026)
+          if (second) return json(second, 409);
           if (!ekartConfigured(env)) return json({ ok: false, error: 'EKART_CLIENT_ID / EKART_USERNAME / EKART_PASSWORD are not set in Worker secrets' }, 500);
 
           let result;
@@ -7784,6 +7785,8 @@ export default {
           const pdc = await ccCleanProductsDesc(env, o.products_desc, o.job_type);   // enabled single UC SKU only (16-Dec-2026)
           if (!pdc.ok) return json({ ok: false, error: pdc.error }, 400);
           o.products_desc = pdc.products_desc;
+          const second = await ccSecondOutward(env.DB, o, await resolveSession(request, env.DB));   // one free outward per order (21-Dec-2026)
+          if (second) return json(second, 409);
           const name = cleanOtherCourier(o.courier_name), awb = cleanOtherAwb(o.awb);
           if (!name) return json({ ok: false, error: 'Enter the courier name (not Delhivery / Ekart — book those normally)' }, 400);
           if (!awb) return json({ ok: false, error: 'Enter a valid AWB no. (5-40 letters / numbers)' }, 400);
@@ -7891,6 +7894,8 @@ export default {
           const pdc = await ccCleanProductsDesc(env, o.products_desc, o.job_type);   // enabled single UC SKU only (16-Dec-2026)
           if (!pdc.ok) return json({ ok: false, error: pdc.error }, 400);
           o.products_desc = pdc.products_desc;
+          const second = await ccSecondOutward(env.DB, o, await resolveSession(request, env.DB));   // one free outward per order (21-Dec-2026)
+          if (second) return json(second, 409);
           if (!env.DELHIVERY_API_TOKEN) return json({ ok: false, error: 'DELHIVERY_API_TOKEN is not set in Worker secrets' }, 500);
           if (!env.DELHIVERY_PICKUP_LOCATION) return json({ ok: false, error: 'DELHIVERY_PICKUP_LOCATION is not set in Worker secrets' }, 500);
 
@@ -10406,6 +10411,10 @@ async function srAction(env, user, b) {
     return { ok: false, error: 'Write the message to the customer first' };
   const sets = {};
   if (k.status) sets.status = k.status;
+  if (kind === 'reopen') {   // one open request per order (21-Dec-2026)
+    const other = (await srOpenTickets(env.DB, row.order_key, row.claim_id))[0];
+    if (other) return { ok: false, error: 'This order already has an open request: ' + other.claim_id + '. Continue there.' };
+  }
   if (kind === 'reopen') { sets.call_tries = 0; sets.call_try_at = null; }   // missed calls start again from 0
   if (kind === 'approve') {
     const caseId = String(b.case_id || '').trim();
@@ -10873,11 +10882,13 @@ async function srVerify(env, user, b) {
   const warrantyStatus = under ? 'Under warranty' : 'Out of warranty';
   const prefix = srIdPrefix(warrantyStatus);
 
-  // One open request per order — don't let a corrected order ID collide.
-  const other = await env.DB.prepare(
-    "SELECT claim_id FROM warranty_claims WHERE order_key = ? AND claim_id <> ? AND COALESCE(request_type, '') <> 'DRN' AND COALESCE(status, 'new') NOT IN ('closed','not_covered') LIMIT 1"
-  ).bind(orderKey, row.claim_id).first();
-  if (other) return { ok: false, error: 'Order ' + orderId + ' already has an open request: ' + other.claim_id };
+  // One open request per order, any type — offer to merge into it (21-Dec-2026)
+  const other = (await srOpenTickets(env.DB, orderKey, row.claim_id))[0];
+  if (other) {
+    if (b.merge === true && !b.dry_run && b.merge_into === other.claim_id) return srMergeInto(env, user, row, other);
+    return { ok: false, merge_into: other.claim_id, merge_name: other.name || '', merge_same_phone: other.phone === row.phone,
+      error: 'Order ' + orderId + ' already has an open request: ' + other.claim_id };
+  }
 
   const preview = { found: !!w.found, source, order_id: orderId, platform, order_date: orderDate,
     warranty_until: until, warranty_status: warrantyStatus, prefix, items: skus,
@@ -12743,7 +12754,7 @@ async function insertWithSerialId(DB, prefix, table, col, makeStmt) {
   }
   for (let attempt = 0; attempt < 5; attempt++, n++) {
     const id = base + String(n).padStart(2, '0');
-    try { await makeStmt(id).run(); return id; }
+    try { const r = await makeStmt(id).run(); return r && r.meta && r.meta.changes === 0 ? null : id; }   // null = the statement's own NOT EXISTS check stopped it
     catch (e) { if (!/UNIQUE|PRIMARY KEY|constraint/i.test(e.message || '')) throw e; }
   }
   throw new Error('Could not allocate a ' + prefix + ' ID after 5 tries');
@@ -13445,6 +13456,114 @@ async function srWaMilestones(env, onlyClaimId) {
   return { checked: rows.length, sent };
 }
 
+// ══════════════════════════════════════════════════════════════════
+// ONE TICKET PER ORDER (21-Dec-2026, Naimuddin)
+// ══════════════════════════════════════════════════════════════════
+// One mobile number + order ID = one open request, whatever its type (WRN / SRN /
+// DRN / NV) and whichever item. A second submission is added to the open request
+// as a note + files instead of getting its own ID.
+// Finished = closed / not covered / refunded / delivered back / FOC part delivered.
+async function srOpenTickets(DB, orderKey, exceptId) {
+  if (!orderKey) return [];
+  const rows = (await DB.prepare(
+    "SELECT * FROM warranty_claims WHERE order_key = ? AND claim_id <> ? AND COALESCE(status, 'new') NOT IN ('closed','not_covered') ORDER BY created_at LIMIT 20"
+  ).bind(orderKey, exceptId || '').all()).results || [];
+  const open = [];
+  for (const row of rows) {
+    if (row.case_id) {
+      await ensureDelhiveryTable(DB);
+      const legs = await srCaseLegs(DB, row.case_id);
+      if (srSteps(row, legs).final) continue;
+      // Send-only case (FOC / spare part): the case itself is the parcel to the customer
+      const rev = legs.rev;
+      if (rev && rev.direction === 'forward' && rev.track_stage === 'Delivered' && !rev.cancelled_at &&
+        (/^(foc|spare part)$/i.test(rev.job_type || '') || /^F/i.test(rev.order_id || ''))) continue;
+    }
+    open.push(row);
+  }
+  return open;
+}
+// The open request a new submission belongs to, or null. owner = the visitor already
+// proved the order is theirs (website order matched by mobile / email).
+// Someone else's request is never revealed: for a known order number we stop with a
+// message; "Other" bills (short shop numbers can repeat) are matched by mobile only.
+async function srTicketFor(DB, orderKey, phone, platform, owner) {
+  const open = await srOpenTickets(DB, orderKey);
+  const mine = open.find(r => r.phone === phone) || (owner && open[0]);
+  if (mine) return mine;
+  if (open.length && /^(Amazon|Flipkart|Website)/i.test(platform || ''))
+    throw claimErr('A request already exists for this order. If it is yours, track it on the Track Your Request page using the mobile number you gave then.');
+  return null;
+}
+const SR_EXISTING_MSG = id => 'Your request ' + id + ' is already open for this order. We have added your new details to it — no new request is needed.';
+// Second submission → note + history + files on the open request, and a mail to the team.
+async function srAddToTicket(env, row, f, files) {
+  await ensureCcNotes(env.DB);
+  const note = ('Customer submitted again · ' + f.issue_type + (f.issue_detail ? ' — ' + f.issue_detail : '') +
+    (f.product ? ' · ' + f.product : '') + ' · "' + f.description + '"').slice(0, 1000);
+  const out = { ok: true, existing: true, claim_id: row.claim_id, message: SR_EXISTING_MSG(row.claim_id) };
+  // Double click / page retry: the same text again, or the request's own first submission
+  const justMade = Date.now() - Date.parse(String(row.created_at).replace(' ', 'T') + 'Z') < 10 * 60000;
+  if (justMade && row.description === f.description && row.issue_type === f.issue_type) return out;
+  const ins = await env.DB.prepare(
+    "INSERT INTO cc_notes (case_key, note, by_user, kind) SELECT ?, ?, 'customer', 'customer' WHERE NOT EXISTS (SELECT 1 FROM cc_notes WHERE case_key = ? AND note = ? AND created_at > datetime('now', '-1 day'))"
+  ).bind(row.claim_id, note, row.claim_id, note).run();
+  if (!ins.meta || !ins.meta.changes) return out;
+  await srAddEvent(env.DB, row.claim_id, { by: 'customer', kind: 'customer_again', note });
+  try {
+    const saved = await srUploadFiles(env, row.claim_id, files, { prefix: 'again' + Date.now() + '_', kind: 'again' });
+    if (saved.length) await srAppendFiles(env.DB, row.claim_id, saved);
+  } catch (e) { console.error('add to ticket: file store failed:', e.message); }
+  try {
+    await sendGmailMessage(env, {
+      to: CC_ORDER_EMAIL_TEST_MODE ? CC_ORDER_EMAIL_TEST_TO : SR_ALERT_EMAIL_TO,
+      subject: (CC_ORDER_EMAIL_TEST_MODE ? '[TEST] ' : '') + 'Customer wrote again · ' + row.claim_id + ' · ' + row.name + ' · ' + row.order_id,
+      text: ['The customer submitted the form again for an order that already has an open request.',
+        'No new request was made — the details were added to ' + row.claim_id + '.', '', note, '',
+        'https://naimuddin74667.github.io/Tomahawk/Customer-Care/Dashboard/'].join('\n'),
+      attachments: files.map((x, i) => ({ ...x, filename: row.claim_id + '_again_' + (i + 1) + '_' + x.filename }))
+    });
+  } catch (e) { console.error('add to ticket: team email failed:', e.message); }
+  return out;
+}
+async function srAppendFiles(DB, claimId, more) {
+  const cur = await DB.prepare('SELECT files_json FROM warranty_claims WHERE claim_id = ?').bind(claimId).first();
+  let list = []; try { list = JSON.parse((cur && cur.files_json) || '[]') || []; } catch (e) { list = []; }
+  await DB.prepare('UPDATE warranty_claims SET files_json = ? WHERE claim_id = ?').bind(JSON.stringify(list.concat(more)), claimId).run();
+}
+// Verify order found another open request → close the NV- one as duplicate and keep its
+// details (text + photos) on the other. Same storage paths, so no files are copied.
+async function srMergeInto(env, user, row, other) {
+  const c = await srCloseRequest(env, user, { claim_id: row.claim_id, reason: 'duplicate', note: 'merged into ' + other.claim_id });
+  if (!c.ok) return { ok: false, error: c.error };
+  await ensureCcNotes(env.DB);
+  const by = (user && user.username) || 'unknown';
+  const note = ('Merged from ' + row.claim_id + ' · ' + (row.issue_type || '') + ' · ' + (row.product || '') + ' · "' + (row.description || '') + '"').slice(0, 1000);
+  await env.DB.prepare('INSERT INTO cc_notes (case_key, note, by_user) VALUES (?, ?, ?)').bind(other.claim_id, note, by).run();
+  await srAddEvent(env.DB, other.claim_id, { by, kind: 'merged', note });
+  let files = []; try { files = JSON.parse(row.files_json || '[]') || []; } catch (e) { files = []; }
+  if (files.length) await srAppendFiles(env.DB, other.claim_id, files);
+  return { ok: true, merged: true, claim_id: other.claim_id };
+}
+// Booking guard: a second FOC part / replacement on the same customer order is blocked
+// (admin may override with allow_second). A replacement for a unit that came back to
+// us (linked_order_id) and a re-send after RTO are normal and pass.
+async function ccSecondOutward(DB, o, user) {
+  const isFree = /^(foc|replacement)$/i.test(String(o.job_type || '').trim());
+  if (!isFree || o.direction === 'reverse' || o.linked_order_id || o.resend_of || !o.market_order_id) return null;
+  const mid = cleanMarketOrderId(o.market_order_id), key = normOrderId(mid);
+  const hit = await DB.prepare(
+    "SELECT order_id, job_type, created_at FROM delhivery_orders WHERE COALESCE(direction, 'forward') = 'forward' AND delhivery_ok = 1 AND cancelled_at IS NULL " +
+    "AND COALESCE(track_stage, '') NOT IN ('Cancelled', 'RTO', 'RTO Delivered', 'Lost') AND LOWER(TRIM(job_type)) IN ('foc', 'replacement') AND market_order_id IN (?, ?, ?) ORDER BY id DESC LIMIT 1"
+  ).bind(mid, key, key.replace(/^OD/, '')).first();
+  if (!hit) return null;
+  const admin = !!user && user.role === 'admin';
+  if (admin && o.allow_second === true) return null;
+  return { ok: false, second_outward: true, can_override: admin, existing_order_id: hit.order_id,
+    error: 'Order ' + mid + ' already has a free ' + (/^foc$/i.test(hit.job_type) ? 'FOC part' : 'replacement') + ' going out: ' + hit.order_id +
+      ' (' + fmtDateIN(String(hit.created_at).slice(0, 10)) + ').' + (admin ? '' : ' Only an admin can send a second one.') };
+}
+
 async function submitWarrantyClaim(env, b, ip) {
   // Delivery issue (DRN-, 17-Nov-2026) — its own rules, same table. See submitDeliveryIssue.
   if (String(b.request_type || '').toUpperCase() === 'DRN') return submitDeliveryIssue(env, b, ip);
@@ -13484,16 +13603,9 @@ async function submitWarrantyClaim(env, b, ip) {
   await ensureServiceRequestCols(env.DB);
   const orderKey = normOrderId(f.order_id);
 
-  // One open claim per order — return the existing one instead of a duplicate.
-  const open = await env.DB.prepare(
-    "SELECT claim_id, phone FROM warranty_claims WHERE order_key = ? AND COALESCE(request_type, '') <> 'DRN' AND COALESCE(status, 'new') NOT IN ('closed','not_covered') AND created_at > datetime('now','-30 days') LIMIT 1"
-  ).bind(orderKey).first();
-  // Show the existing request ID only to the same customer (same mobile) — never reveal
-  // someone else's request to a person who just typed their order ID.
-  if (open) {
-    if (open.phone === f.phone) return { ok: true, existing: true, claim_id: open.claim_id };
-    throw claimErr('A request already exists for this order. If it is yours, track it on the Track Your Request page using the mobile number you gave then.');
-  }
+  // One open request per order, any type — add this to it instead of a new ID (21-Dec-2026)
+  const open = await srTicketFor(env.DB, orderKey, f.phone, f.platform, false);
+  if (open) return srAddToTicket(env, open, f, files);
 
   // Fetch our own order facts (never trust the browser for these).
   let w = { found: false };
@@ -13533,11 +13645,18 @@ async function submitWarrantyClaim(env, b, ip) {
   const claimId = await insertWithSerialId(env.DB, prefix, 'warranty_claims', 'claim_id', id => env.DB.prepare(
     `INSERT INTO warranty_claims (claim_id, order_id, order_key, platform, product, name, phone, email,
       issue_type, description, address, pincode, city, state, warranty_status, order_date, warranty_until, order_skus, file_count, ip)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).bind(
+    SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+    WHERE NOT EXISTS (SELECT 1 FROM warranty_claims WHERE order_key = ? AND phone = ? AND created_at > datetime('now', '-2 minutes') AND COALESCE(status, 'new') NOT IN ('closed','not_covered'))`).bind(
     id, f.order_id, orderKey, f.platform, f.product, f.name, f.phone, f.email || null,
     f.issue_type, f.description, f.address, f.pincode, f.city, f.state,
-    warrantyStatus, w.order_date || null, w.warranty_until || null, skus, files.length, ip
+    warrantyStatus, w.order_date || null, w.warranty_until || null, skus, files.length, ip,
+    orderKey, f.phone
   ));
+  if (!claimId) {   // sent twice at the same moment — the other one won
+    const twin = await srTicketFor(env.DB, orderKey, f.phone, f.platform, false);
+    if (twin) return srAddToTicket(env, twin, f, files);
+    throw claimErr('Please try again in a minute.');
+  }
 
   const v = x => x ? String(x) : '-';
   const to = CC_ORDER_EMAIL_TEST_MODE ? CC_ORDER_EMAIL_TEST_TO : SR_ALERT_EMAIL_TO;
@@ -13923,7 +14042,11 @@ async function submitDeliveryIssue(env, b, ip) {
   }
   const it = ord.items.find(x => x.line_id === f.line_id);
   if (!it) throw claimErr('That item is not on this order.');
-  if (it.state === 'reported') {
+  await ensureServiceRequestCols(env.DB);
+  const drnKey = normOrderId(ord.order_id), drnPlat = mp ? mp.platform : 'Website (Shopify)';
+  // One open request per order, any type (21-Dec-2026). Website orders were matched by mobile / email above.
+  const open = await srTicketFor(env.DB, drnKey, f.phone, drnPlat, !mp);
+  if (it.state === 'reported' && !open) {
     const ex = await env.DB.prepare('SELECT claim_id, phone FROM warranty_claims WHERE claim_id = ?').bind(it.drn).first();
     if (ex && ex.phone === f.phone) return { ok: true, existing: true, claim_id: it.drn };
     throw claimErr('This item has already been reported. Track it on the Track Your Request page with the mobile number you gave then.');
@@ -13942,7 +14065,7 @@ async function submitDeliveryIssue(env, b, ip) {
   if (DRN_VIDEO_ISSUES.includes(f.issue_type) && files.length === photos.length) throw claimErr('Please add a short video showing the issue.');
   if (files.reduce((n, x) => n + x.base64.length, 0) > CLAIM_MAX_BYTES) throw claimErr('Files are too large — please use a shorter video or fewer photos.');
 
-  await ensureServiceRequestCols(env.DB);
+  if (open) return srAddToTicket(env, open, { ...f, product: it.title }, files);
   const p = ord._private;
   const orderDate = String(ord.placed_at || '').slice(0, 10) || null;
   const until = orderDate ? warrantyFromDate(orderDate).until : null;
@@ -13953,12 +14076,19 @@ async function submitDeliveryIssue(env, b, ip) {
     `INSERT INTO warranty_claims (claim_id, order_id, order_key, platform, product, name, phone, email,
       issue_type, description, address, pincode, city, state, warranty_status, order_date, warranty_until, order_skus, file_count, ip,
       request_type, line_id, issue_detail, delivered_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).bind(
+    SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+    WHERE NOT EXISTS (SELECT 1 FROM warranty_claims WHERE order_key = ? AND phone = ? AND created_at > datetime('now', '-2 minutes') AND COALESCE(status, 'new') NOT IN ('closed','not_covered'))`).bind(
     id, ord.order_id, normOrderId(ord.order_id), mp ? mp.platform : 'Website (Shopify)', it.title, name, f.phone, email || null,
     f.issue_type, f.description, p.address, p.pincode, p.city, p.state,
     'Delivery issue', orderDate, until, sku, files.length, ip,
-    'DRN', it.line_id, f.issue_detail || null, it.delivered_at
+    'DRN', it.line_id, f.issue_detail || null, it.delivered_at,
+    drnKey, f.phone
   ));
+  if (!claimId) {   // sent twice at the same moment — the other one won
+    const twin = await srTicketFor(env.DB, drnKey, f.phone, drnPlat, !mp);
+    if (twin) return srAddToTicket(env, twin, { ...f, product: it.title }, files);
+    throw claimErr('Please try again in a minute.');
+  }
   const deliveredDay = String(it.delivered_at).slice(0, 10);
   await srAddEvent(env.DB, claimId, { by: 'customer', kind: 'note',
     note: 'Delivery issue · ' + f.issue_type + (f.issue_detail ? ' — ' + f.issue_detail : '') + ' · delivered ' + deliveredDay + (mp ? ' as per customer (' + mp.platform + ' order)' : '') + ' (' + it.days_since + ' day(s) before reporting)' + (!mp && DRN_LATE_OK[ord.order_id] ? ' · LATE — ' + DRN_LATE_OK[ord.order_id] : '') }, {});
@@ -14024,9 +14154,7 @@ async function srDrnToWrn(env, user, b) {
   if (!/^DRN-/.test(row.claim_id)) return { ok: false, error: 'Only DRN- requests can be converted' };
   if (['closed', 'not_covered'].includes(row.status)) return { ok: false, error: 'This request is closed' };
   if (row.case_id) return { ok: false, error: 'A shipment is already booked on this request (' + row.case_id + ')' };
-  const other = await env.DB.prepare(
-    "SELECT claim_id FROM warranty_claims WHERE order_key = ? AND claim_id <> ? AND COALESCE(request_type, '') <> 'DRN' AND COALESCE(status, 'new') NOT IN ('closed','not_covered') LIMIT 1"
-  ).bind(row.order_key, row.claim_id).first();
+  const other = (await srOpenTickets(env.DB, row.order_key, row.claim_id))[0];
   if (other) return { ok: false, error: 'This order already has an open request: ' + other.claim_id };
   const wd = row.order_date ? warrantyFromDate(row.order_date) : { under: true, until: row.warranty_until };
   const warrantyStatus = wd.under ? 'Under warranty' : 'Out of warranty';

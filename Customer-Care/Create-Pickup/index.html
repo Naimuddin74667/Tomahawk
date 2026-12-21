@@ -2815,6 +2815,11 @@ function initDelhiveryApp() {
         var isEkart = order.courier === 'Ekart';
         res = await callWorker(isEkart ? 'ekartCreateOrder' : 'delhiveryCreateOrder', { order: order });
         if (res.ok) break;
+        // Second free FOC / replacement on one customer order: admin may go ahead (21-Dec-2026)
+        if (res.second_outward) {
+          if (!res.can_override || order.allow_second || !confirm(res.error + '\n\nSend a second one anyway?')) break;
+          order.allow_second = true; continue;
+        }
         var pkg = res.response && res.response.packages && res.response.packages[0];
         var remarksArr = pkg && pkg.remarks ? [].concat(pkg.remarks) : [];
         if (isEkart) remarksArr = [res.error, res.response && (res.response.remark || res.response.message)];

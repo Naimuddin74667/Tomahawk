@@ -3217,7 +3217,7 @@ window.TMSku = (function () {
       // Reference (courier + AWB of the leg moving now) · Status · What's needed · TAT · Action
       var lg = liveLeg(c) || c.forward || c.reverse;
       tr.innerHTML =
-        '<td class="mono" title="' + esc(caseLegIds(c)) + '">' + esc(c.caseNo) + repeatChip(caseRequest(c)) + (c.attempt > 1 ? ' <span class="att-chip" title="Sent again after an RTO — attempt ' + c.attempt + '">&#8635;' + c.attempt + '</span>' : '') + stepsMini(computeSteps(c, caseRequest(c), null)) + '</td>' +
+        '<td class="mono" title="' + esc(caseLegIds(c)) + '">' + esc(c.caseNo) + repeatChip(caseRequest(c)) + againChip(caseRequest(c)) + (c.attempt > 1 ? ' <span class="att-chip" title="Sent again after an RTO — attempt ' + c.attempt + '">&#8635;' + c.attempt + '</span>' : '') + stepsMini(computeSteps(c, caseRequest(c), null)) + '</td>' +
         '<td class="name-cell" title="' + esc((c.customer || '') + (c.city ? ' · ' + c.city : '')) + '">' + esc(c.customer || '—') + '</td>' +
         '<td class="name-cell" title="' + esc(c.type) + '">' + esc(c.type) + '</td>' +
         '<td class="prod-cell" title="' + esc(c.product || '') + '">' + esc(c.product || '—') + '</td>' +
@@ -3405,7 +3405,16 @@ window.TMSku = (function () {
   // "Other courier" chip (forward only): the parcel is already booked with another
   // courier — we only save its name + AWB (otherCourierCreate). 15-Dec-2026
   var OTHER_COURIERS = ['Shadowfax', 'Speed Post', 'DTDC', 'Blue Dart', 'Professional', 'Other'];
-  function bookShipment(order) {
+  // Second free FOC / replacement on one customer order (21-Dec-2026): the worker stops it; an admin may go ahead.
+  async function bookShipment(order) {
+    var res = await bookShipmentOnce(order);
+    if (res && res.second_outward && res.can_override && confirm(res.error + '\n\nSend a second one anyway?')) {
+      order.allow_second = true;
+      res = await bookShipmentOnce(order);
+    }
+    return res;
+  }
+  function bookShipmentOnce(order) {
     var o = Object.assign({}, order), name = o._ocName === 'Other' ? o._ocOther : o._ocName, awb = o._ocAwb;
     delete o._ocName; delete o._ocOther; delete o._ocAwb;
     if (o.courier !== 'Other') return post(o.courier === 'Ekart' ? 'ekartCreateOrder' : 'delhiveryCreateOrder', { order: o });
@@ -5102,7 +5111,7 @@ window.TMSku = (function () {
   function noteGate() {
     var ctx = notesCtx;
     // a missed-call note alone doesn't count — nobody has spoken to the customer yet
-    var n = ctx ? (ctx.list || []).filter(function (x) { return x.kind !== 'call_try'; }).length + ctx.legacy.filter(function (e) { return e.kind === 'note' && e.by !== 'system' && e.note; }).length : 0;
+    var n = ctx ? (ctx.list || []).filter(function (x) { return x.kind !== 'call_try' && x.kind !== 'customer'; }).length + ctx.legacy.filter(function (e) { return e.kind === 'note' && e.by !== 'system' && e.note; }).length : 0;
     if (ctx && ctx.list !== null && n > 0) return true;
     var el = document.getElementById('cc-notes');
     if (el) {
@@ -5819,7 +5828,7 @@ window.TMSku = (function () {
   var REQ_ACT_LABEL = { ask_info: 'Ask for info / video', tip: 'Send a tip', quote: 'Repair quote', not_covered: 'Not covered', resolve: 'Resolved', note: 'Internal note',
     payment_link: 'Payment link sent', payment_received: 'Payment received', payment_void: 'Invoice voided', verified: 'Order verified', consent: 'Customer agreed to charges',
     invoice_request: 'Asked for invoice again', invoice_uploaded: 'Customer uploaded invoice',
-    media_request: 'Asked for photos / video again', media_uploaded: 'Customer uploaded photos / video', whatsapp: 'WhatsApp', closed: 'Closed', call_try: 'Call not connected', feedback: 'Customer feedback',
+    media_request: 'Asked for photos / video again', media_uploaded: 'Customer uploaded photos / video', whatsapp: 'WhatsApp', closed: 'Closed', call_try: 'Call not connected', customer_again: 'Customer submitted again', merged: 'Merged from another request', feedback: 'Customer feedback',
     handed_over: 'Customer collected', converted: 'Converted to warranty request',
     pickup_cancelled: 'Pickup cancelled by courier', rebooked: 'Pickup re-booked' };
   function canActReq() { return window.TM_ROLE === 'admin' || window.TM_ROLE === 'manager'; }
@@ -5951,6 +5960,17 @@ window.TMSku = (function () {
       ? ' <span class="badge b-red rep-chip" title="' + esc(tip) + '">&#9888; Repeat · High priority</span>'
       : ' <span class="badge b-gray rep-chip" title="' + esc(tip) + '">Repeat · Warranty used</span>';
   }
+  // Customer filled the form again (21-Dec-2026): added to this request, no new ID.
+  // Shows until the team adds a note or does anything on the request.
+  function againChip(r) {
+    var ev = (r && r.events) || [], i = ev.length - 1;
+    while (i >= 0 && ev[i].kind !== 'customer_again') i--;
+    if (i < 0 || ['closed', 'not_covered'].indexOf(r.status) !== -1) return '';
+    var n = r.last_note;
+    if (n && n.by !== 'customer' && Date.parse(n.at) >= Date.parse(ev[i].at)) return '';
+    if (ev.slice(i + 1).some(function (e) { return e.by !== 'customer' && e.by !== 'system'; })) return '';
+    return ' <span class="badge b-amber rep-chip" title="' + esc(ev[i].note || '') + '">Customer wrote again</span>';
+  }
   function renderRequests() {
     var chips = document.getElementById('req-chips');
     // Slim cards (04-Nov-2026): the 4 working filters, then Closed (greyed). No "All" card —
@@ -6001,7 +6021,7 @@ window.TMSku = (function () {
       var st = REQ_STATUS[r.status || 'new'] || [r.status, 'b-gray'];
       var cs = reqCaseStatus(r), wf = waitingFor(r);
       return '<tr class="case-row' + (isFreshReq(r) ? ' attn' : '') + '" data-id="' + esc(r.claim_id) + '">' +
-        '<td class="mono">' + esc(r.claim_id) + repeatChip(r) + (isMarketDRN(r) ? ' <span class="badge b-blue">' + esc(r.platform) + '</span>' : '') + '<div class="sub">' + esc(fmtWhen(r.created_at)) + (r.prev_claim_id ? ' · was ' + esc(r.prev_claim_id) : '') + '</div>' + stepsMini(computeSteps(reqCase(r), r, null)) + '</td>' +
+        '<td class="mono">' + esc(r.claim_id) + repeatChip(r) + againChip(r) + (isMarketDRN(r) ? ' <span class="badge b-blue">' + esc(r.platform) + '</span>' : '') + '<div class="sub">' + esc(fmtWhen(r.created_at)) + (r.prev_claim_id ? ' · was ' + esc(r.prev_claim_id) : '') + '</div>' + stepsMini(computeSteps(reqCase(r), r, null)) + '</td>' +
         '<td class="name-cell" title="' + esc(r.name) + '">' + esc(r.name) + '</td>' +
         '<td class="name-cell">' + esc(reqKindLabel(r)) + '</td>' +
         '<td class="prod-cell req-prod" title="' + esc(r.product) + '">' + esc(r.product) + '</td>' +
@@ -6399,7 +6419,7 @@ window.TMSku = (function () {
       chk.disabled = true; go.disabled = true; res.textContent = 'Checking…';
       try {
         var x = await post('ccClaimVerify', payload(true));
-        if (!x || !x.ok) { res.innerHTML = '<span style="color:var(--red)">' + esc((x && x.error) || 'failed') + '</span>'; return; }
+        if (!x || !x.ok) { res.innerHTML = '<span style="color:var(--red)">' + esc((x && x.error) || 'failed') + '</span>'; if (x && x.merge_into) offerMerge(x); return; }
         var p = x.preview, under = p.warranty_status === 'Under warranty';
         res.innerHTML = (p.found ? '✓ Order found in our records' : 'Using the purchase date from the invoice') +
           ' · bought ' + esc(p.order_date) + ' on ' + esc(p.platform) + (p.items ? ' · ' + esc(p.items) : '') +
@@ -6419,6 +6439,22 @@ window.TMSku = (function () {
       } catch (e) { res.innerHTML = '<span style="color:var(--red)">' + esc(e.message) + '</span>'; }
       finally { chk.disabled = false; }
     });
+    // Order already has an open request (21-Dec-2026) → move this one's details there and close it
+    function offerMerge(x) {
+      res.insertAdjacentHTML('beforeend', '<br>' + esc(x.merge_into + ' · ' + x.merge_name + (x.merge_same_phone ? ' · same mobile number' : ' · different mobile number — check it is the same customer')) +
+        '<br><button type="button" class="case-act" id="vf-merge" style="margin-top:6px">Merge into ' + esc(x.merge_into) + '</button>');
+      var mb = document.getElementById('vf-merge');
+      mb.addEventListener('click', async function () {
+        if (!confirm('Merge ' + r.claim_id + ' into ' + x.merge_into + '?\n\nIts message and photos move there, and ' + r.claim_id + ' is closed as a duplicate. The customer gets the closing WhatsApp.')) return;
+        mb.disabled = true; mb.textContent = 'Merging…';
+        try {
+          var pl = payload(false); pl.merge = true; pl.merge_into = x.merge_into;
+          var m = await post('ccClaimVerify', pl);
+          if (!m || !m.ok) throw new Error((m && m.error) || 'failed');
+          await loadRequests(); renderTiles(); renderRequests(); openRequest(m.claim_id);
+        } catch (e) { alert("Couldn't merge: " + e.message); mb.disabled = false; mb.textContent = 'Merge into ' + x.merge_into; }
+      });
+    }
     go.addEventListener('click', async function () {
       var ps = prodState();
       if (!ps.sku) { alert(TMSku.read(prodEl).error); return; }
