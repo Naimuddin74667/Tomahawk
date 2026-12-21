@@ -19,7 +19,7 @@ It is built for phones, since about 99% of use is on a phone. It has its own lig
 
 | Item | Value |
 |---|---|
-| Live app (owner / partner) | https://naimuddin74667.github.io/Tomahawk/Test/Car-Book/ |
+| Live app (owner / partner) | https://shikhar-cpu.github.io/Tomahawk/Test/Car-Book/ |
 | Driver screen | …/Test/Car-Book/driver.html (opens automatically after a driver logs in) |
 | Repo folder | `Naimuddin74667/Tomahawk` → `Test/Car-Book/` (temporary home) |
 | Backend | Cloudflare Worker `mns-enterprises` on a **separate** Cloudflare account (not Tomahawk's bullet.co.in account) |

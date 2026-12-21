@@ -458,7 +458,7 @@ const ROTP_LOCATIONS = ['VLDD', 'XDQP'];
 // WhatsApp carries only a link; the OTPs are shown on /Return-OTP/ which
 // opens only with the secret token in the link (new token on every send).
 const ROTP_TEMPLATE = 'return_handover_link';
-const ROTP_PAGE_URL = 'https://naimuddin74667.github.io/Tomahawk/Return-OTP/?k=';
+const ROTP_PAGE_URL = 'https://shikhar-cpu.github.io/Tomahawk/Return-OTP/?k=';
 const ROTP_DEFAULT_RECIPIENTS = '8411994164, 9373811820, 9029032385'; // WhatsApp recipients (14-Dec-2026) — each must be on the Meta test number's allowed list
 const ROTP_ERR_REPEAT_MS = 3 * 60 * 60 * 1000;   // repeat a "login expired" alert at most every 3 h
 
@@ -2452,7 +2452,7 @@ async function maybeAlert(env, bridgeId, displayName, reasonText) {
         from: env.HEALTH_ALERT_FROM || 'Tomahawk Health <onboarding@resend.dev>',
         to: env.HEALTH_ALERT_TO || 'naimuddin@bullet.co.in',
         subject: '\u26A0\uFE0F Tomahawk sync alert: ' + displayName,
-        text: reasonText + '\n\nCheck: https://naimuddin74667.github.io/Tomahawk/System-Health/'
+        text: reasonText + '\n\nCheck: https://shikhar-cpu.github.io/Tomahawk/System-Health/'
       })
     });
   } catch (e) {
@@ -9914,7 +9914,7 @@ async function sendForwardOrderEmail(env, row, pdfBase64, filename) {
     '',
     pdfBase64 ? 'The shipping label is attached.' : 'Label could not be attached — download it from Create Pickup → Recent orders.',
     '',
-    'https://naimuddin74667.github.io/Tomahawk/Customer-Care/Create-Pickup/'
+    'https://shikhar-cpu.github.io/Tomahawk/Customer-Care/Create-Pickup/'
   ].join('\n');
   await sendGmailMessage(env, {
     to, subject, text,
@@ -10501,7 +10501,7 @@ async function srAction(env, user, b) {
 // to 3 photos / PDFs on Customer-Care/Upload-Invoice/; the request goes back
 // to To review and the files show on it tagged "Invoice". Only the token's
 // SHA-256 is stored.
-// Live page on the website (SK, 30-Oct-2026). Backup copy: naimuddin74667.github.io/Tomahawk/Customer-Care/Upload-Invoice/
+// Live page on the website (SK, 30-Oct-2026). Backup copy: shikhar-cpu.github.io/Tomahawk/Customer-Care/Upload-Invoice/
 const CC_UPLOAD_INVOICE_URL = 'https://tomahawk.tools/pages/upload-invoice';
 const INVOICE_LINK_PLATFORMS_SKIP = ['Amazon', 'Flipkart', 'Website (Shopify)'];   // these verify by order ID
 const INV_MAX_FILES = 3, INV_MAX_B64 = 14 * 1024 * 1024;   // ~10 MB per file
@@ -13712,7 +13712,7 @@ async function srAddToTicket(env, row, f, files) {
       subject: (CC_ORDER_EMAIL_TEST_MODE ? '[TEST] ' : '') + 'Customer wrote again · ' + row.claim_id + ' · ' + row.name + ' · ' + row.order_id,
       text: ['The customer submitted the form again for an order that already has an open request.',
         'No new request was made — the details were added to ' + row.claim_id + '.', '', note, '',
-        'https://naimuddin74667.github.io/Tomahawk/Customer-Care/Dashboard/'].join('\n'),
+        'https://shikhar-cpu.github.io/Tomahawk/Customer-Care/Dashboard/'].join('\n'),
       attachments: files.map((x, i) => ({ ...x, filename: row.claim_id + '_again_' + (i + 1) + '_' + x.filename }))
     });
   } catch (e) { console.error('add to ticket: team email failed:', e.message); }
@@ -13875,7 +13875,7 @@ async function submitWarrantyClaim(env, b, ip) {
     'Description     : ' + f.description,
     '', 'Attachments: ' + photos.length + ' photo(s)' + (files.length > photos.length ? ' + 1 video' : '') + '.',
     '', 'Review it and act on it in the Customer Care Dashboard → New requests:',
-    'https://naimuddin74667.github.io/Tomahawk/Customer-Care/Dashboard/'
+    'https://shikhar-cpu.github.io/Tomahawk/Customer-Care/Dashboard/'
   ].join('\n');
   await sendGmailMessage(env, {
     to, replyTo: f.email || undefined,
@@ -14359,7 +14359,7 @@ async function submitDeliveryIssue(env, b, ip) {
     'Customer says   : ' + f.description, '',
     'Attachments: ' + photos.length + ' photo(s)' + (files.length > photos.length ? ' + 1 video' : '') + '.', '',
     'Review it in the Customer Care Dashboard → New requests → Delivery issues:',
-    'https://naimuddin74667.github.io/Tomahawk/Customer-Care/Dashboard/'
+    'https://shikhar-cpu.github.io/Tomahawk/Customer-Care/Dashboard/'
   ].join('\n');
   try {
     await sendGmailMessage(env, {
