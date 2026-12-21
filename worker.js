@@ -13914,9 +13914,15 @@ async function submitWarrantyClaim(env, b, ip) {
   } catch (e) { console.error('claim WhatsApp failed:', e.message); }
 
   // No-reply confirmation to the customer (best effort — never fails the claim).
-  if (f.email) {
+  // Self-help free battery/charger (website form tag, SK 21-Dec-2026): Care's connector books the part and sends
+  // ONE email with the request details + courier/AWB, so this one is skipped for those requests only.
+  const selfHelpFoc = /\[SELF-HELP FOC \| part=(battery|charger)\b/i.test(String(f.description || ''));
+  if (f.email && selfHelpFoc) {
+    await srAddEvent(env.DB, claimId, { by: 'system', kind: 'note', note: 'Confirmation email left to Care (self-help free part: one email with courier/AWB)' }, {}).catch(() => {});
+  } else if (f.email) {
     try {
-      const via = await srSendReceivedEmail(env, { claimId, name: f.name, email: f.email, product: f.product,
+      const via = await srSendReceivedEmail(env, { claimId, name: f.name, email: f.email,
+        product: (w.found && (w.items || []).map(it => it.name).filter(Boolean)[0]) || f.product,
         orderId: f.order_id, issue: f.issue_type, warrantyStatus, until: w.warranty_until });
       await srAddEvent(env.DB, claimId, { by: 'system', kind: 'note', note: 'Confirmation email sent to customer (' + via + ')' }, {});
     } catch (e) {
