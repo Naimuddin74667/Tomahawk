@@ -471,6 +471,11 @@ html[data-theme="light"] .bt-red   { color: #dc2626; }
 .ct-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 10px; }
 .ct-info { font-size: 12px; color: var(--text2); }
 .ct-row .case-act:disabled { cursor: not-allowed; }
+.cl-top { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.cl-top .case-act:disabled { cursor: not-allowed; }
+.cl-info { font-size: 13px; color: var(--text2); }
+.cl-list { margin-top: 8px; font-size: 13px; }
+.cl-list div { padding: 5px 0; border-top: 1px dashed var(--border); }
 .res-card { border: 1px solid var(--border); border-left: 3px solid var(--accent); border-radius: 10px; padding: 12px 14px; background: var(--surface2); }
 .res-text { font-weight: 600; white-space: pre-wrap; word-break: break-word; }
 .res-req { font-size: 10px; font-weight: 700; color: var(--accent); margin-left: 6px; letter-spacing: .04em; }
@@ -5013,11 +5018,12 @@ window.TMSku = (function () {
   //   the request History (kind 'note') are merged in. Open = list + add box;
   //   closed = folded to "Internal notes (n) · Show", no add box.
   var notesCtx = null;
-  function notesHtml() { return '<div id="cc-notes"></div>'; }
+  function notesHtml() { return '<div id="cc-calls"></div><div id="cc-notes"></div>'; }
   async function loadNotes(keys, legacy, closed, req) {
     keys = keys.filter(Boolean).filter(function (k, i, a) { return a.indexOf(k) === i; });
     var ctx = notesCtx = { keys: keys, legacy: legacy || [], closed: !!closed, list: null, req: req || null };   // req = open request → missed-call buttons
     drawNotes();
+    loadCalls(ctx);
     try {
       var res = await api('ccNotesList&keys=' + encodeURIComponent(keys.join(',')));
       if (notesCtx !== ctx) return;   // popup changed meanwhile
@@ -5059,6 +5065,78 @@ window.TMSku = (function () {
         if (notesCtx === ctx) { ctx.list = (ctx.list || []).concat([res.note]); drawNotes(); }
       } catch (e) { alert("Couldn't save the note: " + e.message); save.disabled = false; save.textContent = 'Add note'; }
     });
+  }
+
+  // ── Call customer (21-Dec-2026) ── worker ccCallStart / ccCallList (Exotel).
+  // Rings the Tomahawk phone first, then the customer. One phone = one call at a
+  // time. While a call is on, the popup checks every 5 seconds.
+  var CALL_RESULTS = { answered: 'Answered', not_received: 'Customer did not pick up', unreachable: 'Customer unreachable',
+    agent_missed: 'Tomahawk phone not picked up', ended: 'Ended before connecting', error: 'Call could not start' };
+  var callPoll = null;
+  function callAlive(ctx) { var el = document.getElementById('cc-calls'); return notesCtx === ctx && !!el && el.getClientRects().length > 0; }
+  async function loadCalls(ctx) {
+    clearTimeout(callPoll);
+    var had = !!(ctx.calls && ctx.calls.some(function (c) { return c.state === 'active'; }));
+    try {
+      var x = await api('ccCallList&keys=' + encodeURIComponent(ctx.keys.join(',')));
+      if (notesCtx !== ctx) return;
+      if (!x.ok) throw new Error(x.error || 'failed');
+      ctx.calls = x.calls || []; ctx.liveCall = x.active; ctx.callErr = '';
+    } catch (e) { if (notesCtx !== ctx) return; ctx.calls = ctx.calls || []; ctx.callErr = e.message; }
+    drawCalls();
+    if (had && !ctx.liveCall && !ctx.callErr) callEnded(ctx);
+    if (ctx.liveCall || (had && ctx.callErr)) callPoll = setTimeout(function () { if (callAlive(ctx)) loadCalls(ctx); }, 5000);
+  }
+  function drawCalls() {
+    var el = document.getElementById('cc-calls'), ctx = notesCtx;
+    if (!el || !ctx) return;
+    var list = ctx.calls || [], live = ctx.liveCall, mine = live && ctx.keys.indexOf(live.case_key) !== -1;
+    var can = !ctx.closed && canEditOrder();
+    if (!can && !list.length) { el.innerHTML = ''; return; }
+    var info = ctx.starting ? 'Starting the call…'
+      : mine ? 'Call in progress. Pick up the Tomahawk phone and stay on the line.'
+      : live ? 'Phone busy: ' + live.by + ' is on a call'
+      : ctx.callErr ? "Couldn't load calls (" + ctx.callErr + ')'
+      : 'Rings the Tomahawk phone first, then the customer';
+    el.innerHTML = '<div class="cm-sec"><div class="cm-sec-title">Calls' + (list.length ? ' (' + list.length + ')' : '') + '</div></div><div class="nt-card">' +
+      (can ? '<div class="cl-top"><button type="button" class="case-act primary" id="cl-go"' + (live || ctx.starting || !ctx.calls ? ' disabled' : '') + '>&#128222; Call customer</button><span class="cl-info">' + esc(info) + '</span></div>' : '') +
+      (list.length ? '<div class="cl-list">' + list.map(function (c) {
+        var t = c.state === 'active' ? 'In progress' : (CALL_RESULTS[c.result] || 'Ended');
+        var s = Number(c.talk_sec || 0);
+        return '<div>' + esc([fmtWhen(c.created_at), c.by, t + (s ? ' (' + Math.floor(s / 60) + 'm ' + (s % 60) + 's)' : '')].filter(Boolean).join(' · ')) + '</div>';
+      }).join('') + '</div>' : '') + '</div>';
+    var go = document.getElementById('cl-go');
+    if (go) go.addEventListener('click', function () { startCall(ctx); });
+  }
+  async function startCall(ctx) {
+    if (ctx.starting) return;
+    ctx.starting = true; drawCalls();
+    try {
+      var x = await post('ccCallStart', { case_key: ctx.keys[0], keys: ctx.keys });
+      if (!x.ok) throw new Error(x.error || 'failed');
+      ctx.calls = [x.call].concat(ctx.calls || []); ctx.liveCall = x.call;
+    } catch (e) { alert("Couldn't start the call: " + e.message); }
+    ctx.starting = false;
+    if (notesCtx === ctx) { drawCalls(); loadCalls(ctx); }
+  }
+  // Call over: a missed one may have been counted as a try, so refresh notes + tries
+  // without touching a half-typed note.
+  async function callEnded(ctx) {
+    var last = (ctx.calls || [])[0];
+    if (!last || (last.result !== 'not_received' && last.result !== 'unreachable')) return;
+    try {
+      var x = await api('ccNotesList&keys=' + encodeURIComponent(ctx.keys.join(',')));
+      if (ctx.req) {
+        await loadRequests();
+        var f = requests.filter(function (r) { return r.claim_id === ctx.req.claim_id; })[0];
+        if (f) { ctx.req.call_tries = f.call_tries; ctx.req.call_try_at = f.call_try_at; }
+        renderTiles(); renderRequests();
+      }
+      if (notesCtx !== ctx || !x.ok) return;
+      var box = document.getElementById('nt-box'), draft = box ? box.value : '';
+      ctx.list = x.notes || []; drawNotes();
+      box = document.getElementById('nt-box'); if (box) box.value = draft;
+    } catch (e) { /* next refresh shows it */ }
   }
 
   // ── Missed calls (21-Dec-2026) ── worker ccCallTry.

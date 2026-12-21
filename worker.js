@@ -2141,6 +2141,8 @@ const ACTION_TIERS = {
   // Internal notes on requests / cases (20-Nov-2026)
   ccNotesList: 'viewer_read', ccNoteAdd: 'manager_up',
   ccCallTry: 'manager_up', // Customer Care: call not received / unable to reach (21-Dec-2026)
+  // Exotel click-to-call (21-Dec-2026). exotelCallback is only a nudge: it never trusts what is posted (see exoRefresh)
+  ccCallStart: 'manager_up', ccCallList: 'viewer_read', exotelCallback: 'public',
   // Outward approval sheet (02-Dec-2026) — list un-approved forwards / tag them with an APR- no.
   ccApprovalPending: 'viewer_read', ccApprovalCreate: 'manager_up',
   // Analysis page approvals section + Dashboard reprint by APR no. (04-Dec-2026)
@@ -2212,7 +2214,7 @@ const ACTION_TIERS = {
 
 // Actions that need a valid session + role even when enforce_auth = '0'.
 // Only add actions whose frontend already sends X-Tomahawk-Session.
-const ALWAYS_GATED = new Set(['ccDeliveredDate', 'mailBotList', 'mailBotZohoOpen', 'mailBotThread', 'mailBotRefine', 'mailBotRedraft', 'mailBotLearn', 'mailBotLessons', 'mailBotLessonDelete', 'mailBotRate', 'mailBotTest', 'mailBotSend', 'mailBotTemplates', 'ccNotesList', 'ccNoteAdd', 'ccCallTry', 'ccApprovalPending', 'ccApprovalCreate', 'ccApprovalList', 'ccApprovalGet', 'ccApprovalDraftGet', 'ccApprovalDraftSave', 'ccApprovalDraftDelete', 'ccResolutionGet', 'ccResolutionSave', 'ccSlipPrints', 'ccSlipPrinted', 'otherCourierCreate', 'otherCourierUpdate', 'ccDrnToWrn', 'ccClaimsList', 'ccClaimGet', 'ccClaimFiles', 'ccClaimAction', 'ccInvoiceRequest', 'ccMediaRequest', 'ccCloseRequest', 'ccAnalyticsData',
+const ALWAYS_GATED = new Set(['ccDeliveredDate', 'mailBotList', 'mailBotZohoOpen', 'mailBotThread', 'mailBotRefine', 'mailBotRedraft', 'mailBotLearn', 'mailBotLessons', 'mailBotLessonDelete', 'mailBotRate', 'mailBotTest', 'mailBotSend', 'mailBotTemplates', 'ccNotesList', 'ccNoteAdd', 'ccCallTry', 'ccCallStart', 'ccCallList', 'ccApprovalPending', 'ccApprovalCreate', 'ccApprovalList', 'ccApprovalGet', 'ccApprovalDraftGet', 'ccApprovalDraftSave', 'ccApprovalDraftDelete', 'ccResolutionGet', 'ccResolutionSave', 'ccSlipPrints', 'ccSlipPrinted', 'otherCourierCreate', 'otherCourierUpdate', 'ccDrnToWrn', 'ccClaimsList', 'ccClaimGet', 'ccClaimFiles', 'ccClaimAction', 'ccInvoiceRequest', 'ccMediaRequest', 'ccCloseRequest', 'ccAnalyticsData',
   'ccPaymentInfo', 'ccPaymentCreate', 'ccPaymentGet', 'ccPaymentVoid', 'ccPaymentFinal', 'ccPaymentSkipRepair', 'ccPaymentWaive', 'ccLogisticsQuote', 'ccVersion',
   'shopShipList', 'shopShipRefresh', 'shopShipReceived', 'amzClaimList', 'amzClaimSet',
   'dsProducts', 'dsList', 'dsCreate', 'dsCancel', 'dsHandover',
@@ -4247,6 +4249,25 @@ export default {
         if (!user) return json({ ok: false, error: 'Please log in again' }, 401);
         try { const r = await srCallTry(env, user, body || {}); return json(r, r.ok ? 200 : 400); }
         catch (e) { console.error('ccCallTry:', e.message); return json({ ok: false, error: e.message }, 502); }
+      }
+      // ── Exotel click-to-call (21-Dec-2026) — see exoStartCall / exoRefresh ──
+      if (request.method === 'POST' && act === 'ccCallStart') {
+        const user = authResult.user || (await resolveSession(request, env.DB));
+        if (!user) return json({ ok: false, error: 'Please log in again' }, 401);
+        try { const r = await exoStartCall(env, user, body || {}, url.origin); return json(r, r.ok ? 200 : 400); }
+        catch (e) { console.error('ccCallStart:', e.message); return json({ ok: false, error: e.message }, 502); }
+      }
+      if (request.method === 'GET' && action === 'ccCallList') {
+        try { return json(await exoListCalls(env, url.searchParams.get('keys') || '')); }
+        catch (e) { console.error('ccCallList:', e.message); return json({ ok: false, error: e.message }, 502); }
+      }
+      if (request.method === 'POST' && action === 'exotelCallback') {
+        try {
+          await ensureCcCalls(env.DB);
+          const c = await env.DB.prepare("SELECT * FROM cc_calls WHERE call_sid = ? AND state = 'active'").bind(String((body && body.CallSid) || '').slice(0, 80)).first();
+          if (c) await exoRefresh(env, c);
+        } catch (e) { console.error('exotelCallback:', e.message); }
+        return json({ ok: true });
       }
       // ── Close a request with a reason (04-Nov-2026) — see srCloseRequest ──
       if (request.method === 'POST' && act === 'ccCloseRequest') {
@@ -10608,6 +10629,142 @@ async function srCallTry(env, user, b) {
   try { wa = await srSendWhatsAppFollowup(env, row, 'call_not_connected', {}, 'try' + n + ' ' + row.call_try_at, by); }
   catch (e) { wa = { sent: false, error: e.message }; }
   return { ...out, whatsapp: !!wa.sent, whatsapp_note: wa.sent ? '' : (wa.skipped || wa.error || '') };
+}
+
+// ── Exotel click-to-call (21-Dec-2026) ──
+// "Call customer" on a request / case: Exotel rings the Tomahawk phone first
+// (EXOTEL_AGENT_NUMBER), then the customer, who sees EXOTEL_CALLER_ID.
+// One phone → one call at a time (guarded INSERT below).
+// Customer didn't pick up → counted as try 1 / 2 through srCallTry (same 3-hour gap
+// and WhatsApp as the buttons). Try 3 is never automatic, because it closes the request.
+// Secrets: EXOTEL_API_KEY, EXOTEL_API_TOKEN, EXOTEL_ACCOUNT_SID. Calls are not recorded.
+const EXO_MAX_CALL_SEC = 1800, EXO_RING_SEC = 40;
+let ccCallsReady = null;
+function ensureCcCalls(DB) {
+  if (!ccCallsReady) ccCallsReady = (async function () {
+    await DB.prepare("CREATE TABLE IF NOT EXISTS cc_calls (id INTEGER PRIMARY KEY AUTOINCREMENT, case_key TEXT NOT NULL, call_sid TEXT, by_user TEXT, by_name TEXT, phone TEXT, state TEXT DEFAULT 'active', result TEXT, talk_sec INTEGER, detail TEXT, created_at TEXT DEFAULT (datetime('now')), ended_at TEXT)").run();
+    await DB.prepare('CREATE INDEX IF NOT EXISTS idx_cc_calls_key ON cc_calls (case_key)').run();
+    await DB.prepare('CREATE INDEX IF NOT EXISTS idx_cc_calls_state ON cc_calls (state)').run();
+  })().catch(function (e) { ccCallsReady = null; throw e; });
+  return ccCallsReady;
+}
+async function exoApi(env, method, path, form) {
+  if (!env.EXOTEL_API_KEY || !env.EXOTEL_API_TOKEN || !env.EXOTEL_ACCOUNT_SID)
+    throw new Error('Exotel is not connected yet: add EXOTEL_API_KEY, EXOTEL_API_TOKEN and EXOTEL_ACCOUNT_SID as secrets in Cloudflare');
+  const r = await fetch('https://' + (env.EXOTEL_HOST || 'api.exotel.com') + '/v1/Accounts/' + encodeURIComponent(String(env.EXOTEL_ACCOUNT_SID).trim()) + path, {
+    method, headers: { Authorization: 'Basic ' + btoa(String(env.EXOTEL_API_KEY).trim() + ':' + String(env.EXOTEL_API_TOKEN).trim()) }, body: form,
+    signal: AbortSignal.timeout(15000)
+  });
+  const txt = await r.text();
+  let j = {}; try { j = JSON.parse(txt); } catch (e) { /* not JSON */ }
+  if (!r.ok || !j.Call) {
+    const m = (j.RestException && j.RestException.Message) || txt.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 200);
+    throw new Error('Exotel ' + r.status + ': ' + (r.status === 401 ? 'wrong API key, token or account SID' : m || 'no answer'));
+  }
+  return j.Call;
+}
+// The customer's number always comes from our own records, never from the browser.
+async function exoCustomerPhone(DB, key) {
+  await ensureServiceRequestCols(DB);
+  const c = await DB.prepare('SELECT phone FROM warranty_claims WHERE claim_id = ?').bind(key).first();
+  let raw = c && c.phone;
+  if (!raw) {
+    await ensureDelhiveryTable(DB);
+    const o = await DB.prepare('SELECT payload_json FROM delhivery_orders WHERE order_id = ? OR claim_id = ? ORDER BY delhivery_ok DESC, id DESC LIMIT 1').bind(key, key).first();
+    try { const p = JSON.parse((o && o.payload_json) || '{}'), sh = (p.shipments || [])[0] || {}; raw = Array.isArray(sh.phone) ? sh.phone[0] : sh.phone; } catch (e) { /* none */ }
+  }
+  const d = String(raw || '').replace(/\D/g, '').slice(-10);
+  return /^[6-9]\d{9}$/.test(d) ? d : '';
+}
+// Exotel's leg statuses → our result. Leg 1 = Tomahawk phone, leg 2 = customer.
+function exoResult(call) {
+  const d = call.Details || {}, st = String(call.Status || '').toLowerCase();
+  const l1 = String(d.Leg1Status || '').toLowerCase(), l2 = String(d.Leg2Status || '').toLowerCase();
+  const talk = Number(d.ConversationDuration || 0);
+  if (!['completed', 'failed', 'busy', 'no-answer', 'canceled', 'cancelled'].includes(st)) return null;   // still going
+  if (talk > 0) return { result: 'answered', talk };
+  if (l1 && l1 !== 'completed') return { result: 'agent_missed', talk: 0 };
+  if (l1 === 'completed' && l2 === 'completed') return { result: 'answered', talk: 0 };
+  if (l1 === 'completed' && (l2 === 'no-answer' || l2 === 'busy')) return { result: 'not_received', talk: 0 };
+  if (l1 === 'completed' && l2 === 'failed') return { result: 'unreachable', talk: 0 };
+  return { result: 'ended', talk: 0, vague: !l1 };   // cut before the customer was tried, or legs not reported
+}
+// Asks Exotel how one active call is going; saves the result once it has ended.
+async function exoRefresh(env, c) {
+  const ageSec = (Date.now() - Date.parse(String(c.created_at).replace(' ', 'T') + 'Z')) / 1000;
+  let res = null, detail = '';
+  if (c.call_sid) {
+    try {
+      const call = await exoApi(env, 'GET', '/Calls/' + encodeURIComponent(c.call_sid) + '.json?details=true');
+      const d = call.Details || {};
+      detail = [call.Status, d.Leg1Status, d.Leg2Status].map(x => x || '-').join(' / ');
+      res = exoResult(call);
+      if (res && res.vague && ageSec < 120) res = null;   // leg details can come a little late
+    } catch (e) { detail = e.message; }
+  }
+  if (!res && ageSec > (c.call_sid ? EXO_MAX_CALL_SEC + 180 : 60)) res = { result: 'ended', talk: 0 };   // never hold the phone "busy" for ever
+  if (!res) return c;
+  // Guarded, so the callback and the open popup can't both count the same call
+  const row = await env.DB.prepare("UPDATE cc_calls SET state = 'done', result = ?, talk_sec = ?, detail = ?, ended_at = datetime('now') WHERE id = ? AND state = 'active' RETURNING *")
+    .bind(res.result, res.talk, detail.slice(0, 200), c.id).first();
+  if (!row) return (await env.DB.prepare('SELECT * FROM cc_calls WHERE id = ?').bind(c.id).first()) || c;
+  if (CALL_TRY_KINDS[row.result]) {
+    try {
+      const w = await env.DB.prepare('SELECT claim_id, call_tries FROM warranty_claims WHERE claim_id = ?').bind(row.case_key).first();
+      if (w && Number(w.call_tries || 0) < CALL_TRY_MAX - 1) await srCallTry(env, { username: row.by_user }, { claim_id: w.claim_id, kind: row.result });
+    } catch (e) { console.error('call try:', e.message); }
+  }
+  return row;
+}
+async function exoActive(env) {
+  const rows = (await env.DB.prepare("SELECT * FROM cc_calls WHERE state = 'active' ORDER BY id DESC LIMIT 5").all()).results || [];
+  let live = null;
+  for (const r of rows) { const x = await exoRefresh(env, r); if (x.state === 'active') live = live || x; }
+  return live;
+}
+const exoPublic = c => ({ id: c.id, case_key: c.case_key, by: c.by_name || c.by_user, state: c.state, result: c.result, talk_sec: c.talk_sec, created_at: c.created_at });
+// body: { case_key, keys: other IDs of the same case }
+async function exoStartCall(env, user, b, origin) {
+  await ensureCcCalls(env.DB);
+  const key = String(b.case_key || '').trim().slice(0, 60);
+  if (!key) return { ok: false, error: 'No request given' };
+  let phone = '';
+  for (const k of [key].concat(Array.isArray(b.keys) ? b.keys.slice(0, 5) : [])) { phone = await exoCustomerPhone(env.DB, String(k).slice(0, 60)); if (phone) break; }
+  if (!phone) return { ok: false, error: 'No valid mobile number on this request' };
+  const agent = String(env.EXOTEL_AGENT_NUMBER || '').replace(/\D/g, '').slice(-10);
+  if (!/^\d{10}$/.test(agent) || !env.EXOTEL_CALLER_ID) return { ok: false, error: 'Tomahawk phone / caller ID is not set' };
+  if (agent === phone) return { ok: false, error: "The customer's number is the Tomahawk phone itself" };
+  const busyMsg = x => 'Phone busy: ' + (x.by_name || x.by_user || 'someone') + ' is on a call (' + x.case_key + ')';
+  const live = await exoActive(env);
+  if (live) return { ok: false, busy: true, error: busyMsg(live) };
+  // One statement, so two people clicking together can't both ring the phone
+  const row = await env.DB.prepare(`INSERT INTO cc_calls (case_key, by_user, by_name, phone)
+      SELECT ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM cc_calls WHERE state = 'active') RETURNING *`)
+    .bind(key, user.username || 'unknown', user.display_name || user.username || '', phone).first();
+  if (!row) return { ok: false, busy: true, error: 'Phone busy: someone else just started a call' };
+  try {
+    const f = new URLSearchParams();
+    f.set('From', '+91' + agent); f.set('To', '+91' + phone); f.set('CallerId', String(env.EXOTEL_CALLER_ID));
+    f.set('CallType', 'trans'); f.set('TimeLimit', String(EXO_MAX_CALL_SEC)); f.set('TimeOut', String(EXO_RING_SEC));
+    f.set('CustomField', key);
+    f.set('StatusCallback', origin + '/?action=exotelCallback');
+    f.set('StatusCallbackEvents[0]', 'terminal'); f.set('StatusCallbackContentType', 'application/json');
+    const call = await exoApi(env, 'POST', '/Calls/connect.json', f);
+    if (!call.Sid) throw new Error('Exotel gave no call ID');
+    const saved = await env.DB.prepare('UPDATE cc_calls SET call_sid = ? WHERE id = ? RETURNING *').bind(call.Sid, row.id).first();
+    return { ok: true, call: exoPublic(saved || row) };
+  } catch (e) {
+    await env.DB.prepare("UPDATE cc_calls SET state = 'done', result = 'error', detail = ?, ended_at = datetime('now') WHERE id = ?").bind(String(e.message).slice(0, 200), row.id).run();
+    return { ok: false, error: e.message };
+  }
+}
+// Calls on one request / case + who is on the phone right now (any request).
+async function exoListCalls(env, keysText) {
+  await ensureCcCalls(env.DB);
+  const keys = String(keysText).split(',').map(k => k.trim()).filter(Boolean).slice(0, 5);
+  const live = await exoActive(env);
+  const calls = keys.length ? ((await env.DB.prepare('SELECT * FROM cc_calls WHERE case_key IN (' + keys.map(() => '?').join(',') + ') ORDER BY id DESC LIMIT 20').bind(...keys).all()).results || []) : [];
+  return { ok: true, calls: calls.map(exoPublic), active: live ? exoPublic(live) : null };
 }
 
 // ── Close request (04-Nov-2026) ──
