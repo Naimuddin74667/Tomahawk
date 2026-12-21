@@ -2357,6 +2357,8 @@ const ensureAuthTables = onceEnsure('ensureAuthTables', async function ensureAut
   try { await DB.prepare(`ALTER TABLE tm_users ADD COLUMN allowed_apps TEXT DEFAULT NULL`).run(); } catch (e) { /* column already exists */ }
   // Migration: optional email per user (shown/edited on the Manage Users page).
   try { await DB.prepare(`ALTER TABLE tm_users ADD COLUMN email TEXT DEFAULT ''`).run(); } catch (e) { /* column already exists */ }
+  // Migration (21-Dec-2026): optional mobile per user — "Call customer" rings this phone (see exoStartCall).
+  try { await DB.prepare(`ALTER TABLE tm_users ADD COLUMN phone TEXT DEFAULT ''`).run(); } catch (e) { /* column already exists */ }
   const adminExists = await DB.prepare("SELECT id FROM tm_users WHERE username = 'admin'").first();
   if (!adminExists) {
     const salt = genSalt();
@@ -4258,7 +4260,7 @@ export default {
         catch (e) { console.error('ccCallStart:', e.message); return json({ ok: false, error: e.message }, 502); }
       }
       if (request.method === 'GET' && action === 'ccCallList') {
-        try { return json(await exoListCalls(env, url.searchParams.get('keys') || '')); }
+        try { const user = authResult.user || (await resolveSession(request, env.DB)); return json(await exoListCalls(env, url.searchParams.get('keys') || '', user)); }
         catch (e) { console.error('ccCallList:', e.message); return json({ ok: false, error: e.message }, 502); }
       }
       if (request.method === 'POST' && action === 'exotelCallback') {
@@ -4430,7 +4432,7 @@ export default {
       // ── ADMIN — user management (always gated, see checkAuth) ────
       if (request.method === 'POST' && act === 'adminListUsers') {
         const rows = await env.DB.prepare(
-          'SELECT id, username, role, display_name, email, active, allowed_apps, created_at FROM tm_users ORDER BY username ASC'
+          'SELECT id, username, role, display_name, email, phone, active, allowed_apps, created_at FROM tm_users ORDER BY username ASC'
         ).all();
         const users = (rows.results || []).map(u => ({
           ...u,
@@ -4465,8 +4467,14 @@ export default {
         }
       }
       if (request.method === 'POST' && act === 'adminUpdateUser') {
-        const { id, role, display_name, active, allowed_apps, username, email } = body;
+        const { id, role, display_name, active, allowed_apps, username, email, phone } = body;
         if (!id) return json({ ok: false, error: 'id required' });
+        // Optional phone change (21-Dec-2026) — '' clears it; undefined leaves it alone.
+        let newPhone = null;
+        if (phone != null) {
+          newPhone = String(phone).replace(/\D/g, '').slice(-10);
+          if (newPhone && !/^[6-9]\d{9}$/.test(newPhone)) return json({ ok: false, error: 'Phone must be a 10-digit mobile number' });
+        }
 
         // Optional username change — same normalisation as adminCreateUser,
         // and refuse if another account already has it (username is UNIQUE).
@@ -4503,9 +4511,10 @@ export default {
             display_name = COALESCE(?, display_name),
             active = COALESCE(?, active),
             username = COALESCE(?, username),
-            email = COALESCE(?, email)
+            email = COALESCE(?, email),
+            phone = COALESCE(?, phone)
           WHERE id = ?
-        `).bind(actualRole, display_name != null ? display_name : null, active != null ? (active ? 1 : 0) : null, newUsername, newEmail, id).run();
+        `).bind(actualRole, display_name != null ? display_name : null, active != null ? (active ? 1 : 0) : null, newUsername, newEmail, newPhone, id).run();
 
         if (appsJsonToSet !== undefined) {
           await env.DB.prepare('UPDATE tm_users SET allowed_apps = ? WHERE id = ?').bind(appsJsonToSet, id).run();
@@ -10637,7 +10646,8 @@ async function srCallTry(env, user, b) {
 // One phone → one call at a time (guarded INSERT below).
 // Customer didn't pick up → counted as try 1 / 2 through srCallTry (same 3-hour gap
 // and WhatsApp as the buttons). Try 3 is never automatic, because it closes the request.
-// Secrets: EXOTEL_API_KEY, EXOTEL_API_TOKEN, EXOTEL_ACCOUNT_SID. Calls are not recorded.
+// Secrets: EXOTEL_API_KEY, EXOTEL_API_TOKEN, EXOTEL_ACCOUNT_SID. Calls are recorded (21-Dec-2026): cc_calls.recording_url.
+// 21-Dec-2026: rings the phone of whoever clicked (tm_users.phone) when set, else EXOTEL_AGENT_NUMBER; one call per phone.
 const EXO_MAX_CALL_SEC = 1800, EXO_RING_SEC = 40;
 let ccCallsReady = null;
 function ensureCcCalls(DB) {
@@ -10645,6 +10655,10 @@ function ensureCcCalls(DB) {
     await DB.prepare("CREATE TABLE IF NOT EXISTS cc_calls (id INTEGER PRIMARY KEY AUTOINCREMENT, case_key TEXT NOT NULL, call_sid TEXT, by_user TEXT, by_name TEXT, phone TEXT, state TEXT DEFAULT 'active', result TEXT, talk_sec INTEGER, detail TEXT, created_at TEXT DEFAULT (datetime('now')), ended_at TEXT)").run();
     await DB.prepare('CREATE INDEX IF NOT EXISTS idx_cc_calls_key ON cc_calls (case_key)').run();
     await DB.prepare('CREATE INDEX IF NOT EXISTS idx_cc_calls_state ON cc_calls (state)').run();
+    // 21-Dec-2026: agent = the phone that was rung (one call per phone); recording_url from Exotel once the call ends
+    for (const col of ['agent TEXT', 'recording_url TEXT']) {
+      try { await DB.prepare('ALTER TABLE cc_calls ADD COLUMN ' + col).run(); } catch (e) { /* column already exists */ }
+    }
   })().catch(function (e) { ccCallsReady = null; throw e; });
   return ccCallsReady;
 }
@@ -10699,14 +10713,15 @@ async function exoRefresh(env, c) {
       const d = call.Details || {};
       detail = [call.Status, d.Leg1Status, d.Leg2Status].map(x => x || '-').join(' / ');
       res = exoResult(call);
+      if (res && call.RecordingUrl) res.recording = String(call.RecordingUrl).slice(0, 500);
       if (res && res.vague && ageSec < 120) res = null;   // leg details can come a little late
     } catch (e) { detail = e.message; }
   }
   if (!res && ageSec > (c.call_sid ? EXO_MAX_CALL_SEC + 180 : 60)) res = { result: 'ended', talk: 0 };   // never hold the phone "busy" for ever
   if (!res) return c;
   // Guarded, so the callback and the open popup can't both count the same call
-  const row = await env.DB.prepare("UPDATE cc_calls SET state = 'done', result = ?, talk_sec = ?, detail = ?, ended_at = datetime('now') WHERE id = ? AND state = 'active' RETURNING *")
-    .bind(res.result, res.talk, detail.slice(0, 200), c.id).first();
+  const row = await env.DB.prepare("UPDATE cc_calls SET state = 'done', result = ?, talk_sec = ?, detail = ?, recording_url = ?, ended_at = datetime('now') WHERE id = ? AND state = 'active' RETURNING *")
+    .bind(res.result, res.talk, detail.slice(0, 200), res.recording || null, c.id).first();
   if (!row) return (await env.DB.prepare('SELECT * FROM cc_calls WHERE id = ?').bind(c.id).first()) || c;
   if (CALL_TRY_KINDS[row.result]) {
     try {
@@ -10716,13 +10731,30 @@ async function exoRefresh(env, c) {
   }
   return row;
 }
-async function exoActive(env) {
-  const rows = (await env.DB.prepare("SELECT * FROM cc_calls WHERE state = 'active' ORDER BY id DESC LIMIT 5").all()).results || [];
+// agent given → only calls on that phone (a call saved before 21-Dec-2026 has no agent: it was the Tomahawk phone)
+async function exoActive(env, agent, defaultAgent) {
+  const rows = agent
+    ? ((await env.DB.prepare("SELECT * FROM cc_calls WHERE state = 'active' AND COALESCE(agent, ?) = ? ORDER BY id DESC LIMIT 5").bind(defaultAgent || '', agent).all()).results || [])
+    : ((await env.DB.prepare("SELECT * FROM cc_calls WHERE state = 'active' ORDER BY id DESC LIMIT 5").all()).results || []);
   let live = null;
   for (const r of rows) { const x = await exoRefresh(env, r); if (x.state === 'active') live = live || x; }
   return live;
 }
 const exoPublic = c => ({ id: c.id, case_key: c.case_key, by: c.by_name || c.by_user, state: c.state, result: c.result, talk_sec: c.talk_sec, created_at: c.created_at });
+// The phone Exotel rings first for this user: their own (tm_users.phone) if saved, else the Tomahawk phone.
+async function exoAgentFor(env, user) {
+  const defaultAgent = String(env.EXOTEL_AGENT_NUMBER || '').replace(/\D/g, '').slice(-10);
+  let own = '';
+  if (user && user.username) {
+    try {
+      await ensureAuthTables(env.DB);
+      const u = await env.DB.prepare('SELECT phone FROM tm_users WHERE username = ?').bind(String(user.username)).first();
+      own = String((u && u.phone) || '').replace(/\D/g, '').slice(-10);
+    } catch (e) { console.error('call: own phone:', e.message); }
+  }
+  own = /^[6-9]\d{9}$/.test(own) ? own : '';
+  return { agent: own || defaultAgent, defaultAgent, own };
+}
 // body: { case_key, keys: other IDs of the same case }
 async function exoStartCall(env, user, b, origin) {
   await ensureCcCalls(env.DB);
@@ -10731,22 +10763,24 @@ async function exoStartCall(env, user, b, origin) {
   let phone = '';
   for (const k of [key].concat(Array.isArray(b.keys) ? b.keys.slice(0, 5) : [])) { phone = await exoCustomerPhone(env.DB, String(k).slice(0, 60)); if (phone) break; }
   if (!phone) return { ok: false, error: 'No valid mobile number on this request' };
-  const agent = String(env.EXOTEL_AGENT_NUMBER || '').replace(/\D/g, '').slice(-10);
+  // 21-Dec-2026: ring the phone of whoever clicked (Manage Users → Phone); no phone saved → the Tomahawk phone, as before
+  const { agent, defaultAgent, own } = await exoAgentFor(env, user);
   if (!/^\d{10}$/.test(agent) || !env.EXOTEL_CALLER_ID) return { ok: false, error: 'Tomahawk phone / caller ID is not set' };
-  if (agent === phone) return { ok: false, error: "The customer's number is the Tomahawk phone itself" };
+  if (agent === phone) return { ok: false, error: agent === own ? "The customer's number is your own phone" : "The customer's number is the Tomahawk phone itself" };
   const busyMsg = x => 'Phone busy: ' + (x.by_name || x.by_user || 'someone') + ' is on a call (' + x.case_key + ')';
-  const live = await exoActive(env);
+  const live = await exoActive(env, agent, defaultAgent);
   if (live) return { ok: false, busy: true, error: busyMsg(live) };
-  // One statement, so two people clicking together can't both ring the phone
-  const row = await env.DB.prepare(`INSERT INTO cc_calls (case_key, by_user, by_name, phone)
-      SELECT ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM cc_calls WHERE state = 'active') RETURNING *`)
-    .bind(key, user.username || 'unknown', user.display_name || user.username || '', phone).first();
-  if (!row) return { ok: false, busy: true, error: 'Phone busy: someone else just started a call' };
+  // One statement, so two clicks together can't both ring the same phone
+  const row = await env.DB.prepare(`INSERT INTO cc_calls (case_key, by_user, by_name, phone, agent)
+      SELECT ?, ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM cc_calls WHERE state = 'active' AND COALESCE(agent, ?) = ?) RETURNING *`)
+    .bind(key, user.username || 'unknown', user.display_name || user.username || '', phone, agent, defaultAgent, agent).first();
+  if (!row) return { ok: false, busy: true, error: 'Phone busy: someone else just started a call on this phone' };
   try {
     const f = new URLSearchParams();
     f.set('From', '+91' + agent); f.set('To', '+91' + phone); f.set('CallerId', String(env.EXOTEL_CALLER_ID));
     f.set('CallType', 'trans'); f.set('TimeLimit', String(EXO_MAX_CALL_SEC)); f.set('TimeOut', String(EXO_RING_SEC));
     f.set('CustomField', key);
+    f.set('Record', 'true');   // 21-Dec-2026: recorded, for the transcript on the case
     f.set('StatusCallback', origin + '/?action=exotelCallback');
     f.set('StatusCallbackEvents[0]', 'terminal'); f.set('StatusCallbackContentType', 'application/json');
     const call = await exoApi(env, 'POST', '/Calls/connect.json', f);
@@ -10759,10 +10793,11 @@ async function exoStartCall(env, user, b, origin) {
   }
 }
 // Calls on one request / case + who is on the phone right now (any request).
-async function exoListCalls(env, keysText) {
+async function exoListCalls(env, keysText, user) {
   await ensureCcCalls(env.DB);
   const keys = String(keysText).split(',').map(k => k.trim()).filter(Boolean).slice(0, 5);
-  const live = await exoActive(env);
+  const ph = await exoAgentFor(env, user);   // 21-Dec-2026: busy = this viewer's phone only
+  const live = await exoActive(env, ph.agent, ph.defaultAgent);
   const calls = keys.length ? ((await env.DB.prepare('SELECT * FROM cc_calls WHERE case_key IN (' + keys.map(() => '?').join(',') + ') ORDER BY id DESC LIMIT 20').bind(...keys).all()).results || []) : [];
   return { ok: true, calls: calls.map(exoPublic), active: live ? exoPublic(live) : null };
 }
