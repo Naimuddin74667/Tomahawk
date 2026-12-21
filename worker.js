@@ -1870,6 +1870,7 @@ function parseCSVRow(row) {
 const ACTION_TIERS = {
   // — Public: no session needed —
   ping: 'public', login: 'public', logout: 'public', authStatus: 'public',
+  ssoLogin: 'public', // team.tomahawk.tools single login — signed one-time note, checked in ssoVerify (SK 21-Dec-2026)
   returnOtpSave: 'public', // Return OTP Watcher extension — checked by X-Otp-Key == env.ROTP_KEY inside the handler (12-Dec-2026)
   returnOtpToday: 'public', // OTPs + log — needs X-Otp-Key (checked in handler)
   returnOtpView: 'public', // /Return-OTP/ page from the WhatsApp link — needs the secret token k (checked in handler)
@@ -2302,6 +2303,41 @@ function randomHex(bytes) {
 }
 function genSalt() { return randomHex(16); }
 function genToken() { return randomHex(32); }
+// ── Single login from team.tomahawk.tools (SK 21-Dec-2026: "one place to log in") ──
+// The team site (customer-care/care/tomahawk_sso.py) signs a 60-second, one-time note {u, exp, n}
+// for a team login it has already checked. Only the PUBLIC half of its P-256 key is here; the private
+// half never leaves that server, so nobody can forge a note from this (public) code.
+const SSO_PUBLIC_JWK = {"kty": "EC", "crv": "P-256", "x": "CHb7KMOOog-duvSeNQW9C2_VzFHPpMUWqCxwNnwCcNU", "y": "lDKo7Ta_sfJdX5-2v7So0N2CgrRTpjClTgxrjKYvUrk", "ext": true};
+const SSO_MAX_AGE_S = 120;
+function ssoB64(str) {
+  str = String(str).replace(/-/g, '+').replace(/_/g, '/');
+  while (str.length % 4) str += '=';
+  const bin = atob(str); const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+// Returns the tm_users name the note is for, or null (bad signature, expired, reused, malformed).
+async function ssoVerify(DB, note) {
+  const parts = String(note || '').split('.');
+  if (parts.length !== 2 || parts[0].length > 400) return null;
+  let claims;
+  try {
+    const key = await crypto.subtle.importKey('jwk', SSO_PUBLIC_JWK, { name: 'ECDSA', namedCurve: 'P-256' }, false, ['verify']);
+    const ok = await crypto.subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, key, ssoB64(parts[1]), new TextEncoder().encode(parts[0]));
+    if (!ok) return null;
+    claims = JSON.parse(new TextDecoder().decode(ssoB64(parts[0])));
+  } catch (e) { return null; }
+  const now = Math.floor(Date.now() / 1000);
+  if (!claims || typeof claims.u !== 'string' || typeof claims.n !== 'string' || !/^[0-9a-f]{32}$/.test(claims.n)) return null;
+  if (!(claims.exp >= now) || claims.exp - now > SSO_MAX_AGE_S) return null;
+  await DB.prepare('CREATE TABLE IF NOT EXISTS tm_sso_used (n TEXT PRIMARY KEY, at TEXT)').run();
+  try {
+    await DB.prepare('INSERT INTO tm_sso_used (n, at) VALUES (?, ?)').bind(claims.n, new Date().toISOString()).run();
+  } catch (e) { return null; } // already used once
+  await DB.prepare("DELETE FROM tm_sso_used WHERE at < ?").bind(new Date(Date.now() - 86400000).toISOString()).run();
+  return claims.u.toLowerCase().trim();
+}
+
 async function hashPassword(password, salt) {
   let h = salt + ':' + password;
   for (let i = 0; i < 1000; i++) h = await sha256Hex(h);
@@ -3513,6 +3549,18 @@ export default {
         if (hash !== u.password_hash) return json({ ok: false, error: 'Invalid credentials' });
         const token = genToken();
         const expires = new Date(Date.now() + 14 * 24 * 60 * 60 * 1000).toISOString();
+        await env.DB.prepare('INSERT INTO tm_sessions (token, user_id, role, expires_at) VALUES (?, ?, ?, ?)')
+          .bind(token, u.id, u.role, expires).run();
+        return json({ ok: true, token, user: { username: u.username, role: u.role, display_name: u.display_name, allowedApps: u.allowed_apps ? JSON.parse(u.allowed_apps) : null } });
+      }
+
+      if (request.method === 'POST' && act === 'ssoLogin') {
+        const who = await ssoVerify(env.DB, (body || {}).note);
+        if (!who) return json({ ok: false, error: 'Single login refused' });
+        const u = await env.DB.prepare('SELECT * FROM tm_users WHERE username = ?').bind(who).first();
+        if (!u || !u.active) return json({ ok: false, error: 'No active Tomahawk login for this person' });
+        const token = genToken();
+        const expires = new Date(Date.now() + 12 * 60 * 60 * 1000).toISOString(); // 12 h: SSO sessions follow the team login closely (review fix)
         await env.DB.prepare('INSERT INTO tm_sessions (token, user_id, role, expires_at) VALUES (?, ?, ?, ?)')
           .bind(token, u.id, u.role, expires).run();
         return json({ ok: true, token, user: { username: u.username, role: u.role, display_name: u.display_name, allowedApps: u.allowed_apps ? JSON.parse(u.allowed_apps) : null } });

@@ -910,7 +910,7 @@ html .site-header { background: var(--tmh-bg); }
 (function () {
   try {
     var s = JSON.parse(localStorage.getItem('tm_session_v1') || 'null');
-    if (s && s.token) document.getElementById('auth-gate').hidden = true;
+    if ((s && s.token) || location.hostname === 'team.tomahawk.tools') document.getElementById('auth-gate').hidden = true;
   } catch (e) {}
 })();
 </script>
@@ -1694,8 +1694,43 @@ html .site-header { background: var(--tmh-bg); }
     if (refreshSkuBtn) refreshSkuBtn.hidden = true;
   }
 
+  // Single login (SK 21-Dec-2026: "one place to log in"). On team.tomahawk.tools the team login has
+  // already been checked by our server; /Tomahawk/_sso hands back a signed one-time note for this
+  // person, and the Worker turns it into a normal session. Anywhere else (or if anything fails),
+  // nothing changes and the usual login form is shown.
+  // Shared phones (TA C2 fix 1): a session this made is marked sso:true. If the team login now in use
+  // gets no note (logged out, or a login with no Tomahawk name), that old session is signed out, so the
+  // next person never works as the last one. Sessions from the password form are left alone.
+  async function dropSession(session) {
+    try { await api('logout', { method: 'POST', body: {} }); } catch (e) {}
+    clearSession();
+    return null;
+  }
+  async function trySso(session) {
+    if (location.hostname !== 'team.tomahawk.tools') return session;
+    let n = null;
+    try {
+      const r = await fetch('/Tomahawk/_sso', { credentials: 'same-origin', cache: 'no-store' });
+      if (r.ok) n = await r.json();
+      else if (r.status !== 401 && r.status !== 404) return session;   // our service is down (502 etc.): change nothing
+    } catch (e) { return session; }        // network trouble: change nothing
+    if (!n || !n.ok || !n.a) return (session && session.sso) ? dropSession(session) : session;
+    // On the team site you are always yourself: any stored session for another name (SSO or password form) is
+    // signed out first (review fix: shared phones). For another account, use the GitHub address.
+    if (session && session.token && session.username === n.u) return session;
+    try {
+      if (session && session.token) await dropSession(session);   // a session of a different person: sign it out first
+      const res = await api('ssoLogin', { method: 'POST', body: { note: n.a } });
+      if (!res.ok || !res.token) return null;
+      const s = { token: res.token, username: res.user.username, role: res.user.role, display_name: res.user.display_name, allowedApps: res.user.allowedApps || null, sso: true };
+      setSession(s);
+      try { sessionStorage.removeItem('tm_default_app_done'); } catch (e) {}
+      return s;
+    } catch (e) { return null; }
+  }
+
   async function init() {
-    const session = getSession();
+    const session = await trySso(getSession());
     if (!session || !session.token) { showGate(); return; }
 
     // Optimistic: the tiny inline script earlier already hid the gate for
@@ -1709,12 +1744,13 @@ html .site-header { background: var(--tmh-bg); }
     // session just gets its cached fields refreshed silently.
     const res = await api('validateSession');
     if (res.ok && res.user) {
-      setSession({ token: session.token, username: res.user.username, role: res.user.role, display_name: res.user.display_name, allowedApps: res.user.allowedApps || null });
+      setSession({ sso: !!session.sso, token: session.token, username: res.user.username, role: res.user.role, display_name: res.user.display_name, allowedApps: res.user.allowedApps || null });
       showApp(res.user);
       goToDefaultApp(res.user);
     } else {
       clearSession();
-      showGate();
+      const again = await trySso(null);
+      if (again) { showApp(again); goToDefaultApp(again); } else { showGate(); }
     }
   }
 
@@ -1783,6 +1819,7 @@ html .site-header { background: var(--tmh-bg); }
     try { await api('logout', { method: 'POST', body: {} }); } catch (e) {}
     try { sessionStorage.removeItem('tm_default_app_done'); } catch (e) {}
     clearSession();
+    if (location.hostname === 'team.tomahawk.tools') { location.href = '/logout'; return; }
     location.reload();
   });
 
