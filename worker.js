@@ -9092,9 +9092,10 @@ async function backfillOrderClaimIds(DB) {
     await ensureServiceRequestCols(DB);
     await DB.batch([
       DB.prepare("UPDATE delhivery_orders SET claim_id = (SELECT w.claim_id FROM warranty_claims w WHERE w.case_id = delhivery_orders.order_id LIMIT 1) " +
-                 "WHERE claim_id IS NULL AND order_id IN (SELECT case_id FROM warranty_claims WHERE case_id IS NOT NULL)"),
+                 "WHERE claim_id IS NULL AND EXISTS (SELECT 1 FROM warranty_claims w WHERE w.case_id = delhivery_orders.order_id AND w.claim_id IS NOT NULL)"),
       DB.prepare("UPDATE delhivery_orders SET claim_id = (SELECT r.claim_id FROM delhivery_orders r WHERE r.order_id = delhivery_orders.linked_order_id AND r.direction = 'reverse' AND r.claim_id IS NOT NULL LIMIT 1) " +
-                 "WHERE claim_id IS NULL AND COALESCE(direction, 'forward') = 'forward' AND linked_order_id IS NOT NULL")
+                 "WHERE claim_id IS NULL AND COALESCE(direction, 'forward') = 'forward' AND linked_order_id IS NOT NULL " +
+                 "AND EXISTS (SELECT 1 FROM delhivery_orders r WHERE r.order_id = delhivery_orders.linked_order_id AND r.direction = 'reverse' AND r.claim_id IS NOT NULL)")   // Care 22 Dec: only rows that really get a value
     ]);
     orderClaimBackfillDone = true;
   } catch (e) { console.error('claim_id backfill failed:', e.message); }
@@ -18154,7 +18155,12 @@ async function shopShipSync(env) {
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(awb) DO UPDATE SET courier = excluded.courier, order_id = excluded.order_id, order_name = excluded.order_name,
         shipped_at = excluded.shipped_at, is_cod = excluded.is_cod, amount = excluded.amount, items = excluded.items,
-        order_cancelled = excluded.order_cancelled, uc_status = COALESCE(excluded.uc_status, shopify_shipments.uc_status), synced_at = excluded.synced_at`)
+        order_cancelled = excluded.order_cancelled, uc_status = COALESCE(excluded.uc_status, shopify_shipments.uc_status), synced_at = excluded.synced_at
+      WHERE shopify_shipments.courier IS NOT excluded.courier OR shopify_shipments.order_id IS NOT excluded.order_id
+        OR shopify_shipments.order_name IS NOT excluded.order_name OR shopify_shipments.shipped_at IS NOT excluded.shipped_at
+        OR shopify_shipments.is_cod IS NOT excluded.is_cod OR shopify_shipments.amount IS NOT excluded.amount
+        OR shopify_shipments.items IS NOT excluded.items OR shopify_shipments.order_cancelled IS NOT excluded.order_cancelled
+        OR shopify_shipments.uc_status IS NOT COALESCE(excluded.uc_status, shopify_shipments.uc_status)`)   // Care 22 Dec: write only real changes (D1 daily write limit hit 22 Dec 04:08)
       .bind(f.awb, f.c, String(f.order_id), o.name || f.order_name || null, f.created_at || null,
         o.is_cod ? 1 : 0, Number(o.current_total_price != null ? o.current_total_price : o.total_price) || 0,
         (items[String(f.order_id)] || []).join(', ').slice(0, 400), o.cancelled_at ? 1 : 0, uc || null, now);
