@@ -2495,6 +2495,8 @@ window.TMSku = (function () {
     var fs = f && f.delhivery_ok ? legStage(f) : '';
     var fwdLive = fs && fs !== 'Cancelled';        // a failed/cancelled send-back is ignored → back to In Process
     if (!r) {
+      // Courier cancelled the parcel (22-Dec-2026) → back to In process with "Send again"
+      if (fwdCancelled(c)) return { label: 'Cancelled', tone: 'house' };
       if (!fwdLive) return null;
       return dispatchStatus(fs, f);
     }
@@ -2522,6 +2524,13 @@ window.TMSku = (function () {
     // Self-shipped by the customer (14-Nov-2026): no courier tracking here → Arriving until marked arrived
     if (isSelfShip(r) && rs === 'In Transit') return { label: PICKUP_LABEL[rs], tone: 'in', attn: 'arriving', eta: 'Self-shipped · mark arrived when it comes' };
     return { label: PICKUP_LABEL[rs] || rs, tone: 'in' };
+  }
+  // Dispatch-only case (FOC / spare part) whose parcel was cancelled with the courier, by them or
+  // by us on their portal. "Cancel case" (cancelled_at) stays hidden. Old manual cases stay hidden too.
+  function fwdCancelled(c) {
+    var f = c && !c.reverse && c.forward;
+    return !!f && !!f.delhivery_ok && !f.cancelled_at && legStage(f) === 'Cancelled' &&
+      (!!f.claim_id || String(f.created_at || '') >= '2026-12-01');
   }
   function dispatchStatus(fs, f) {
     // RTO flow (06-Nov-2026): a send-back coming back to us is incoming (Upcoming).
@@ -2561,7 +2570,7 @@ window.TMSku = (function () {
     'Booked': 'white', 'RTD': 'white', 'Received': 'white', 'Awaiting Customer Dispatch': 'white',
     'Picked': 'blue', 'In Transit': 'blue', 'At Bhiwandi Hub': 'blue', 'Last Mile Hub': 'blue',
     'Out For Pickup': 'amber', 'Out For Delivery': 'amber', 'In Process': 'amber',
-    'Awaiting Bank Details': 'white', 'Refund Pending': 'amber', 'RTO received': 'amber',
+    'Awaiting Bank Details': 'white', 'Refund Pending': 'amber', 'RTO received': 'amber', 'Cancelled': 'red',
     'Delivered to us': 'green', 'Delivered': 'green', 'Refunded': 'green', 'Collected by customer': 'green'
   };
   // Small date line under a "Delivered to us" badge — courier's delivered scan on the pickup leg.
@@ -2934,7 +2943,7 @@ window.TMSku = (function () {
       return '<div class="nd-plain" title="Ekart only acts on returns 15 days after pickup">In Ekart\u2019s 15-day window \u00b7 eligible ' + esc(dayLabel(elig)) + '</div>';
     }
     else {
-      h = { 'in': 'On the way to us', 'bad-in': 'Pickup problem', house: 'With us — ' + c.st.label, out: 'On the way to customer', 'bad-out': 'Delivery problem', closed: 'Closed' }[c.st.tone] || '—';
+      h = { 'in': 'On the way to us', 'bad-in': 'Pickup problem', house: fwdCancelled(c) ? 'Send again or cancel case' : 'With us — ' + c.st.label, out: 'On the way to customer', 'bad-out': 'Delivery problem', closed: 'Closed' }[c.st.tone] || '—';
       return '<div class="nd-plain">' + esc(h) + '</div>';
     }
     // One line only (overview). The second line stays just for ticket state
@@ -3187,7 +3196,7 @@ window.TMSku = (function () {
   // What each filterable column holds, per table
   var COL_VAL = {
     case: { kind: function (c) { return c.type; }, ref: rowCourier, status: function (c) { return c.st.label; } },
-    req: { kind: reqKindLabel, ref: function (r) { return r.platform || '\u2014'; }, status: function (r) { var w = waitingFor(r); return w ? 'Waiting: ' + w.label : (REQ_STATUS[r.status || 'new'] || [r.status])[0]; } }
+    req: { kind: reqKindLabel, ref: function (r) { return r.platform || '\u2014'; }, status: function (r) { var w = waitingFor(r); return w ? 'Waiting: ' + w.label : (reqBadge(r) || [r.status])[0]; } }
   };
   var colBase = { case: [], req: [] };   // rows before column filters (for the option list)
   function colPass(tbl, row) {
@@ -3411,6 +3420,8 @@ window.TMSku = (function () {
       if (!f.received_at) return fs === 'RTO Delivered' && canReceive() ? btn('rtorecv', 'Received') : '';
       return btn('resend', 'Send back again &#8594;') + '<button class="case-act" data-act="rtoclose">Close case</button>';
     }
+    if (fwdCancelled(c)) return btn('resend', 'Send again &#8594;') +
+      (window.TM_ROLE === 'admin' ? '<button class="case-act" data-cancel="1">Cancel case</button>' : '');   // Worker: admin only
     if (!r || !r.delhivery_ok || r.refunded_at || r.handed_over_at) return '';
     if (fs && fs !== 'Cancelled') return '';
     if (!r.received_at && isSelfShip(r) && legStage(r) !== 'Delivered')   // self-ship: tracking + arrival by hand
@@ -3600,10 +3611,10 @@ window.TMSku = (function () {
       direction: 'forward', payment_mode: 'Prepaid',
       quantity: sh.quantity || '1', total_amount: sh.total_amount || '', hsn_code: sh.hsn_code || '8467',
       weight: sh.weight || 2000,
-      length: sh.shipment_length || 30, width: sh.shipment_width || 20, height: sh.shipment_height || 15,
+      length: sh.shipment_length || sh.length || 30, width: sh.shipment_width || sh.width || 20, height: sh.shipment_height || sh.height || 15,
       courier: f.courier === 'Ekart' ? 'Ekart' : 'Delhivery',
       market_order_id: f.market_order_id || (c.reverse && c.reverse.market_order_id) || undefined,
-      _sku: sku, _pkgSrc: (sh.weight && sh.shipment_length) ? 'last' : 'default',
+      _sku: sku, _pkgSrc: (sh.weight && (sh.shipment_length || sh.length)) ? 'last' : 'default',
       _root: (c.prev && c.prev[0] || f).order_id, _attempt: (c.attempt || 1) + 1
     };
   }
@@ -5574,6 +5585,8 @@ window.TMSku = (function () {
     // the request waits at Pending Dispatch until the part is paid and booked.
     var spareMode = !rvOk && ((fw && /spare/i.test(fw.job_type || '')) || (!fw && !!r && !!r.spare_only));
     if (spareMode) for (var sj = 1; sj <= 4; sj++) done[sj] = true;
+    var fwCancelled = fwdCancelled(c);   // free part cancelled by the courier → Dispatch step is open again
+    if (fwCancelled) for (var fj = 1; fj <= 4; fj++) done[fj] = true;
     for (var i = 6; i > 0; i--) if (done[i]) done[i - 1] = true;   // older cases: a later step proves the earlier ones
     var notes = [];
     // Done notes
@@ -5621,6 +5634,7 @@ window.TMSku = (function () {
     } else
     if (cur === 5) notes[5] = self ? (oow && pay && !paid('logistics') && !payWaived(pay) ? 'Customer collects · or delivery payment, then send back' : 'Customer collects · or send back')
       : oow && pay && pay.logistics && !payHasDelivery(pay.logistics) && !payWaived(pay) && !(pay.delivery && pay.delivery.status === 'skipped') && !paid('delivery') ? 'Delivery payment, then send back' : 'Book send back';
+    if (cur === 5 && fwCancelled) { notes[5] = 'Cancelled by ' + courierName(fw) + ' · send again'; warn = true; }
     if (cur === 6) {
       if (isRtoStage(fs) && fw.rto_closed_at) { notes[6] = 'Closed after RTO'; warn = true; }
       else if (isRtoStage(fs) && fw.received_at) { notes[6] = 'RTO back with us · send again or close'; warn = true; }
@@ -5644,7 +5658,7 @@ window.TMSku = (function () {
       if (focOnly && i >= 1 && i <= 4) return { state: 'skip', note: 'Not needed · FOC', redo: '', label: STEP_DEFS[i][2] };
       if (spareMode && i >= 1 && i <= 4) return { state: 'skip', note: 'Not needed · Spare part', redo: '', label: STEP_DEFS[i][2] };
       // Re-sent after an RTO → Dispatched card turns red/black (06-Nov-2026)
-      var redo = i === 5 && d && c && c.attempt > 1 ? ordinal(c.attempt) + ' attempt — sent again after an RTO' : '';
+      var redo = i === 5 && d && c && c.attempt > 1 ? ordinal(c.attempt) + ' attempt — sent again after an RTO or courier cancel' : '';
       // Step 7 while pending follows the send-back's live courier stage (08-Dec-2026)
       var pendLbl = i === 6 && fwOk && !warn ? sendBackLabel(fs) : STEP_DEFS[i][2];
       return { state: st, note: notes[i] || '', redo: redo, label: d ? (i === 4 ? step5Done : STEP_DEFS[i][0]) : pendLbl };
@@ -5993,6 +6007,7 @@ window.TMSku = (function () {
     tip_sent: ['Tip sent', 'b-blue'], quote_sent: ['Quote sent', 'b-blue'],
     approved: ['Pickup booked', 'b-green'], closed: ['Closed', 'b-gray'], not_covered: ['Not covered', 'b-gray']
   };
+  function reqBadge(r) { return r.status === 'approved' && pickupCancelled(r) ? ['Pickup cancelled', 'b-red'] : REQ_STATUS[r.status || 'new']; }
   // Tab order: All → Delivery issues (DRN-) → NV → Service (SRN-) → Warranty (WRN-) → Waiting → Closed.
   // Once a pickup is booked the request moves to the cases list (case ID = request ID).
   // Old SN-/WN- IDs still match. Default tab = first of NV / Service / Warranty that has requests.
@@ -6007,7 +6022,12 @@ window.TMSku = (function () {
   function isToReview(r) { return (r.status || 'new') === 'new' && !isNV(r); }
   // Pickup booked (or booked and since closed) → it lives on as a normal case
   // under the same request ID, so it leaves New requests (29-Oct-2026).
-  function isBooked(r) { return !!r.case_id && (r.status === 'approved' || r.status === 'closed'); }
+  // Courier cancelled the pickup → not booked any more, it steps back here to be re-booked (22-Dec-2026).
+  function pickupCancelled(r) {
+    var o = reqPickupLeg(r);
+    return !!o && !!o.delhivery_ok && !o.cancelled_at && !o.received_at && !o.self_courier && o.track_stage === 'Cancelled';
+  }
+  function isBooked(r) { return !!r.case_id && (r.status === 'approved' || r.status === 'closed') && !pickupCancelled(r); }
   var REQ_FILTERS = [
     { key: 'all', label: 'All', test: function (r) { return !isBooked(r); } },
     // Card order (17-Nov-2026): Delivery issues (DRN) first, then NV, Service, Warranty
@@ -6016,6 +6036,7 @@ window.TMSku = (function () {
     { key: 'verify', label: 'Verify order (NV)', test: function (r) { return isNV(r) && ['closed', 'not_covered'].indexOf(r.status) === -1; } },
     { key: 'service', label: 'Service requests', test: function (r) { return isToReview(r) && isSRN(r); } },
     { key: 'warranty', label: 'Warranty requests', test: function (r) { return isToReview(r) && !isSRN(r) && !isDRN(r); } },
+    { key: 'rebook', label: 'Pickup cancelled', test: function (r) { return r.status === 'approved' && pickupCancelled(r); } },
     { key: 'waiting', label: 'Waiting for customer', test: function (r) { return ['waiting_customer', 'tip_sent', 'quote_sent'].indexOf(r.status) !== -1; } },
     { key: 'done', label: 'Closed', test: function (r) { return !isBooked(r) && (r.status === 'closed' || r.status === 'not_covered'); } },
     // SK 23 Dec 2026: "need portal to see the automated focs triggered" — free parts the self-help robot booked
@@ -6024,7 +6045,7 @@ window.TMSku = (function () {
   function reqTest(key) { return REQ_FILTERS.filter(function (f) { return f.key === key; })[0].test; }
   // Pick the opening tab: NV first, then Service, then Warranty (falls back to Warranty if all empty).
   function pickDefaultReqTab() {
-    var order = ['delivery', 'verify', 'service', 'warranty'];
+    var order = ['delivery', 'verify', 'service', 'warranty', 'rebook'];
     for (var i = 0; i < order.length; i++) if (requests.some(reqTest(order[i]))) return order[i];
     return 'delivery';
   }
@@ -6107,10 +6128,10 @@ window.TMSku = (function () {
     return '<div class="tat-b ' + cls + '" title="Received ' + esc(fmtWhen(r.created_at)) + '"><b>' + d + 'd</b><span>' + (d === 0 ? 'Today' : 'Old') + '</span></div>';
   }
   // "New requests" tile = every open request in the tab (27-Nov-2026):
-  // Delivery + Verify (NV) + Service + Warranty + Waiting for customer. Closed excluded.
+  // Delivery + Verify (NV) + Service + Warranty + Pickup cancelled + Waiting for customer. Closed excluded.
   // Union, so a request matching two tabs is counted once.
   function reqToReview() {
-    var open = ['delivery', 'verify', 'service', 'warranty', 'waiting'].map(reqTest);
+    var open = ['delivery', 'verify', 'service', 'warranty', 'rebook', 'waiting'].map(reqTest);
     return requests.filter(function (r) { return open.some(function (t) { return t(r); }); });
   }
 
@@ -6239,7 +6260,7 @@ window.TMSku = (function () {
     // (a tab with 7 requests looks the same as one with 29 — just with empty slots at the bottom)
     body.closest('table').classList.add('req-full');
     body.innerHTML = rows.map(function (r) {
-      var st = REQ_STATUS[r.status || 'new'] || [r.status, 'b-gray'];
+      var st = reqBadge(r) || [r.status, 'b-gray'];
       var cs = reqCaseStatus(r), wf = waitingFor(r);
       return '<tr class="case-row' + (isFreshReq(r) ? ' attn' : '') + '" data-id="' + esc(r.claim_id) + '">' +
         '<td class="mono">' + esc(r.claim_id) + repeatChip(r) + againChip(r) + (isMarketDRN(r) ? ' <span class="badge b-blue">' + esc(r.platform) + '</span>' : '') + '<div class="sub">' + esc(fmtWhen(r.created_at)) + (r.prev_claim_id ? ' · was ' + esc(r.prev_claim_id) : '') + '</div>' + stepsMini(computeSteps(reqCase(r), r, null)) + '</td>' +
@@ -6267,7 +6288,7 @@ window.TMSku = (function () {
     var r = requests.filter(function (x) { return x.claim_id === id; })[0];
     if (!r) return;
     openCaseId = null; openReqId = id; payView = 'req'; payClaim = id; navOpen = 'req';
-    var st = REQ_STATUS[r.status || 'new'] || [r.status, 'b-gray'];
+    var st = reqBadge(r) || [r.status, 'b-gray'];
     document.getElementById('case-title').textContent = r.claim_id;
     document.getElementById('case-sub').innerHTML = 'Received ' + esc(fmtWhen(r.created_at)) + ageText(r.created_at) + ' &nbsp; <span class="badge ' + st[1] + '">' + esc(st[0]) + '</span>' + repeatChip(r) +
       (r.repeat_of ? ' <span class="muted">· earlier ' + esc(r.repeat_of) + '</span>' : '');
@@ -7875,7 +7896,7 @@ window.TMSku = (function () {
       if (isBooked(r) && reqCase(r)) return;             // shown as its case below
       var hay = gsNorm([r.claim_id, r.prev_claim_id, r.name, r.phone, r.email, r.order_id, r.product, r.order_skus, r.confirmed_sku, r.issue_type, r.city].join(' '));
       if (!gsMatch(hay, words)) return;
-      var st = REQ_STATUS[r.status || 'new'] || [r.status || '', 'b-gray'];
+      var st = reqBadge(r) || [r.status || '', 'b-gray'];
       out.push({ kind: 'req', id: r.claim_id, title: r.claim_id, name: r.name, sub: [r.phone, r.product].filter(Boolean).join(' · '),
         badge: st, at: r.created_at || '' });
     });
