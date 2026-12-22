@@ -14094,6 +14094,9 @@ async function submitWarrantyClaim(env, b, ip) {
 //   2. POST warrantyClaimSubmit { request_type:'DRN', … } → DRN-YYMMDD-NN
 // Amazon / Flipkart orders use the marketplace's own returns.
 const DRN_WINDOW_DAYS = 7;
+// Amazon orders follow Amazon's replacement time (Naimuddin, 22-Dec-2026). Everything else: 7 days.
+const DRN_WINDOW_AMAZON = 10;
+function drnWindowDays(platform) { return platform === 'Amazon' ? DRN_WINDOW_AMAZON : DRN_WINDOW_DAYS; }
 // Orders accepted past the 7-day window on an exceptional basis (team decision).
 // Key = website order number (digits only). Remove the line once the DRN is raised.
 const DRN_LATE_OK = {
@@ -14358,8 +14361,8 @@ async function drnLookup(env, b) {
 // then decides (FOC part, replace, or "return it via the marketplace").
 // The marketplace hides the buyer's mobile and address and we get no delivery
 // date, so: no mobile check, the customer types name / mobile / address, and
-// gives the DELIVERY DATE themselves — 7 days from that date, same rule as
-// website orders (shown to the team as "as per customer").
+// gives the DELIVERY DATE themselves — 10 days from that date for Amazon, 7 for
+// Flipkart (shown to the team as "as per customer").
 function drnMarketplaceOf(raw) {
   const oc = checkOrderId('', raw);
   return oc.ok && (oc.platform === 'Amazon' || oc.platform === 'Flipkart') ? oc : null;
@@ -14379,22 +14382,22 @@ async function drnMarketOrder(env, raw, deliveredOn) {
   try { w = await warrantyLookup(env, oc.order_id); } catch (e) { console.warn('drn marketplace lookup', e.message); }
   if (w.found && w.cancelled) return { ok: false, code: 'cancelled', error: 'This order was cancelled, so there is nothing to report here.' };
   await ensureServiceRequestCols(env.DB);
-  const orderKey = normOrderId(oc.order_id);
+  const orderKey = normOrderId(oc.order_id), win = drnWindowDays(oc.platform);
   const prior = (await env.DB.prepare("SELECT claim_id, line_id FROM warranty_claims WHERE order_key = ? AND (request_type = 'DRN' OR claim_id LIKE 'DRN-%' OR prev_claim_id LIKE 'DRN-%')")
     .bind(orderKey).all()).results || [];
   let dd = null;
   if (deliveredOn) { dd = drnCheckDeliveredOn(deliveredOn, w.order_date); if (dd.error) return { ok: false, code: 'bad_date', error: dd.error }; }
   const mk = (line_id, sku, title, qty) => {
     const done = prior.find(x => x.line_id === line_id);
-    const state = done ? 'reported' : dd && dd.days > DRN_WINDOW_DAYS ? 'expired' : 'open';
+    const state = done ? 'reported' : dd && dd.days > win ? 'expired' : 'open';
     return { line_id, sku, title, qty, delivered_at: deliveredOn || null, days_since: dd ? dd.days : null,
-      days_left: dd && state === 'open' ? DRN_WINDOW_DAYS - dd.days : null, state, drn: done ? done.claim_id : null };
+      days_left: dd && state === 'open' ? win - dd.days : null, state, drn: done ? done.claim_id : null };
   };
   const items = w.found ? (w.items || []).map(it => mk('mp:' + it.sku, it.sku, it.name || it.sku, it.qty || 1)) : [];
   // Not in our records (or the item isn't listed): the customer types the product — one "other" report per order
   items.push(mk('mp:other', '', 'Other / not listed — type the product name', 1));
   return { ok: true, marketplace: true, platform: oc.platform, order: oc.order_id, order_id: oc.order_id, found: !!w.found,
-    placed_at: w.order_date || null, window_days: DRN_WINDOW_DAYS, needs_contact: true, needs_delivered_on: true, items };
+    placed_at: w.order_date || null, window_days: win, needs_contact: true, needs_delivered_on: true, items };
 }
 
 async function submitDeliveryIssue(env, b, ip) {
@@ -14449,8 +14452,7 @@ async function submitDeliveryIssue(env, b, ip) {
     throw claimErr('This item has already been reported. Track it on the Track Your Request page with the mobile number you gave then.');
   }
   if (it.state === 'not_delivered') throw claimErr('This item has not been delivered yet. You can track it on the Track Order page.');
-  if (it.state === 'expired') throw claimErr('This item was delivered more than ' + DRN_WINDOW_DAYS + ' days ago. ' +
-    (mp ? 'For a return or refund, please use your ' + mp.platform + ' app. For a fault, raise a service request.' : 'Please raise a service request instead.'));
+  if (it.state === 'expired') throw claimErr('This item was delivered more than ' + drnWindowDays(mp && mp.platform) + ' days ago. Please raise a service request instead.');
   if (f.issue_type === 'Short quantity' && !(it.qty > 1)) throw claimErr('Short quantity is only for items ordered as 2 or more.');
 
   const files = (Array.isArray(b.files) ? b.files : []).slice(0, 4).map((x, i) => ({
@@ -14493,7 +14495,7 @@ async function submitDeliveryIssue(env, b, ip) {
   // Team email (photos attached) — same mailbox as service requests
   const v = x => x ? String(x) : '-';
   const text = [
-    'A new DELIVERY ISSUE was reported on the website (within ' + DRN_WINDOW_DAYS + ' days of delivery).', '',
+    'A new DELIVERY ISSUE was reported on the website (within ' + drnWindowDays(mp && mp.platform) + ' days of delivery).', '',
     'Request ID      : ' + claimId,
     'Issue           : ' + f.issue_type + (f.issue_detail ? ' — ' + f.issue_detail : ''),
     'Delivered       : ' + deliveredDay + ' (' + it.days_since + ' day(s) ago)' + (mp ? ' — as per customer' : ''), '',
