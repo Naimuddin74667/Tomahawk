@@ -2404,7 +2404,19 @@ window.TMSku = (function () {
 
   function esc(v) { return String(v == null ? '' : v).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
   // Product column (SK 23 Dec 2026: "model number and then product name"): model code in bold, short name under it.
+  // Orders with several products (SK 23 Dec: "why is there mismatch - SKU is diff and product is diff"):
+  // put the SKU that matches the product first; the rest show as "Also in this order".
+  function skuSplit(title, skus) {
+    var list = String(skus || '').split(',').map(function (x) { return x.trim(); }).filter(Boolean);
+    if (list.length < 2) return { main: list.join(', '), others: [] };
+    var t = String(title || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+    var hit = list.map(function (x) { return { x: x, k: x.toUpperCase().split(/[_\s]/)[0].replace(/-?(DBK|CL|B|C|N|S)$/, '').replace(/[^A-Z0-9]/g, '') }; })
+      .filter(function (o) { return o.k.length >= 4 && t.indexOf(o.k) >= 0; }).sort(function (a, b) { return b.k.length - a.k.length; }).map(function (o) { return o.x; })[0];   // longest code wins
+    if (!hit) return { main: list.join(', '), others: [] };
+    return { main: hit, others: list.filter(function (x) { return x !== hit && !/^(TBA|CHA|BAT)-/i.test(x); }), acc: list.filter(function (x) { return x !== hit && /^(TBA|CHA|BAT)-/i.test(x); }) };
+  }
   function prodLabel(title, skus) {
+    skus = (function (sp) { return [sp.main].concat(sp.acc || []).join(', '); })(skuSplit(title, skus));
     title = String(title || '').replace(/[®™]/g, '').trim();
     var list = String(skus || '').split(',').map(function (s) { return s.replace(/\s+x\d+\s*$/i, '').trim(); }).filter(Boolean);
     var main = list.filter(function (s) { return !/^(TBA|CHA|BAT)-/i.test(s); })[0] || list[0] || '';
@@ -5108,6 +5120,10 @@ window.TMSku = (function () {
     if (!claimId || !canEditOrder()) { el.innerHTML = ''; return; }
     el.innerHTML = '<div class="cm-sec"><div class="cm-sec-title">Share</div></div><div class="nt-card"><div class="cl-top">' +
       '<button type="button" class="case-act" data-share="wa">&#128172; WhatsApp to care group</button>' +
+      '<button type="button" class="case-act" data-share="wa_video">&#127909; Send video only</button>' +
+      '<button type="button" class="case-act" data-share="wa_factory">&#127981; Send factory message</button>' +
+      '<button type="button" class="case-act" data-share="fac_sent">&#128228; Sent to factory</button>' +
+      '<button type="button" class="case-act" data-share="fac_reply">&#128229; Factory replied</button>' +
       '<button type="button" class="case-act" data-share="claim">&#128203; Add to factory claims</button>' +
       '<a class="case-act" target="_blank" rel="noopener" href="https://team.tomahawk.tools/approvals/foc/#spares=' + encodeURIComponent(claimId) + '">&#128295; Need a spare part</a>' +   // SK 23 Dec: Faique's spares list
       '<span class="cl-info" id="cc-share-info">Team only. No customer name or phone is sent.</span></div></div>';
@@ -5119,8 +5135,8 @@ window.TMSku = (function () {
           var x = await post('ccShareAdd', { kind: kind, claim_id: claimId });
           if (!x || !x.ok) throw new Error((x && x.error) || 'failed');
           var h = new Date().getHours();
-          info.textContent = kind === 'wa'
-            ? (h >= 21 || h < 8 ? 'Queued. It posts to the group at 8 am (no messages at night).' : 'Queued. It posts to the Customer care group in about a minute.')
+          info.textContent = kind === 'fac_sent' ? 'Marked: sent to factory, waiting for their reply. Care can keep working on it.' : kind === 'fac_reply' ? 'Marked: factory replied.' : (kind === 'wa' || kind === 'wa_video' || kind === 'wa_factory')
+            ? (h >= 21 || h < 8 ? 'Queued. It posts to the group at 8 am (no messages at night).' : (kind === 'wa_factory' ? 'Queued. The factory message posts to the Factory questions group in about a minute.' : kind === 'wa_video' ? 'Queued. Only the video posts to the Customer care group in about a minute.' : 'Queued. It posts to the Customer care group in about a minute.'))
             : (x.dup ? 'Already added.' : 'Added. It shows in the FOC claims portal within 30 minutes.');
         } catch (e) { info.textContent = "Couldn't share: " + e.message; b.disabled = false; }
       });
@@ -5956,7 +5972,17 @@ window.TMSku = (function () {
   var PAY_CHIP = { pending: ['Payment pending', 'b-amber'], paid: ['Paid', 'b-green'], free: ['Free service', 'b-green'] };
   function payChip(r) {
     var c = r && PAY_CHIP[r.pay];
-    return c ? ' <span class="badge pay-chip ' + c[1] + '">' + c[0] + '</span>' : '';
+    return (c ? ' <span class="badge pay-chip ' + c[1] + '">' + c[0] + '</span>' : '') + facChip(r);
+  }
+  // Factory status (SK 23 Dec: "sent to factory and waiting for factory" - visible, never blocks Care's own work)
+  function facState(r) {
+    var last = null;
+    (r && r.events || []).forEach(function (e) { if (e && e.kind === 'note' && /^(Sent to factory|Factory replied)/.test(e.note || '')) last = e; });
+    return !last ? null : (/^Factory replied/.test(last.note) ? 'replied' : 'waiting');
+  }
+  function facChip(r) {
+    var f = facState(r);
+    return f === 'waiting' ? ' <span class="badge pay-chip b-blue">Waiting for factory</span>' : f === 'replied' ? ' <span class="badge pay-chip b-green">Factory replied</span>' : '';
   }
   var REQ_STATUS = {
     'new': ['To review', 'b-amber'], waiting_customer: ['Waiting for customer', 'b-blue'],
@@ -6317,7 +6343,14 @@ window.TMSku = (function () {
       '<div class="cm-sec"><div class="cm-sec-title">Product details</div></div>' +
       '<div class="rq-grid" style="margin-top:0"><div class="rq-card">' +
         '<div class="rq-rows">' +
-          '<span class="rq-lbl">Product :</span><span class="rq-prod">' + esc(r.product || '\u2014') + (r.order_skus ? ' <span class="muted">[' + esc(r.order_skus) + ']</span>' : '') + '</span>' +
+          '<span class="rq-lbl">Product :</span><span class="rq-prod">' + esc(r.product || '\u2014') + (function () { var sp = skuSplit(r.product, r.order_skus); if (!r.order_skus) return '';
+            return ' <span class="muted">[' + esc([sp.main].concat(sp.acc || []).join(', ')) + ']</span>' + (sp.others.length ? '<br><span class="muted" style="font-size:12px">Also in this order: ' + esc(sp.others.join(', ')) + '</span>' : ''); })() + '</span>' +
+          (function () {   // SK 23 Dec: "very important that they understand how many days have passed since the purchase"
+            var d = r.order_date ? new Date(String(r.order_date).slice(0, 10) + 'T00:00:00') : null;
+            if (!d || isNaN(d)) return '<span class="rq-lbl">Purchased :</span><span class="muted">Not known yet</span>';
+            var days = Math.floor((new Date().setHours(0, 0, 0, 0) - d.getTime()) / 86400000);
+            return '<span class="rq-lbl">Purchased :</span><span>' + esc(d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })) + ' \u00b7 <b>' + days + ' days ago</b></span>';
+          })() +
           '<span class="rq-lbl">Problem :</span><span><span class="rq-chip">' + esc(r.issue_type || '\u2014') + '</span></span>' +
           (isDRN(r) && r.issue_detail ? '<span class="rq-lbl">Detail :</span><span>' + esc(r.issue_detail) + '</span>' : '') +
           (r.description ? '<span class="rq-lbl">Customer says :</span><span>' + descHtml(r.description, 'rq-quote') + '</span>' : '') +
@@ -6407,6 +6440,9 @@ window.TMSku = (function () {
       }).map(function (o) { return o.f; });
       var isPdf = function (x) { return x.mime === 'application/pdf'; };
       var media = ok.filter(function (x) { return !isPdf(x); });   // the viewer shows photos / videos; PDFs open in a new tab
+      // "Send video only" only when this request has a video (checker 23 Dec: else staff are told it was sent)
+      var vbtn = document.querySelector('#cc-share [data-share="wa_video"]');
+      if (vbtn && !media.some(function (x) { return /^video\//.test(x.mime || ''); })) { vbtn.disabled = true; vbtn.title = 'This request has no video'; vbtn.style.opacity = '.45'; }
       document.getElementById('req-files-n').textContent = '(' + fl.length + ')';
       // One line only: first 2 files, then a "+N" tile that opens the viewer on the 3rd
       var SHOW = 2, extra = ok.length - SHOW;
