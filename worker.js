@@ -2236,6 +2236,7 @@ const ACTION_TIERS = {
   ccNotesList: 'viewer_read', ccNoteAdd: 'manager_up',
   ccShareAdd: 'manager_up', ccWaSharesList: 'viewer_read', ccClaimAddsList: 'viewer_read',
   ccGrievanceSync: 'manager_up', ccGrievanceList: 'viewer_read',
+  ccCaseAddSilent: 'manager_up', // Care adds an emailed case (SR/DRN/QRY) without messaging the customer (23-Dec-2026)
   ccClaimShare: 'viewer_read',   // factory share page data, no customer fields (23-Dec-2026)   // Grievance officer mails on the portal (23-Dec-2026)   // WhatsApp-to-team + Add to factory claims (23-Dec-2026)
   ccCallTry: 'manager_up', // Customer Care: call not received / unable to reach (21-Dec-2026)
   // Exotel click-to-call (21-Dec-2026). exotelCallback is only a nudge: it never trusts what is posted (see exoRefresh)
@@ -2316,7 +2317,7 @@ const ALWAYS_GATED = new Set(['ccDeliveredDate', 'mailBotList', 'mailBotZohoOpen
   'shopShipList', 'shopShipRefresh', 'shopShipReceived', 'amzClaimList', 'amzClaimSet',
   'dsProducts', 'dsList', 'dsCreate', 'dsCancel', 'dsHandover',
   'qryList', 'qryFiles', 'qryReply', 'qryClose', 'qryReopen',
-  'ccShareAdd', 'ccWaSharesList', 'ccClaimAddsList', 'ccGrievanceSync', 'ccGrievanceList', 'ccClaimShare']);  // 23-Dec-2026: Care actions need a login
+  'ccShareAdd', 'ccWaSharesList', 'ccClaimAddsList', 'ccGrievanceSync', 'ccGrievanceList', 'ccClaimShare', 'ccCaseAddSilent']);  // 23-Dec-2026: Care actions need a login
 
 function getAuthRequirement(act) {
   return ACTION_TIERS[act] || 'manager_up'; // fail-closed default for anything unmapped
@@ -3904,6 +3905,32 @@ export default {
           if (e.userError) return json({ ok: false, error: e.message }, 400);
           console.error('helpSubmit failed:', e.message);
           return json({ ok: false, error: 'Something went wrong. Please try again in a few minutes.' }, 500);
+        }
+      }
+      // ── ADD A CASE FROM EMAIL, SILENTLY (23-Dec-2026) — staff only ──
+      // POST { action:'ccCaseAddSilent', kind:'SR'|'DRN'|'QRY', ...the same fields the public form takes }
+      // Runs the SAME submit code as the public forms (validation, IDs, D1 rows, team email), but sends
+      // the customer NO WhatsApp and NO email: the customer already wrote to us by email. The text gets
+      // CC_SILENT_MARK so staff can see where the case came from. Login (admin / manager) always needed
+      // (ALWAYS_GATED); no per-IP limit. The public routes never pass opts, so a 'silent' field sent in a
+      // public body does nothing.
+      if (request.method === 'POST' && act === 'ccCaseAddSilent') {
+        const user = authResult.user || (await resolveSession(request, env.DB));
+        if (!user || !roleAllowed(user.role, 'manager_up')) return json({ ok: false, error: 'Login required', authError: true }, 401);
+        const b = Object.assign({}, body || {});
+        const kind = String(b.kind || '').toUpperCase();
+        delete b.action; delete b.kind; delete b.silent;
+        const opts = { silent: true, by: user.username || user.display_name || 'staff' };
+        const ip = ('care:' + opts.by).slice(0, 60);
+        try {
+          if (kind === 'QRY') return json(await submitGeneralQuery(env, b, ip, opts));
+          if (kind === 'SR') { delete b.request_type; return json(await keepGoing(ctx, submitWarrantyClaim(env, b, ip, opts))); }
+          if (kind === 'DRN') { b.request_type = 'DRN'; return json(await keepGoing(ctx, submitWarrantyClaim(env, b, ip, opts))); }
+          return json({ ok: false, error: "kind must be 'SR', 'DRN' or 'QRY'" }, 400);
+        } catch (e) {
+          if (e.userError) return json({ ok: false, error: e.message }, 400);
+          console.error('ccCaseAddSilent failed:', e.message);
+          return json({ ok: false, error: 'Could not add the case: ' + String(e.message).slice(0, 200) }, 500);
         }
       }
       if ((request.method === 'GET' && ['qryList', 'qryFiles'].includes(action)) || (request.method === 'POST' && ['qryReply', 'qryClose', 'qryReopen'].includes(act))) {
@@ -12919,7 +12946,10 @@ function qryWorkDays(createdAt, now) {
   return n;
 }
 
-async function submitGeneralQuery(env, b, ip) {
+// opts.silent (staff route ccCaseAddSilent only): no confirmation email to the customer; text gets CC_SILENT_MARK.
+const CC_SILENT_MARK = ' [added by Care from email]';
+async function submitGeneralQuery(env, b, ip, opts) {
+  const silent = !!(opts && opts.silent);
   const clean = (v, max) => String(v == null ? '' : v).replace(/\s+/g, ' ').trim().slice(0, max);
   const f = { name: clean(b.name, 80), phone: normPhone(clean(b.phone, 20)), email: clean(b.email, 120).toLowerCase(),
     topic: clean(b.topic, 40), order_id: clean(b.order_id, 40), message: String(b.message || '').trim().slice(0, 3000) };
@@ -12928,6 +12958,7 @@ async function submitGeneralQuery(env, b, ip) {
   if (!validEmail(f.email)) throw claimErr('Please enter a valid email. We will send our reply there.');
   if (!QRY_TOPICS.includes(f.topic)) throw claimErr('Please choose a topic.');
   if (f.message.length < 10) throw claimErr('Please tell us a little more (at least 10 characters).');
+  if (silent) f.message += CC_SILENT_MARK;
   // Photos: files:[{name,type,data}], or one photo:{name,type,data} / photo:'data:image/jpeg;base64,…' (the live form)
   let sent = Array.isArray(b.files) ? b.files : b.photo ? [].concat(b.photo) : [];
   sent = sent.map(x => typeof x !== 'string' ? x : { data: x, type: (/^data:([^;,]+)/.exec(x) || [])[1] || '' });
@@ -12954,7 +12985,7 @@ async function submitGeneralQuery(env, b, ip) {
     await env.DB.prepare('UPDATE general_queries SET files_json = ?, file_error = ? WHERE query_id = ?')
       .bind(JSON.stringify(saved), saved.length < files.length ? 1 : 0, id).run().catch(e => console.error('query photo save:', e.message));
   }
-  try {
+  if (!silent) try {
     await qryEmail(env, { query_id: id, name: f.name, email: f.email }, "We've received your query · " + id, 'Query received',
       'We have received your query. Replies may take up to 7 working days.', [['Request ID', id], ['Topic', f.topic]]);
   } catch (e) {
@@ -14519,9 +14550,10 @@ async function ccSecondOutward(DB, o, user) {
       ' (' + fmtDateIN(String(hit.created_at).slice(0, 10)) + ').' + (admin ? '' : ' Only an admin can send a second one.') };
 }
 
-async function submitWarrantyClaim(env, b, ip) {
+async function submitWarrantyClaim(env, b, ip, opts) {
   // Delivery issue (DRN-, 17-Nov-2026) — its own rules, same table. See submitDeliveryIssue.
-  if (String(b.request_type || '').toUpperCase() === 'DRN') return submitDeliveryIssue(env, b, ip);
+  if (String(b.request_type || '').toUpperCase() === 'DRN') return submitDeliveryIssue(env, b, ip, opts);
+  const silent = !!(opts && opts.silent);   // staff route ccCaseAddSilent only: no customer WhatsApp / email
   const clean = (v, max) => String(v == null ? '' : v).replace(/\s+/g, ' ').trim().slice(0, max);
   const f = {
     name: clean(b.name, 80), phone: normPhone(clean(b.phone, 20)),
@@ -14543,6 +14575,7 @@ async function submitWarrantyClaim(env, b, ip) {
   if (f.address.length < 10) throw claimErr('Please enter the full pickup address.');
   if (!/^[1-9]\d{5}$/.test(f.pincode)) throw claimErr('Please enter a valid 6-digit pincode.');
   if (b.consent !== true) throw claimErr('Please tick the confirmation box.');
+  if (silent) f.description += CC_SILENT_MARK;
 
   const sent = await srSubmitFiles(env, b);
   if (sent.done) return sent.done;
@@ -14666,6 +14699,12 @@ async function submitWarrantyClaim(env, b, ip) {
   try {
     await srUploadFiles(env, claimId, mine, { record: true });
   } catch (e) { console.error('service request file store failed:', e.message); }
+
+  if (silent) {
+    await srAddEvent(env.DB, claimId, { by: opts.by || 'staff', kind: 'note', note: 'Added by Care from the customer\'s email: no WhatsApp or confirmation email sent to the customer' }, {}).catch(() => {});
+    return { ok: true, claim_id: claimId, warranty_status: warrantyStatus, silent: true,
+      ...(repeat ? { repeat: repeat.kind, notice: repeat.kind === 'priority' ? SR_REPEAT_NOTICE : SR_USED_NOTICE } : {}) };
+  }
 
   // WhatsApp "Request received" from the main number via Zoho Desk (best effort).
   try {
@@ -15015,7 +15054,8 @@ async function drnMarketOrder(env, raw, deliveredOn) {
     placed_at: w.order_date || null, window_days: win, needs_contact: true, needs_delivered_on: true, items };
 }
 
-async function submitDeliveryIssue(env, b, ip) {
+async function submitDeliveryIssue(env, b, ip, opts) {
+  const silent = !!(opts && opts.silent);   // staff route ccCaseAddSilent only: no customer WhatsApp / email
   const clean = (v, max) => String(v == null ? '' : v).replace(/\s+/g, ' ').trim().slice(0, max);
   const f = {
     order_id: clean(b.order_id, 20), line_id: clean(b.line_id, 80),
@@ -15030,6 +15070,7 @@ async function submitDeliveryIssue(env, b, ip) {
   if (DRN_DETAIL_ISSUES.includes(f.issue_type) && !f.issue_detail) throw claimErr('Please fill in the issue details.');
   if (f.description.length < 20) throw claimErr('Please describe the issue in a little more detail (at least 20 characters).');
   if (b.consent !== true) throw claimErr('Please tick the confirmation box.');
+  if (silent) f.description += CC_SILENT_MARK;
 
   const sent = await srSubmitFiles(env, b);
   if (sent.done) return sent.done;
@@ -15139,6 +15180,11 @@ async function submitDeliveryIssue(env, b, ip) {
   try {
     await srUploadFiles(env, claimId, mine, { record: true });
   } catch (e) { console.error('DRN file store failed:', e.message); }
+
+  if (silent) {
+    await srAddEvent(env.DB, claimId, { by: opts.by || 'staff', kind: 'note', note: 'Added by Care from the customer\'s email: no WhatsApp or confirmation email sent to the customer' }, {}).catch(() => {});
+    return { ok: true, claim_id: claimId, request_type: 'DRN', silent: true };
+  }
 
   try {
     const wa = await srSendWhatsAppReceived(env, { claimId, name, phone: f.phone, email, product: it.title });
