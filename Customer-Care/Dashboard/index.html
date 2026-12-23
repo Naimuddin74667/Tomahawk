@@ -3495,6 +3495,8 @@ window.TMSku = (function () {
   function canWaive() { return canApproveRefund(); }
   function isWaived(p) { return !!p && p.status === 'skipped' && p.doc_type === 'waived'; }
   function payWaived(ps) { ps = ps || {}; return isWaived(ps.logistics) || isWaived(ps.repair); }
+  // Approved but not yet paid: Admin / Shikhar can still correct the amount (23-Dec-2026).
+  function canChangeRefundAmt(r) { return !!(r.refund_approved_at && !r.refunded_at && r.bank_submitted_at && canApproveRefund()); }
   // Next refund button once bank details are in: Approve → Refund completed.
   function refundNextBtn(r) {
     if (r.refund_approved_at) return '<button class="case-act primary" data-act="refund">Refund completed</button>';
@@ -4606,8 +4608,10 @@ window.TMSku = (function () {
     }
     var paid = od && !od.error && od.price != null && od.price !== '' ? Number(od.price) : '';
     var pre = paid !== '' ? paid : (r.refund_approved_amount || '');
+    // Already approved → same panel, used to change the amount (23-Dec-2026)
+    var was = r.refund_approved_at ? Number(r.refund_approved_amount) || 0 : 0, label = was ? 'Save new amount' : 'Approve refund';
     var panel = showPanel(
-      '<div class="cm-sec-title" style="margin-bottom:8px">Approve refund</div>' +
+      '<div class="cm-sec-title" style="margin-bottom:8px">' + (was ? 'Change refund amount · now ₹' + esc(was) : 'Approve refund') + '</div>' +
       '<div class="cm-summary">' +
         '<div><div class="cm-k">Approved amount (₹)</div><input class="sb-input" id="rf-amt" type="number" min="1" step="0.01" inputmode="decimal" value="' + esc(pre) + '"></div>' +
         '<div><div class="cm-k">Purchase price · Declared value</div><div>' + (paid !== '' ? '₹' + esc(paid.toLocaleString('en-IN')) + (od.price_source ? ' <span class="cm-muted">(' + esc(od.price_source) + ')</span>' : '') : '&#8212;') +
@@ -4615,19 +4619,20 @@ window.TMSku = (function () {
           (paid === '' ? '<div class="cm-muted" style="color:var(--red)">' + (mid ? 'Purchase price not found for ' + esc(mid) : 'No Order ID on this case — add it above') + ' · enter the amount</div>' : '') + '</div>' +
       '</div>' +
       '<div class="cm-acts" style="border-top:none;padding-top:0;margin-top:12px">' +
-        '<button class="case-act primary" id="rf-approve">Approve refund</button><button class="case-act" data-x>Cancel</button>' +
+        '<button class="case-act primary" id="rf-approve">' + label + '</button><button class="case-act" data-x>Cancel</button>' +
       '</div>');
     panelCancel(panel);
     document.getElementById('rf-approve').addEventListener('click', async function () {
       var amt = Number(document.getElementById('rf-amt').value);
       if (!(amt > 0)) { alert('Enter the approved amount.'); return; }
-      if (!confirm('Approve refund of ₹' + amt + ' for ' + c.caseNo + '?')) return;
+      if (was && amt === was) { alert('The amount is already ₹' + was + '.'); return; }
+      if (!confirm(was ? 'Change the refund for ' + c.caseNo + ' from ₹' + was + ' to ₹' + amt + '?' : 'Approve refund of ₹' + amt + ' for ' + c.caseNo + '?')) return;
       this.disabled = true; this.textContent = 'Saving…';
       try {
         var res = await post('delhiveryApproveRefund', { order_id: r.order_id, amount: amt });
         if (!res.ok) throw new Error(res.error || 'failed');
         await reopenCase(c.id);
-      } catch (e) { alert("Couldn't approve: " + e.message); this.disabled = false; this.textContent = 'Approve refund'; }
+      } catch (e) { alert("Couldn't approve: " + e.message); this.disabled = false; this.textContent = label; }
     });
   }
 
@@ -5105,7 +5110,9 @@ window.TMSku = (function () {
           (!r.refunded_at && canEditOrder() ? ' <button class="co-edit" data-act="rf-reason-edit" style="margin-left:6px">Edit</button>' : '') +
           '</div><div>' + (r.refund_reason ? esc(r.refund_reason) : '&#8212;') + '</div></div>' + f('Started by', [r.refund_marked_by, fmtWhen(r.refund_marked_at)].filter(Boolean).join(' · ')) : '') +
       (r.refund_amount ? f('Amount (older entry)', '₹' + r.refund_amount) : '') +
-      (r.refund_approved_at ? f('Approved', ['₹' + r.refund_approved_amount, r.refund_approved_by, fmtWhen(r.refund_approved_at)].filter(Boolean).join(' · '), 'span2') : '') +
+      (r.refund_approved_at ? '<div class="span2"><div class="cm-k">Approved' +
+          (canChangeRefundAmt(r) ? ' <button class="co-edit" data-act="rf-amt-edit" style="margin-left:6px">Change amount</button>' : '') +
+          '</div><div>' + esc(['₹' + r.refund_approved_amount, r.refund_approved_by, fmtWhen(r.refund_approved_at)].filter(Boolean).join(' · ')) + '</div></div>' : '') +
       bank +
       (r.refunded_at ? f('UTR', r.refund_utr) + f('Refunded', [fmtWhen(r.refunded_at), r.refunded_by].filter(Boolean).join(' · ')) : '') +
       '</div></div>';
@@ -5823,6 +5830,8 @@ window.TMSku = (function () {
     loadRes([c.claim || c.caseNo, ncr && ncr.prev_claim_id, c.claim ? null : c.id], c.st && c.st.tone === 'closed');
     var rfe = modal.querySelector('[data-act="rf-reason-edit"]');
     if (rfe) rfe.addEventListener('click', function () { refundReasonEdit(c); });
+    var rfa = modal.querySelector('[data-act="rf-amt-edit"]');
+    if (rfa) rfa.addEventListener('click', function () { refundApprovePanel(c).then(function () { document.getElementById('cm-confirm').scrollIntoView({ block: 'center' }); }); });
     wireCustomerOrder(c);  // Order ID: edit + load order details
   }
 
