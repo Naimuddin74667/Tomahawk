@@ -3923,7 +3923,7 @@ export default {
         if (request.method === 'POST' && act === 'ccShareAdd') {
           const kind = String((body && body.kind) || '');
           const id = String((body && body.claim_id) || '').trim().slice(0, 40);
-          if (kind !== 'wa' && kind !== 'claim') return json({ ok: false, error: 'Unknown share type' }, 400);
+          if (['wa', 'claim', 'wa_video', 'wa_factory', 'fac_sent', 'fac_reply'].indexOf(kind) < 0) return json({ ok: false, error: 'Unknown share type' }, 400);   // wa_video: SK 23 Dec "just the video nothing else"
           const row = await env.DB.prepare('SELECT claim_id FROM warranty_claims WHERE claim_id = ?').bind(id).first();
           if (!row) return json({ ok: false, error: 'No such request' }, 404);
           const user = authResult.user || (await resolveSession(request, env.DB));
@@ -3932,16 +3932,16 @@ export default {
           const dup = await env.DB.prepare("SELECT id, created_at FROM cc_shares WHERE claim_id = ? AND kind = ? AND created_at >= datetime('now', '-2 minutes') LIMIT 1").bind(id, kind).first();
           if (dup) return json({ ok: true, id: dup.id, dup: true });
           const ins = await env.DB.prepare('INSERT INTO cc_shares (kind, claim_id, by_user) VALUES (?, ?, ?) RETURNING id, created_at').bind(kind, id, who).first();
-          await srAddEvent(env.DB, id, { by: who, kind: 'note', note: kind === 'wa' ? 'Shared to the Customer care WhatsApp group' : 'Added to factory claims' }, {});
+          await srAddEvent(env.DB, id, { by: who, kind: 'note', note: kind === 'wa' ? 'Shared to the Customer care WhatsApp group' : (kind === 'wa_video' ? 'Video-only share to the Customer care WhatsApp group requested' : (kind === 'wa_factory' ? 'Factory message share to the Customer care WhatsApp group requested' : (kind === 'fac_sent' ? 'Sent to factory - waiting for their reply' : (kind === 'fac_reply' ? 'Factory replied' : 'Added to factory claims')))) }, {});
           return json({ ok: true, id: ins.id });
         }
         if (request.method === 'GET') {
           const kind = action === 'ccWaSharesList' ? 'wa' : 'claim';
           const after = Math.max(0, parseInt(url.searchParams.get('after') || '0', 10) || 0);
-          const rows = ((await env.DB.prepare('SELECT s.id, s.claim_id, s.by_user, s.created_at, w.product, w.order_skus, w.confirmed_sku, w.issue_type, w.issue_detail, w.order_date, w.city, w.platform, w.events_json, w.description, w.order_id, w.delivered_at, w.status, w.warranty_status ' +
-            'FROM cc_shares s LEFT JOIN warranty_claims w ON w.claim_id = s.claim_id WHERE s.kind = ? AND s.id > ? ORDER BY s.id LIMIT 20').bind(kind, after).all()) || {}).results || [];
+          const rows = ((await env.DB.prepare('SELECT s.id, s.kind, s.claim_id, s.by_user, s.created_at, w.product, w.order_skus, w.confirmed_sku, w.issue_type, w.issue_detail, w.order_date, w.city, w.platform, w.events_json, w.description, w.order_id, w.delivered_at, w.status, w.warranty_status ' +
+            'FROM cc_shares s LEFT JOIN warranty_claims w ON w.claim_id = s.claim_id WHERE (s.kind = ? OR (? = \'wa\' AND s.kind IN (\'wa_video\', \'wa_factory\'))) AND s.id > ? ORDER BY s.id LIMIT 20').bind(kind, kind, after).all()) || {}).results || [];
           return json({ ok: true, rows: rows.map(function (r) {
-            const base = { id: r.id, claim_id: r.claim_id, by_user: r.by_user, created_at: r.created_at, product: r.product, sku: r.confirmed_sku || r.order_skus,
+            const base = { id: r.id, kind: r.kind, claim_id: r.claim_id, by_user: r.by_user, created_at: r.created_at, product: r.product, sku: r.confirmed_sku || r.order_skus,
               problem: (r.issue_type || '') + (r.issue_detail ? ' — ' + r.issue_detail : '') };
             // Team WhatsApp group (SK 23 Dec layout): customer's own words, order date, days since, price lookup by order
             if (kind === 'wa') return Object.assign(base, { purchase_date: r.order_date, delivered_at: r.delivered_at, city: r.city, platform: r.platform,
