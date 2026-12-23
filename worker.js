@@ -464,7 +464,7 @@ const ROTP_ERR_REPEAT_MS = 3 * 60 * 60 * 1000;   // repeat a "login expired" ale
 
 // Group message (23-Dec-2026): 12:30 PM IST through SK's bot (99309 85554) with
 // the OTPs + return counts. Secrets: TEAM_PASSWORD (team site login), ALERT_KEY.
-const ROTP_GROUP_NAME = 'Naimuddin & Assistant'; // any other group needs Shikhar's OK on SK's side
+const ROTP_GROUP_NAME = 'All Returns'; // every group needs Shikhar's OK on SK's side
 const ROTP_GROUP_URL = 'https://team.tomahawk.tools/approvals/portal-alerts-api/send';
 const ROTP_DAY_START_H = 9;   // IST: OTPs are kept only when read from 9 AM …
 const ROTP_DAY_END_H = 20;    // … to 8 PM. At 8 PM the saved ones are cleared.
@@ -636,15 +636,42 @@ function rotpIsGroupWindow(ts) {
   return m >= 420 && m < 465;
 }
 
+// Posts one text to the group through SK's bot. Throws if the bot refuses it.
+async function rotpGroupPost(env, text) {
+  const res = await fetch(ROTP_GROUP_URL, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'Authorization': 'Basic ' + btoa('naimuddin:' + env.TEAM_PASSWORD), 'X-Alert-Key': env.ALERT_KEY },
+    body: JSON.stringify({ group: ROTP_GROUP_NAME, text })
+  });
+  const out = await res.json().catch(() => ({}));
+  if (!res.ok || out.ok !== true) throw new Error('SK bot ' + res.status + ': ' + String(out.error || out.message || 'send failed').slice(0, 200));
+}
+
+// One-time trial: OTP message, then a minute later a SAMPLE of the planned
+// "received" message (made-up numbers, says so).
+async function rotpGroupTrial(env) {
+  const first = await rotpGroupSend(env, true);
+  const key = 'rotp_test_received_all_returns';
+  if (first.error || !env.TEAM_PASSWORD || !env.ALERT_KEY || (await saGetSetting(env.DB, key))) return;
+  if (first.sent) await new Promise(r => setTimeout(r, 60000));
+  const text = 'SAMPLE ONLY - not real receipts\n\nAmazon Returns Received - ' + rotpDateLabel() +
+    '\n\nVLDD: 14 of 14 received\nXDQP: 8 of 9 received\n\nIssues:\n- XDQP 1234567890: not received\n- VLDD 9876543210: damaged';
+  try {
+    await rotpGroupPost(env, text);
+    await saSetSetting(env.DB, key, rotpTodayIST());
+    await rotpLog(env.DB, '', '', 'group-sent', 'SAMPLE received message');
+  } catch (e) { await rotpLog(env.DB, '', '', 'group-failed', 'SAMPLE received: ' + e.message); }
+}
+
 // Sends the group message, once per IST day. Only OTPs read today are used.
-// test = one-time trial (23-Dec-2026): goes on the first */15 tick between 9 AM
-// and 8 PM after both secrets are saved, marked TEST; the 12:30 message still goes.
+// test = one-time trial in the group (23-Dec-2026): goes on the first */15 tick
+// between 9 AM and 8 PM that the bot accepts, marked TEST; 12:30 still goes.
 async function rotpGroupSend(env, test) {
   const DB = env.DB;
   if (!env.TEAM_PASSWORD || !env.ALERT_KEY) return { skipped: 'TEAM_PASSWORD / ALERT_KEY not set' };
   await ensureRotpTables(DB);
   const today = rotpTodayIST();
-  const doneKey = test ? 'rotp_group_tested' : 'rotp_group_sent';
+  const doneKey = test ? 'rotp_test_otp_all_returns' : 'rotp_group_sent';
   const done = await saGetSetting(DB, doneKey);
   if (test ? done : done === today) return { skipped: 'already sent' };
   const data = {};
@@ -657,13 +684,7 @@ async function rotpGroupSend(env, test) {
   }
   const text = (test ? 'TEST - ' : '') + rotpGroupText(rotpDateLabel(), data);
   try {
-    const res = await fetch(ROTP_GROUP_URL, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'Authorization': 'Basic ' + btoa('naimuddin:' + env.TEAM_PASSWORD), 'X-Alert-Key': env.ALERT_KEY },
-      body: JSON.stringify({ group: ROTP_GROUP_NAME, text })
-    });
-    const out = await res.json().catch(() => ({}));
-    if (!res.ok || out.ok !== true) throw new Error('SK bot ' + res.status + ': ' + String(out.error || out.message || 'send failed').slice(0, 200));
+    await rotpGroupPost(env, text);
   } catch (e) {
     await rotpLog(DB, '', '', 'group-failed', (test ? 'TEST: ' : '') + e.message);
     return { error: e.message };
@@ -8379,7 +8400,7 @@ export default {
     if (rotpIsGroupWindow(event.scheduledTime || Date.now())) {
       ctx.waitUntil(rotpGroupSend(env).catch(err => console.error('return otp group:', err.message)));
     } else if (rotpInDayHours(event.scheduledTime)) {
-      ctx.waitUntil(rotpGroupSend(env, true).catch(err => console.error('return otp group test:', err.message)));
+      ctx.waitUntil(rotpGroupTrial(env).catch(err => console.error('return otp group test:', err.message)));
     }
     if (rotpIsClearWindow(event.scheduledTime || Date.now())) {
       ctx.waitUntil(rotpClearDay(env).catch(err => console.error('return otp clear:', err.message)));
