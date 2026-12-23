@@ -574,6 +574,28 @@ html[data-theme="light"] .bt-red   { color: #dc2626; }
 .rq-lb-cap { position: absolute; bottom: 14px; left: 0; right: 0; text-align: center; color: #ddd; font-size: 12px; }
 .rq-lb-cap a { color: #F5A800; }
 .rq-warn { color: var(--red); font-size: 12px; margin-top: 4px; }
+/* AI reads the invoice (23-Dec-2026): pre-fill note in the Verify order box */
+.vf-ai { border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent); background: color-mix(in srgb, var(--accent) 8%, transparent);
+  border-radius: 8px; padding: 8px 10px; font-size: 12px; line-height: 1.5; color: var(--text); overflow-wrap: anywhere; }
+.vf-ai b { font-weight: 700; }
+.vf-ai .vf-ai-why { color: var(--text2); margin: 4px 0 0; padding-left: 16px; }
+.vf-ai .vf-ai-bad { color: var(--red); font-weight: 700; }
+/* AI READ (23-Dec-2026): plain-English meaning of the customer's words in every popup */
+.ai-tag { margin-left: 8px; padding: 1px 7px; border-radius: 999px; font-size: 9.5px; letter-spacing: .04em; text-transform: none; font-weight: 600;
+  color: var(--text2); border: 1px solid var(--border); font-family: var(--font-body); vertical-align: 1px; }
+.ai-redo { font-size: 15px; line-height: 1; min-width: 32px; min-height: 32px; border-radius: 6px; color: var(--text2); text-decoration: none !important; }
+.ai-redo:hover { color: var(--accent); }
+.ai-redo:disabled { opacity: .45; cursor: default; }
+.ai-read { border-left: 3px solid color-mix(in srgb, var(--accent) 55%, transparent); }
+.ai-read .ai-meaning { font-size: 13.5px; line-height: 1.5; color: var(--text); overflow-wrap: anywhere; }
+.ai-read .rq-rows { margin-top: 10px; }
+.ai-read .ai-facts { margin: 0; padding-left: 16px; display: grid; gap: 2px; }
+.ai-read .ai-next { font-weight: 600; color: var(--text); overflow-wrap: anywhere; }
+.ai-read .ai-detail { color: var(--text2); margin-left: 6px; overflow-wrap: anywhere; }
+.ai-read .ai-note, .ai-quiet { font-size: 11.5px; color: var(--text2); margin-top: 8px; }
+.ai-quiet { margin-top: 0; }
+.ai-read .sk-line { display: block; margin: 6px 0; }
+@media (max-width: 700px) { .ai-read .rq-rows { grid-template-columns: 1fr; gap: 2px 0; } .ai-read .rq-rows .rq-lbl { margin-top: 6px; } }
 @media (max-width: 700px) { .rq-grid { grid-template-columns: 1fr; } }
 .cm-k { font-size: 10px; color: var(--text2); text-transform: uppercase; letter-spacing: .05em; margin-bottom: 2px; }
 .cm-sec { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 18px 0 8px; }
@@ -5550,6 +5572,63 @@ window.TMSku = (function () {
     if (!c.claim) return null;
     return requests.filter(function (r) { return r.claim_id === c.claim || r.prev_claim_id === c.claim; })[0] || null;
   }
+  // ══ AI READ (23-Dec-2026) ═══════════════════════════════════════════
+  // SK: "AI interpretation should be on all of them". The Worker (ccCaseInterpret)
+  // reads the customer's words with Cloudflare Workers AI and caches it per case,
+  // so opening a popup again costs nothing. Loads after the popup is shown, never
+  // blocks it; on failure one quiet line. Used by the request, case and query popups.
+  var aiReadMem = {}, aiReadBusy = {};   // id → last good answer (this page load) / a load in flight
+  var AI_WANTS = { replacement: 'Replacement', refund: 'Refund', repair: 'Repair', 'missing part': 'Missing part', info: 'Information', other: 'Other' };
+  function aiReadBody(res) {
+    var x = res.read || {}, w = x.wants || {};
+    return '<div class="ai-meaning">' + esc(x.meaning || '') + '</div>' +
+      '<div class="rq-rows">' +
+        '<span class="rq-lbl">Wants :</span><span><span class="rq-chip">' + esc(AI_WANTS[w.type] || 'Other') + '</span>' + (w.detail ? '<span class="ai-detail">' + esc(w.detail) + '</span>' : '') + '</span>' +
+        ((x.facts || []).length ? '<span class="rq-lbl">Facts :</span><ul class="ai-facts">' + x.facts.map(function (f) { return '<li>' + esc(f) + '</li>'; }).join('') + '</ul>' : '') +
+        '<span class="rq-lbl">Next step :</span><span class="ai-next">' + esc(x.next || '') + '</span>' +
+      '</div>' +
+      (res.stale ? '<div class="ai-note">Older read (the case changed since) · ' + esc(res.note || '') + '</div>'
+        : res.note ? '<div class="ai-note">' + esc(res.note) + '</div>' : '');
+  }
+  function aiReadSkel() {
+    return '<span class="sk-block sk-line" style="width:92%"></span><span class="sk-block sk-line" style="width:70%"></span>' +
+      '<span class="sk-block sk-line" style="width:40%;margin-top:12px"></span><span class="sk-block sk-line" style="width:56%"></span>';
+  }
+  // Section HTML; the load starts by itself once the popup has been drawn.
+  function aiReadHtml(id) {
+    if (!id) return '';
+    var have = aiReadMem[id];
+    if (!have) setTimeout(function () { aiReadLoad(id, false); }, 0);
+    return '<div class="cm-sec"><div class="cm-sec-title">AI read<span class="ai-tag">AI · may be wrong</span></div>' +
+      '<button type="button" class="linkish ai-redo" data-ai-redo="' + esc(id) + '" title="Read the customer\u2019s words again" aria-label="Read again">&#8635;</button></div>' +
+      '<div class="rq-card ai-read" data-ai-id="' + esc(id) + '" aria-live="polite"' + (have ? '' : ' aria-busy="true"') + '>' + (have ? aiReadBody(have) : aiReadSkel()) + '</div>';
+  }
+  function aiReadEls(id) {
+    return Array.prototype.filter.call(document.querySelectorAll('.ai-read[data-ai-id]'), function (el) { return el.getAttribute('data-ai-id') === id; });
+  }
+  function aiReadLoad(id, force) {
+    if (!aiReadEls(id).length) return;                       // popup already closed / changed
+    if (aiReadBusy[id] && !force) return;                    // a redraw while loading: the running load paints it
+    if (force) aiReadEls(id).forEach(function (el) { el.setAttribute('aria-busy', 'true'); el.innerHTML = aiReadSkel(); });
+    var paint = function (html) { aiReadEls(id).forEach(function (el) { el.removeAttribute('aria-busy'); el.innerHTML = html; }); };
+    var p;
+    try { p = api('ccCaseInterpret&id=' + encodeURIComponent(id) + (force ? '&refresh=1' : '')); } catch (e) { p = Promise.reject(e); }
+    aiReadBusy[id] = true;
+    p.then(function (res) {
+      aiReadBusy[id] = false;
+      if (res && res.ok && res.read) { aiReadMem[id] = res; paint(aiReadBody(res)); }
+      else paint(aiReadMem[id] ? aiReadBody(aiReadMem[id]) : '<div class="ai-quiet">AI read not available right now' + (res && res.error ? ' (' + esc(res.error) + ')' : '') + '.</div>');
+    }).catch(function () { aiReadBusy[id] = false; paint(aiReadMem[id] ? aiReadBody(aiReadMem[id]) : '<div class="ai-quiet">AI read not available right now.</div>'); });
+  }
+  // ↻ in any popup (one listener for all of them)
+  document.addEventListener('click', function (e) {
+    var b = e.target && e.target.closest ? e.target.closest('[data-ai-redo]') : null;
+    if (!b) return;
+    e.preventDefault(); e.stopPropagation();
+    b.disabled = true; setTimeout(function () { b.disabled = false; }, 4000);
+    aiReadLoad(b.getAttribute('data-ai-redo'), true);
+  });
+
   // Case popup block: the request's key details + a button to its full view
   // (photos, history, payments) — so the request ID alone gets you everything.
   function caseRequestHtml(c) {
@@ -5557,7 +5636,7 @@ window.TMSku = (function () {
     var r = caseRequest(c);
     var head = '<div class="cm-sec"><div class="cm-sec-title">Service request &mdash; <span class="mono">' + esc(c.claim) + '</span></div>' +
       (r ? '<button class="co-edit" id="cm-open-req">Open full request &#8594;</button>' : '') + '</div>';
-    if (!r) return head + '<div class="cm-muted" style="font-size:12px">Request details not loaded (older than 90 days).</div>';
+    if (!r) return head + '<div class="cm-muted" style="font-size:12px">Request details not loaded (older than 90 days).</div>' + aiReadHtml(c.claim);
     var f = function (k, v) { return '<div><div class="cm-k">' + k + '</div><div>' + (v ? esc(v) : '&#8212;') + '</div></div>'; };
     return head + '<div class="cm-summary">' +
       f('Problem', r.issue_type) + f('Warranty', r.warranty_status + (r.warranty_until ? ' (till ' + r.warranty_until + ')' : '')) +
@@ -5566,6 +5645,7 @@ window.TMSku = (function () {
       (r.description ? '<div class="span2"><div class="cm-k">Customer says</div><div>' + descHtml(r.description, '') + '</div></div>' : '<div></div><div></div>') +
       f('Files', (r.file_count || 0) + ' file(s)') +
       '</div>' +
+      aiReadHtml(r.claim_id) +   // AI READ (23-Dec-2026)
       // Out-of-warranty: the same Payments block as the request popup, so Step 2
       // and the final invoice can be handled from the open case (03-Nov-2026).
       (casePaysShown(r) ? payBlockHtml() : '');
@@ -6439,6 +6519,7 @@ window.TMSku = (function () {
         '</div>' +
         '<div class="req-files" id="req-files"><span class="muted">Loading…</span></div></div></div>' +
       '<div id="req-media-box" style="margin-top:12px" hidden></div>' +
+      aiReadHtml(r.claim_id) +   // AI READ (23-Dec-2026): under Product details, every request type (SR / WRN / DRN / NV)
       notesHtml() + resHtml() +
       // R3 — order details (verified SRN/WRN only; NV shows them in the Verify box)
       (!nv ? reqOrderDetailsHtml(r, oidWarn) : '') +
@@ -6477,7 +6558,7 @@ window.TMSku = (function () {
     var roc = document.getElementById('rq-open-case');
     if (roc) roc.addEventListener('click', function () { var c = reqCase(r); if (c) openCase(c); });
     modal.hidden = false;
-    if (isNV(r)) wireVerify(r);
+    if (isNV(r)) { wireVerify(r); invPrefill(r); }   // + AI read of the invoice (23-Dec-2026)
     // Request closed, or its case is closed → notes folded
     var nCase = r.case_id ? cases.filter(function (x) { return x.claim === r.claim_id || x.claim === r.prev_claim_id; })[0] : null;
     // Delivered date for the order (website orders) — fetched once, then saved on the request
@@ -6676,7 +6757,7 @@ window.TMSku = (function () {
   var VERIFY_PLATFORMS = ['Amazon', 'Flipkart', 'Website (Shopify)', 'Moglix', 'Other'];
   function verifyBoxHtml(r) {
     return '<div class="cm-sec"><div class="cm-sec-title">Verify order</div></div>' +
-      '<div class="pay-box" id="vf-box"><div class="pay-form">' +
+      '<div class="pay-box" id="vf-box"><div class="vf-ai" id="vf-ai" hidden></div><div class="pay-form">' +
         '<label for="vf-oid">Order ID</label><div><input class="sb-input" id="vf-oid" maxlength="40" value="' + esc(r.order_id || '') + '">' +
           '<div class="rq-warn" id="vf-warn"></div></div>' +
         '<label for="vf-plat">Bought on</label><select class="sb-input" id="vf-plat">' +
@@ -6694,6 +6775,39 @@ window.TMSku = (function () {
         // Bought outside Amazon / Flipkart / Website → verified only from the invoice; ask for it again if wrong
         '<button class="case-act" id="vf-inv" style="margin-left:auto">&#8635; Ask for invoice again</button></div>' +
       '<div id="vf-inv-box" style="margin-top:12px" hidden></div></div>';
+  }
+  // AI reads the invoice (23-Dec-2026): fills the Verify box with what the invoice photo says,
+  // so staff only check it and click Check. Never converts from here; quiet when it fails.
+  function invPrefill(r) {
+    var box = document.getElementById('vf-ai'); if (!box) return;
+    var ids = ['vf-oid', 'vf-plat', 'vf-date', 'vf-prod'], touched = {};
+    ids.forEach(function (k) { var el = document.getElementById(k); if (el) el.addEventListener('input', function (e) { if (e.isTrusted) touched[k] = true; }); });
+    box.hidden = false; box.innerHTML = '<span class="sk-block" style="width:55%"></span>';
+    api('ccInvoiceRead&claim_id=' + encodeURIComponent(r.claim_id)).then(function (res) {
+      if (openReqId !== r.claim_id || document.getElementById('vf-ai') !== box) return;
+      var v = res && res.ok && res.verdict, p = v && v.prefill;
+      if (!v || v.level === 'none' || !p) { box.hidden = true; return; }
+      var put = function (k, val, ev) {
+        var el = document.getElementById(k); if (!el || !val || touched[k]) return false;
+        if (k === 'vf-plat' && ![].some.call(el.options, function (o) { return o.value === val; })) return false;
+        if (el.value === val) return false;
+        el.value = val; el.dispatchEvent(new Event(ev || 'input', { bubbles: true })); return true;
+      };
+      put('vf-oid', p.order_id); put('vf-plat', p.platform, 'change');
+      if (put('vf-date', p.order_date)) { var dh = document.getElementById('vf-date').nextElementSibling; if (dh && dh.classList.contains('pay-hint')) dh.textContent = 'read from the invoice photo (AI) \u2014 check it'; }
+      var prod = document.getElementById('vf-prod');
+      if (p.product_sku && prod && !touched['vf-prod'] && !prod.value.trim() && window.TMSku) { TMSku.set(prod, p.product_sku); prod.dispatchEvent(new Event('input', { bubbles: true })); }
+      var t = res.typed || {}, diff = [];
+      if (t.order_id && p.order_id && t.order_id.replace(/\s/g, '').toUpperCase() !== p.order_id) diff.push('order ' + t.order_id);
+      if (t.order_date && p.order_date && t.order_date !== p.order_date) diff.push('date ' + t.order_date);
+      box.innerHTML = '<b>AI read from invoice</b> <span class="ai-tag">AI · may be wrong</span><br>' +
+        [p.order_id ? 'Order <b>' + esc(p.order_id) + '</b>' : '', p.platform ? esc(p.platform) : '', p.order_date ? 'dated <b>' + esc(p.order_date) + '</b>' : '',
+         p.product_sku ? 'product <b>' + esc(p.product_sku) + '</b>' : ''].filter(Boolean).join(' · ') +
+        '<br>Sold by ' + (p.seller_ours ? esc(p.seller || 'us') + ' (ours)' : '<span class="vf-ai-bad">' + esc(p.seller || 'not readable') + ' — not our company</span>') +
+        (diff.length ? '<br>Customer typed: ' + esc(diff.join(' · ')) : '') +
+        (v.why && v.why.length ? '<ul class="vf-ai-why">' + v.why.map(function (w) { return '<li>' + esc(w) + '</li>'; }).join('') + '</ul>' : '') +
+        '<div class="pay-hint" style="margin-top:4px">Filled in below. Check it against the photo, then click Check order.</div>';
+    }).catch(function () { if (document.getElementById('vf-ai') === box) box.hidden = true; });
   }
   function wireVerify(r) {
     var chk = document.getElementById('vf-check'), go = document.getElementById('vf-go'), res = document.getElementById('vf-res');
@@ -6736,7 +6850,9 @@ window.TMSku = (function () {
         res.innerHTML = (p.found ? '✓ Order found in our records' : 'Using the purchase date from the invoice') +
           ' · bought ' + esc(p.order_date) + ' on ' + esc(p.platform) + (p.items ? ' · ' + esc(p.items) : '') +
           '<br><span class="badge ' + (under ? 'b-green' : 'b-amber') + '">' + esc(p.warranty_status) + '</span> until ' + esc(p.warranty_until) +
-          ' → becomes <b>' + esc(p.prefix) + '-</b>';
+          ' → becomes <b>' + esc(p.prefix) + '-</b>' +
+          // One free warranty claim per order (23-Dec-2026): the Worker warns, the team decides
+          (p.warning ? '<br><span style="color:var(--red);font-weight:700">&#9888; ' + esc(p.warning) + '</span>' : '');
         // Order found → offer its items as one-click product picks (single item: pre-filled)
         var items = p.item_skus || [], box = document.getElementById('vf-items');
         if (items.length === 1 && !prodEl.value.trim()) TMSku.set(prodEl, items[0]);
@@ -7992,6 +8108,7 @@ window.TMSku = (function () {
       (x.confirm_error ? '<div class="qry-err">The confirmation email did not reach this customer. Check the email address, or call them.</div>' : '') +
       (x.file_error ? '<div class="qry-err">Some photos could not be saved. Ask the customer for them again if you need them.</div>' : '') +
       '<div class="cm-sec"><span class="cm-sec-title">Message</span></div><div class="qry-text">' + esc(x.message) + '</div>' +
+      aiReadHtml(x.query_id) +   // AI READ (23-Dec-2026)
       (x.files ? '<div class="cm-sec"><span class="cm-sec-title">Photos</span></div><div class="req-files" id="qry-files"></div>' : '') +
       (x.replies || []).map(function (r) {
         return '<div class="cm-sec"><span class="cm-sec-title">Our reply</span><span class="cm-muted">' + esc(r.by) + ' · ' + esc(fmtWhen(r.at)) + '</span></div><div class="qry-text ours">' + esc(r.text) + '</div>';
