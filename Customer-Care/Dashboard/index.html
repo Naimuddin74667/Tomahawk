@@ -695,6 +695,23 @@ html:not([data-theme="light"]) .age-amber { color: var(--accent); }
 /* Straight line after each group heading, filling the rest of the row, in the group's colour. */
 .grp::after { content: ''; flex: 1; height: 1px; margin-left: 4px; background: color-mix(in srgb, var(--gc) 40%, transparent); }
 .tile-split { display: flex; gap: 10px; margin-top: 6px; font-size: 10.5px; color: var(--text2); font-weight: 600; }
+/* Grievances & escalations (SK 23 Dec 2026: "the formatting should also be so that it looks important") */
+.tile.urgent { background: var(--bad-soft); border-color: color-mix(in srgb, var(--red) 45%, var(--border)); box-shadow: inset 4px 0 0 var(--red); }
+.tile.urgent .tile-n { color: var(--red); font-weight: 800; }
+.tile.urgent .tile-l { color: var(--red); font-weight: 800; }
+.tile.urgent:hover, .tile.urgent.active { border-color: var(--red); box-shadow: inset 4px 0 0 var(--red), inset 0 0 0 1px var(--red); }
+#grv-panel { border-color: color-mix(in srgb, var(--red) 45%, var(--border)); box-shadow: inset 4px 0 0 var(--red); }
+#grv-panel .panel-title { color: var(--red); }
+#grv-note { text-align: left; font-size: 12px; line-height: 1.4; }
+@media (max-width: 1100px) { #grv-panel .req-head .req-chips { flex: 1 1 100%; } }
+#grv-panel .grv-grp { padding: 10px 2px 8px; }
+#grv-panel .grv-grp:first-child { padding-top: 2px; }
+#grv-panel .case-table + .grv-grp { padding-top: 22px; }
+.case-table tr.urg td { background: var(--bad-soft); }
+.case-table tr.urg td:first-child { box-shadow: inset 3px 0 0 var(--red); }
+.case-table tr.urg .badge.b-red { font-weight: 800; text-transform: uppercase; letter-spacing: .03em; }
+.case-table tr.grv-quiet td { opacity: .6; }
+.case-table tr.grv-quiet:hover td { opacity: 1; }
 .esc-issue { font-weight: 700; color: var(--red); background: color-mix(in srgb, var(--red) 12%, transparent); border: 1px solid color-mix(in srgb, var(--red) 35%, transparent); border-radius: 8px; padding: 9px 12px; font-size: 13px; }
 .esc-issue-sub { font-weight: 500; font-size: 11.5px; color: var(--text2); margin-top: 2px; }
 .esc-note { font-size: 11.5px; color: var(--text2); margin-top: 8px; }
@@ -1338,16 +1355,25 @@ html[data-theme="light"] { --todo: #ECECE6; --todo-ink: #8A8A83; }
 
   <!-- Grievances (23-Dec-2026, SK): mail to grievance@tomahawk.tools — the real escalations.
        Synced from Zoho Desk every 10 minutes. Law: reply within 48 hours, resolve within 1 month. -->
+  <!-- 23-Dec-2026 (SK): one list "Grievances & escalations" — grievances first, then the courier
+       escalations that used to sit inside Needs attention. Each group keeps its own columns. -->
   <div class="panel" id="grv-panel" style="display:none">
     <div class="panel-head-row req-head">
-      <div class="panel-title">Grievances</div>
-      <div class="req-chips"><span class="muted" id="grv-note">Reply within 48 hours · resolve within 1 month (e-commerce law). Click a row to open the ticket in Zoho Desk.</span></div>
+      <div class="panel-title">Grievances &amp; escalations</div>
+      <div class="req-chips"><span class="muted" id="grv-note">Grievances: reply in 48 h, resolve in 1 month (e-commerce law); click a row to open it in Zoho Desk. Escalations: raise a ticket on the courier portal.</span></div>
     </div>
     <div class="table-wrap">
-      <table class="case-table">
+      <div class="grp grv-grp" id="grv-grp-g" style="--gc:var(--red)"><i></i><span class="grp-l">Grievances</span><span class="grp-n" id="grv-n-g">0</span><span class="grp-h">Mail to grievance@ &mdash; reply within 48 hours</span></div>
+      <table class="case-table grouped">
         <colgroup><col style="width:9%"><col style="width:14%"><col style="width:33%"><col style="width:11%"><col style="width:17%"><col style="width:16%"></colgroup>
         <thead><tr><th>Ticket</th><th>Customer</th><th>Subject</th><th>Received</th><th>Status</th><th>Deadline</th></tr></thead>
         <tbody id="grv-body"></tbody>
+      </table>
+      <div class="grp grv-grp" id="grv-grp-e" style="--gc:var(--red)"><i></i><span class="grp-l">Escalations</span><span class="grp-n" id="grv-n-e">0</span><span class="grp-h">Raise a ticket on the courier portal</span></div>
+      <table class="case-table grouped" id="esc-table">
+        <colgroup><col style="width:11%"><col style="width:11%"><col style="width:8%"><col style="width:18%"><col style="width:12%"><col style="width:11%"><col style="width:15%"><col style="width:7%"><col style="width:7%"></colgroup>
+        <thead><tr><th>Request ID</th><th>Customer</th><th>Type</th><th>Product</th><th>Reference</th><th>Status</th><th>What&#8217;s needed</th><th>TAT</th><th>Action</th></tr></thead>
+        <tbody id="esc-body"></tbody>
       </table>
     </div>
   </div>
@@ -2605,9 +2631,11 @@ window.TMSku = (function () {
   //                (repair/replacement in progress, refund pending)
   //   Going out — green: forward booked until delivered (+ delivery problems)
   var TILES = [
+    // SK 23 Dec 2026: "grievances and urgent pages to be the same ... on the left" — one tile, first, top-left.
+    // Key stays 'grievance' so anything that pointed at the old Grievances tile lands here.
+    { key: 'grievance', label: 'Grievances & escalations', c: 'var(--red)', urgent: true, test: isEscalation },
     { key: 'requests', label: 'New requests', c: 'var(--text)', test: function () { return false; } },
-    { key: 'verify', label: 'Needs attention', c: 'var(--accent)', test: needsAttention },
-    { key: 'grievance', label: 'Grievances', c: 'var(--red)', test: function () { return false; } },   // SK 23 Dec: "they are the real escalations"
+    { key: 'verify', label: 'Needs attention', c: 'var(--accent)', test: function (c) { return needsAttention(c) && !isEscalation(c); } },
     { key: 'upcoming', label: 'Upcoming', c: 'var(--accent)', test: function (c) { return c.st.tone === 'in' || c.st.tone === 'bad-in'; } },
     { key: 'inprocess', label: 'In process', c: 'var(--text)', test: function (c) { return c.st.tone === 'house'; } },
     { key: 'goingout', label: 'Going out', c: 'var(--green)', test: function (c) { return c.st.tone === 'out' || c.st.tone === 'bad-out'; } },
@@ -2621,6 +2649,10 @@ window.TMSku = (function () {
     // + a forward delivery attempt failed and nobody has called the customer yet
     return !!c.st.attn || !!(c.esc && !c.esc.raised) || !!c.call;
   }
+  // Escalation = exactly the old "Escalation needed" group of Needs attention (attnGroup 4):
+  // courier never marked it delivered (nocourier), or an open courier issue with no ticket raised
+  // (and no customer call pending). Since 23 Dec it lives on the Grievances & escalations tile.
+  function isEscalation(c) { return needsAttention(c) && attnGroup(c) === 4; }
   // Forward shipment with a failed delivery attempt (any courier, from the
   // scan summary) → team calls the customer once to understand the issue.
   // Cleared by "Called"; a newer failed attempt brings it back.
@@ -3172,15 +3204,22 @@ window.TMSku = (function () {
   function renderTiles() {
     var el = document.getElementById('tiles');
     el.innerHTML = TILES.map(function (t) {
-      var n = t.key === 'requests' ? reqToReview().length : t.key === 'queries' ? queries.filter(qryOpen).length : t.key === 'grievance' ? grievances.filter(grvNeedsUs).length : cases.filter(t.test).length;
+      var nG = 0, nE = 0;
+      if (t.key === 'grievance') { nG = grievances.filter(grvNeedsUs).length; nE = cases.filter(t.test).length; }
+      var n = t.key === 'requests' ? reqToReview().length : t.key === 'queries' ? queries.filter(qryOpen).length : t.key === 'grievance' ? nG + nE : cases.filter(t.test).length;
       var split = '';
-      if (t.key === 'verify' && n) {   // "3 verify · 1 arriving · 15 escalate"
-        var g = [0, 0, 0, 0]; cases.filter(t.test).forEach(function (c) { g[attnGroup(c)]++; });
-        split = '<div class="tile-split">' + [['verify', 'var(--green)'], ['arriving', 'var(--accent)'], ['call', 'var(--text)'], ['escalate', 'var(--red)']].map(function (x, i) {
+      if (t.key === 'verify' && n) {   // "3 verify · 1 arriving · 2 call · 1 RTO" (escalations moved to their own tile, 23 Dec)
+        var g = ATTN_GROUPS.map(function () { return 0; }); cases.filter(t.test).forEach(function (c) { g[attnGroup(c)]++; });
+        split = '<div class="tile-split">' + [['verify', 'var(--green)'], ['arriving', 'var(--accent)'], ['call', 'var(--text)'], ['RTO', 'var(--red)']].map(function (x, i) {
           return g[i] ? '<span><b style="color:' + x[1] + '">' + g[i] + '</b> ' + x[0] + '</span>' : '';
         }).join('') + '</div>';
       }
-      return '<button class="tile' + (tileFilter === t.key ? ' active' : '') + '" data-f="' + t.key + '" style="--tile-c:' + t.c + '">' +
+      if (t.key === 'grievance' && n) {   // "2 grievances · 33 escalations"
+        split = '<div class="tile-split">' + [[nG, nG === 1 ? 'grievance' : 'grievances'], [nE, nE === 1 ? 'escalation' : 'escalations']].map(function (x) {
+          return x[0] ? '<span><b style="color:var(--red)">' + x[0] + '</b> ' + x[1] + '</span>' : '';
+        }).join('') + '</div>';
+      }
+      return '<button class="tile' + (t.urgent ? ' urgent' : '') + (tileFilter === t.key ? ' active' : '') + '" data-f="' + t.key + '" style="--tile-c:' + t.c + '">' +
         '<div class="tile-n">' + n + '</div><div class="tile-l">' + esc(t.label) + '</div>' + split + '</button>';
     }).join('');
     el.querySelectorAll('.tile').forEach(function (t) {
@@ -3254,6 +3293,7 @@ window.TMSku = (function () {
   document.querySelectorAll('.table-wrap').forEach(function (w) { w.addEventListener('scroll', closeThPop); });
 
   function renderTable() {
+    if (tileFilter === 'grievance') { renderGrievances(); return; }   // combined list lives in #grv-panel
     var q = document.getElementById('q').value.trim().toLowerCase();
     var tile = TILES.filter(function (t) { return t.key === tileFilter; })[0];
     document.getElementById('panel-title').textContent = tile ? tile.label : 'All cases';
@@ -3293,6 +3333,22 @@ window.TMSku = (function () {
           '<span class="grp-n">' + counts[lastGroup] + '</span><span class="grp-h">' + esc(g.hint) + '</span></div></td>';
         body.appendChild(gh);
       }
+      body.appendChild(caseRowEl(c));
+    });
+    // Paged views: pad a short page to 10 equal rows so the pager never moves.
+    if (!grouped) {
+      for (var i = rows.length; i < PAGE_SIZE; i++) {
+        var pad = document.createElement('tr');
+        pad.setAttribute('aria-hidden', 'true');
+        pad.innerHTML = '<td colspan="9">&nbsp;<div class="sub">&nbsp;</div></td>';
+        body.appendChild(pad);
+      }
+    }
+    renderPager(grouped ? 0 : total, totalPages);
+  }
+
+  // One case row (9 columns) — used by the cases table and the Escalations group.
+  function caseRowEl(c) {
       var tr = document.createElement('tr');
       tr.className = 'case-row' + (c.st.attn === 'verify' ? ' attn' : '');
       // Fixed 9 columns (23-Nov-2026): Request ID · Customer · Type · Product ·
@@ -3321,18 +3377,7 @@ window.TMSku = (function () {
           load(false);
         } catch (err) { alert("Couldn't save: " + err.message); cb.disabled = false; cb.innerHTML = 'Called &#10003;'; }
       });
-      body.appendChild(tr);
-    });
-    // Paged views: pad a short page to 10 equal rows so the pager never moves.
-    if (!grouped) {
-      for (var i = rows.length; i < PAGE_SIZE; i++) {
-        var pad = document.createElement('tr');
-        pad.setAttribute('aria-hidden', 'true');
-        pad.innerHTML = '<td colspan="9">&nbsp;<div class="sub">&nbsp;</div></td>';
-        body.appendChild(pad);
-      }
-    }
-    renderPager(grouped ? 0 : total, totalPages);
+      return tr;
   }
 
   function renderPager(total, totalPages) {
@@ -7858,16 +7903,21 @@ window.TMSku = (function () {
     }
     return '\u2014';
   }
+  // Grievances & escalations (SK 23 Dec 2026): one list, GRIEVANCES first, then ESCALATIONS.
   function renderGrievances() {
+    renderEscalations();
     var body = document.getElementById('grv-body');
+    document.getElementById('grv-n-g').textContent = grievances.filter(grvNeedsUs).length + ' need us · ' + grievances.length + ' total';
     if (grvErr) { body.innerHTML = '<tr><td colspan="6" class="muted">' + esc(grvErr) + '</td></tr>'; return; }
     if (!grievances.length) { body.innerHTML = '<tr><td colspan="6" class="muted">No grievance mails yet.</td></tr>'; return; }
-    var rows = grievances.slice().sort(function (a, b) {   // the ones that need us first, then newest
-      return (grvNeedsUs(b) ? 1 : 0) - (grvNeedsUs(a) ? 1 : 0) || String(b.received_at || '').localeCompare(String(a.received_at || ''));
+    // need us first, then still open, closed last (quieter); newest first inside each
+    var rank = function (g) { var st = grvState(g); return st.us ? 0 : st.k === 'closed' ? 2 : 1; };
+    var rows = grievances.slice().sort(function (a, b) {
+      return rank(a) - rank(b) || String(b.received_at || '').localeCompare(String(a.received_at || ''));
     });
     body.innerHTML = rows.map(function (g) {
       var st = grvState(g);
-      return '<tr class="case-row' + (st.us ? ' attn' : '') + '" data-url="' + esc(g.desk_url || '') + '">' +
+      return '<tr class="case-row' + (st.us ? ' urg' : st.k === 'closed' ? ' grv-quiet' : '') + '" data-url="' + esc(g.desk_url || '') + '">' +
         '<td class="mono">#' + esc(g.ticket_no) + (g.claim_ids ? '<div class="sub mono">' + esc(g.claim_ids) + '</div>' : '') + '</td>' +
         '<td class="name-cell" title="' + esc(g.customer || '') + '">' + esc(g.customer || '\u2014') + '</td>' +
         '<td class="prod-cell" title="' + esc(g.subject || '') + '">' + esc(g.subject || '\u2014') + '</td>' +
@@ -7878,6 +7928,15 @@ window.TMSku = (function () {
     body.querySelectorAll('tr[data-url]').forEach(function (tr) {
       tr.addEventListener('click', function () { if (/^https:\/\/desk\.zoho\.in\//.test(tr.dataset.url)) window.open(tr.dataset.url, '_blank', 'noopener'); });
     });
+  }
+
+  function renderEscalations() {
+    var rows = cases.filter(isEscalation), body = document.getElementById('esc-body');
+    document.getElementById('grv-n-e').textContent = rows.length;
+    navCases = rows.slice();   // J/K inside the case popup walks the escalations
+    body.innerHTML = '';
+    if (!rows.length) { body.innerHTML = '<tr><td colspan="9" class="muted">No courier escalations right now.</td></tr>'; return; }
+    rows.forEach(function (c) { body.appendChild(caseRowEl(c)); });
   }
 
   var queries = [], qryFilter = 'open', qryPage = 1, openQryId = null, qryDraft = {}, qryLoadErr = '';
