@@ -5667,12 +5667,15 @@ export default {
           // Refresh live tracking stages first (see refreshDelhiveryStages);
           // &refresh=1 (the ↻ Refresh link) ignores the 10-minute freshness
           // window. A tracking failure never blocks the list itself.
-          try {
-            await refreshDelhiveryStages(env, url.searchParams.get('refresh') === '1');
-          } catch (e) { console.error('delhivery stage refresh failed:', e.message); }
-          try {
-            await refreshEkartStages(env, url.searchParams.get('refresh') === '1');
-          } catch (e) { console.error('ekart stage refresh failed:', e.message); }
+          // 23-Dec-2026 (SK: "it just takes time, see if we could make faster"): on a normal open the list
+          // answers at once from D1 and tracking refreshes in the background (shows on the next open/Refresh).
+          // The ↻ Refresh link (&refresh=1) still waits for live tracking, as before.
+          const liveNow = url.searchParams.get('refresh') === '1';
+          const stageJob = (async () => {
+            try { await refreshDelhiveryStages(env, liveNow); } catch (e) { console.error('delhivery stage refresh failed:', e.message); }
+            try { await refreshEkartStages(env, liveNow); } catch (e) { console.error('ekart stage refresh failed:', e.message); }
+          })();
+          if (liveNow) await stageJob; else ctx.waitUntil(stageJob);
           // ?limit= (default 100, max 500) — the Customer Care Dashboard asks for more.
           const lim = Math.min(500, Math.max(1, parseInt(url.searchParams.get('limit') || '100', 10) || 100));
           const rows = await env.DB.prepare(
