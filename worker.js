@@ -2142,7 +2142,8 @@ const ACTION_TIERS = {
   // Internal notes on requests / cases (20-Nov-2026)
   ccNotesList: 'viewer_read', ccNoteAdd: 'manager_up',
   ccShareAdd: 'manager_up', ccWaSharesList: 'viewer_read', ccClaimAddsList: 'viewer_read',
-  ccGrievanceSync: 'manager_up', ccGrievanceList: 'viewer_read',   // Grievance officer mails on the portal (23-Dec-2026)   // WhatsApp-to-team + Add to factory claims (23-Dec-2026)
+  ccGrievanceSync: 'manager_up', ccGrievanceList: 'viewer_read',
+  ccClaimShare: 'viewer_read',   // factory share page data, no customer fields (23-Dec-2026)   // Grievance officer mails on the portal (23-Dec-2026)   // WhatsApp-to-team + Add to factory claims (23-Dec-2026)
   ccCallTry: 'manager_up', // Customer Care: call not received / unable to reach (21-Dec-2026)
   // Exotel click-to-call (21-Dec-2026). exotelCallback is only a nudge: it never trusts what is posted (see exoRefresh)
   ccCallStart: 'manager_up', ccCallList: 'viewer_read', exotelCallback: 'public',
@@ -3872,6 +3873,19 @@ export default {
           const row = await env.DB.prepare("INSERT INTO cc_notes (case_key, note, by_user) VALUES (?, ?, ?) RETURNING id, case_key, note, by_user, created_at").bind(key, note, who).first();
           return json({ ok: true, note: row });
         }
+      }
+      // ── FACTORY SHARE (23-Dec-2026, SK: "link to share with factory (hosted on tomahawk server)").
+      //   Factory Claims' page on team.tomahawk.tools/claim/<id>-<token> reads ONLY these fields: never the
+      //   customer's name, phone, email, address, order ID or invoice uploads.
+      if (request.method === 'GET' && action === 'ccClaimShare') {
+        await ensureServiceRequestCols(env.DB);
+        const qid = String(url.searchParams.get('claim_id') || '').trim().slice(0, 40);
+        const row = await env.DB.prepare('SELECT product, order_skus, confirmed_sku, order_date, issue_type, issue_detail, files_json FROM warranty_claims WHERE claim_id = ?').bind(qid).first();
+        if (!row) return json({ ok: false, error: 'No such request' }, 404);
+        const files = (await srSignedFiles(env, row)).filter(function (f) { return f.kind !== 'invoice'; })
+          .map(function (f) { return { path: f.path, mime: f.mime, url: f.url, kind: f.kind || null }; });
+        return json({ ok: true, product: row.product, sku: row.confirmed_sku || row.order_skus, purchase_date: row.order_date,
+          problem: (row.issue_type || '') + (row.issue_detail ? ' \u2014 ' + row.issue_detail : ''), files: files });
       }
       // ── GRIEVANCES (23-Dec-2026, SK: "we need it on the portal ... they are the real escalations").
       //   Mail to grievance@tomahawk.tools lands in Zoho Desk. Care's server reads those tickets every 10 min
