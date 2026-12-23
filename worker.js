@@ -3921,12 +3921,14 @@ export default {
         if (request.method === 'GET') {
           const kind = action === 'ccWaSharesList' ? 'wa' : 'claim';
           const after = Math.max(0, parseInt(url.searchParams.get('after') || '0', 10) || 0);
-          const rows = ((await env.DB.prepare('SELECT s.id, s.claim_id, s.by_user, s.created_at, w.product, w.order_skus, w.confirmed_sku, w.issue_type, w.issue_detail, w.order_date, w.city, w.platform, w.events_json ' +
+          const rows = ((await env.DB.prepare('SELECT s.id, s.claim_id, s.by_user, s.created_at, w.product, w.order_skus, w.confirmed_sku, w.issue_type, w.issue_detail, w.order_date, w.city, w.platform, w.events_json, w.description, w.order_id, w.delivered_at, w.status, w.warranty_status ' +
             'FROM cc_shares s LEFT JOIN warranty_claims w ON w.claim_id = s.claim_id WHERE s.kind = ? AND s.id > ? ORDER BY s.id LIMIT 20').bind(kind, after).all()) || {}).results || [];
           return json({ ok: true, rows: rows.map(function (r) {
             const base = { id: r.id, claim_id: r.claim_id, by_user: r.by_user, created_at: r.created_at, product: r.product, sku: r.confirmed_sku || r.order_skus,
               problem: (r.issue_type || '') + (r.issue_detail ? ' — ' + r.issue_detail : '') };
-            if (kind === 'wa') return Object.assign(base, { purchase_date: r.order_date, city: r.city, platform: r.platform });
+            // Team WhatsApp group (SK 23 Dec layout): customer's own words, order date, days since, price lookup by order
+            if (kind === 'wa') return Object.assign(base, { purchase_date: r.order_date, delivered_at: r.delivered_at, city: r.city, platform: r.platform,
+              words: r.description || r.issue_detail || '', order_id: r.order_id, status: r.status, warranty_status: r.warranty_status });
             // Factory side: never the customer's name, phone, address or order ID
             const foc = srEvents(r).filter(function (e) { return e && /^(FOC|Spare) part sent: /.test(e.note || ''); }).map(function (e) { return e.note.replace(/^(FOC|Spare) part sent: /, ''); });
             return Object.assign(base, { part_sent: foc.length ? foc[foc.length - 1] : null });

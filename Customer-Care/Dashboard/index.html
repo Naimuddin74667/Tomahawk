@@ -708,6 +708,7 @@ body #req-panel .case-table td.mono { font-size: 12.5px; }
 body #req-panel .case-table .badge { font-size: 10.5px; }
 /* Long marketplace titles stay on one line (full name on hover) so rows don't grow */
 #req-panel .case-table td.req-prod { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.case-table td.prod-cell .prod-name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #req-panel .case-table td.mono { white-space: nowrap; }
 </style>
 
@@ -940,6 +941,8 @@ body .req-head .req-chips { flex: 1; min-width: 0; display: flex; flex-wrap: now
 .req-card-done { flex: 0 0 96px; margin-left: 8px; background: var(--surface2, rgba(0,0,0,.03)); }
 .req-card-done b { color: var(--text2); }
 @media (max-width: 1100px) { .req-head { flex-wrap: wrap; } .req-head .req-chips { order: 3; flex-basis: 100%; } }
+/* Phone (23-Dec-2026): 7 cards don't fit — keep them readable and swipe sideways */
+@media (max-width: 700px) { body .req-head .req-chips { overflow-x: auto; -webkit-overflow-scrolling: touch; padding-bottom: 2px; } body .req-head .req-chips .req-card { flex: 0 0 auto; min-width: 112px; min-height: 44px; } }
 </style>
 <style>
 /* General queries (17-Dec-2026): queries from tomahawk.tools/pages/help */
@@ -1324,6 +1327,22 @@ html[data-theme="light"] { --todo: #ECECE6; --todo-ink: #8A8A83; }
       <button class="pager-btn" id="req-pager-prev">&#8592; Prev</button>
       <span class="pager-ind" id="req-pager-ind"></span>
       <button class="pager-btn" id="req-pager-next">Next &#8594;</button>
+    </div>
+  </div>
+
+  <!-- Grievances (23-Dec-2026, SK): mail to grievance@tomahawk.tools — the real escalations.
+       Synced from Zoho Desk every 10 minutes. Law: reply within 48 hours, resolve within 1 month. -->
+  <div class="panel" id="grv-panel" style="display:none">
+    <div class="panel-head-row req-head">
+      <div class="panel-title">Grievances</div>
+      <div class="req-chips"><span class="muted" id="grv-note">Reply within 48 hours · resolve within 1 month (e-commerce law). Click a row to open the ticket in Zoho Desk.</span></div>
+    </div>
+    <div class="table-wrap">
+      <table class="case-table">
+        <colgroup><col style="width:9%"><col style="width:14%"><col style="width:33%"><col style="width:11%"><col style="width:17%"><col style="width:16%"></colgroup>
+        <thead><tr><th>Ticket</th><th>Customer</th><th>Subject</th><th>Received</th><th>Status</th><th>Deadline</th></tr></thead>
+        <tbody id="grv-body"></tbody>
+      </table>
     </div>
   </div>
 
@@ -2384,6 +2403,34 @@ window.TMSku = (function () {
   var page = 1, PAGE_SIZE = 10;   // pagination — same 10-per-page as the Blinkit RO Ledger
 
   function esc(v) { return String(v == null ? '' : v).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
+  // Product column (SK 23 Dec 2026: "model number and then product name"): model code in bold, short name under it.
+  function prodLabel(title, skus) {
+    title = String(title || '').replace(/[®™]/g, '').trim();
+    var list = String(skus || '').split(',').map(function (s) { return s.replace(/\s+x\d+\s*$/i, '').trim(); }).filter(Boolean);
+    var main = list.filter(function (s) { return !/^(TBA|CHA|BAT)-/i.test(s); })[0] || list[0] || '';
+    var model = '', m = /\b([A-Z]{1,5}\d{0,4}-?[A-Z]?\d{1,5}[A-Z]?)\b/.exec(title);   // the title's own model first
+    if (m && title.toUpperCase() !== main.toUpperCase()) model = m[1];
+    if (!model) { m = /^([A-Z]+\d*[A-Z]*)(-[A-Z]?\d+[A-Z]?)?/.exec(main.toUpperCase()); if (m && /\d/.test(m[0]) && m[0].length >= 4) model = m[0]; }
+    if (!model && (m = /\b([A-Z]{2,5}-\d{2,5}[A-Z]?)\b/.exec(main.toUpperCase()))) model = m[1];   // e.g. T-CTI-0290-…
+    var clean = function (s) {
+      if (model) s = s.replace(new RegExp('\\b' + model.replace(/-/g, '[- ]?') + '\\b', 'i'), ' ');
+      return s.replace(/\b(tomahawk|konrad)\b/gi, ' ').replace(/\((bare tool|no battery)\)/gi, ' ').replace(/\s*\([^)]*\)?\s*$/, '').replace(/^[\s\W]+|[\s\W]+$/g, '').replace(/\s+/g, ' ');
+    };
+    var name = '';
+    if (main && title.toUpperCase() === main.toUpperCase()) {   // the title is only the SKU: make words from it
+      name = clean(main.replace(/^T-(?=[A-Z])/, '').replace(/[_-]+/g, ' ').replace(/\b(CL|B|C|D|N|DBK|S|\d+B|\d+AH|\d+I)\b/gi, ' '));
+    } else {
+      var segs = title.split(/\s\|\s|,\s|\s[–—]\s|\s-\s|\s\[/);
+      for (var i = 0; i < segs.length && !name; i++) { var c = clean(segs[i]); if (/[a-z]{3}/i.test(c)) name = c; }
+    }
+    if (!model && !name) name = title;
+    return { model: model, name: name };
+  }
+  function prodCell(title, skus) {
+    var p = prodLabel(title, skus);
+    if (!p.model) return esc(p.name || '\u2014');
+    return '<b class="mono">' + esc(p.model) + '</b>' + (p.name ? '<div class="sub prod-name">' + esc(p.name) + '</div>' : '');
+  }
   function safeJson(s) { try { return JSON.parse(s || '{}'); } catch (e) { return {}; } }
   function ship(o) { return (safeJson(o && o.payload_json).shipments || [])[0] || {}; }
   function fmtWhen(t) {
@@ -2533,6 +2580,7 @@ window.TMSku = (function () {
   var TILES = [
     { key: 'requests', label: 'New requests', c: 'var(--text)', test: function () { return false; } },
     { key: 'verify', label: 'Needs attention', c: 'var(--accent)', test: needsAttention },
+    { key: 'grievance', label: 'Grievances', c: 'var(--red)', test: function () { return false; } },   // SK 23 Dec: "they are the real escalations"
     { key: 'upcoming', label: 'Upcoming', c: 'var(--accent)', test: function (c) { return c.st.tone === 'in' || c.st.tone === 'bad-in'; } },
     { key: 'inprocess', label: 'In process', c: 'var(--text)', test: function (c) { return c.st.tone === 'house'; } },
     { key: 'goingout', label: 'Going out', c: 'var(--green)', test: function (c) { return c.st.tone === 'out' || c.st.tone === 'bad-out'; } },
@@ -3097,7 +3145,7 @@ window.TMSku = (function () {
   function renderTiles() {
     var el = document.getElementById('tiles');
     el.innerHTML = TILES.map(function (t) {
-      var n = t.key === 'requests' ? reqToReview().length : t.key === 'queries' ? queries.filter(qryOpen).length : cases.filter(t.test).length;
+      var n = t.key === 'requests' ? reqToReview().length : t.key === 'queries' ? queries.filter(qryOpen).length : t.key === 'grievance' ? grievances.filter(grvNeedsUs).length : cases.filter(t.test).length;
       var split = '';
       if (t.key === 'verify' && n) {   // "3 verify · 1 arriving · 15 escalate"
         var g = [0, 0, 0, 0]; cases.filter(t.test).forEach(function (c) { g[attnGroup(c)]++; });
@@ -3111,6 +3159,7 @@ window.TMSku = (function () {
     el.querySelectorAll('.tile').forEach(function (t) {
       t.addEventListener('click', function () {
         tileFilter = t.dataset.f; page = 1; renderTiles();
+        if (tileFilter === 'grievance') { showView('grievance'); renderGrievances(); return; }
         if (tileFilter === 'requests') { reqFilter = pickDefaultReqTab(); reqPage = 1; showView('requests'); renderRequests(); } else if (tileFilter === 'queries') { qryFilter = 'open'; qryPage = 1; showView('queries'); renderQueries(); } else { showView('cases'); renderTable(); }
       });
     });
@@ -3193,6 +3242,7 @@ window.TMSku = (function () {
     if (grouped) rows.sort(function (a, b) { return attnRank(a) - attnRank(b); });
     // In process (05-Dec-2026): oldest first — the longest-waiting case is at the top
     if (tileFilter === 'inprocess') rows.sort(function (a, b) { return String(a.created || '').localeCompare(String(b.created || '')); });
+    navCases = rows.slice();   // J/K (SK 23 Dec): the whole list in screen order, all pages
     var table = document.getElementById('case-table');
     table.classList.toggle('grouped', grouped);
     var body = document.getElementById('case-body');
@@ -3225,7 +3275,7 @@ window.TMSku = (function () {
         '<td class="mono" title="' + esc(caseLegIds(c)) + '">' + esc(c.caseNo) + repeatChip(caseRequest(c)) + againChip(caseRequest(c)) + (c.attempt > 1 ? ' <span class="att-chip" title="Sent again after an RTO — attempt ' + c.attempt + '">&#8635;' + c.attempt + '</span>' : '') + stepsMini(computeSteps(c, caseRequest(c), null)) + '</td>' +
         '<td class="name-cell" title="' + esc((c.customer || '') + (c.city ? ' · ' + c.city : '')) + '">' + esc(c.customer || '—') + '</td>' +
         '<td class="name-cell" title="' + esc(c.type) + '">' + esc(c.type) + '</td>' +
-        '<td class="prod-cell" title="' + esc(c.product || '') + '">' + esc(c.product || '—') + '</td>' +
+        '<td class="prod-cell" title="' + esc(c.product || '') + '">' + prodCell(c.product, (caseRequest(c) || {}).order_skus) + '</td>' +
         '<td class="ref-cell" title="' + esc(courierName(lg) + ' · ' + (lg.waybill || '—')) + '">' + esc(courierName(lg)) + '<div class="sub mono">' + esc(lg.waybill || '—') + '</div></td>' +
         '<td>' + statusCellHtml(c) + '</td>' +
         '<td class="need-cell">' + neededCellHtml(c) + '</td>' +
@@ -3277,6 +3327,24 @@ window.TMSku = (function () {
   document.getElementById('case-close').addEventListener('click', closeCase);
   modal.addEventListener('click', function (e) { if (e.target === modal) closeCase(); });
   document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && !modal.hidden) closeCase(); });
+  // J / K (SK 23 Dec 2026: "shorcut j and ke should take is between cases too"): with the popup open,
+  // J = next and K = previous in the list behind it (same order as the screen, across pages).
+  var navCases = [], navReqs = [], navOpen = null;
+  document.addEventListener('keydown', function (e) {
+    var k = e.key;
+    if ((k !== 'j' && k !== 'k' && k !== 'J' && k !== 'K') || e.ctrlKey || e.metaKey || e.altKey || modal.hidden) return;
+    var lb = document.querySelector('.rq-lb'); if (lb && !lb.hidden) return;   // photo viewer open
+    var t = e.target, tag = t && t.tagName;
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (t && t.isContentEditable)) return;   // typing a note
+    var step = (k === 'j' || k === 'J') ? 1 : -1, i;
+    if (navOpen === 'req' && openReqId) {
+      i = navReqs.indexOf(openReqId);
+      if (i !== -1 && navReqs[i + step]) { e.preventDefault(); openRequest(navReqs[i + step]); }
+    } else if (navOpen === 'case' && openCaseId) {
+      i = navCases.map(function (c) { return c.id; }).indexOf(openCaseId);
+      if (i !== -1 && navCases[i + step]) { e.preventDefault(); openCase(navCases[i + step]); }
+    }
+  });
 
   // One courier leg: section header (+ Track now) and courier facts only.
   // Customer/product details live once in the summary strip above.
@@ -5018,7 +5086,33 @@ window.TMSku = (function () {
   //   the request History (kind 'note') are merged in. Open = list + add box;
   //   closed = folded to "Internal notes (n) · Show", no add box.
   var notesCtx = null;
-  function notesHtml() { return '<div id="cc-calls"></div><div id="cc-notes"></div>'; }
+  function notesHtml() { return '<div id="cc-share"></div><div id="cc-calls"></div><div id="cc-notes"></div>'; }
+  // Share buttons (SK 23 Dec 2026): "WhatsApp to care group" (the assistant posts ID, product, SKU, problem,
+  // purchase date, city + photos/videos to the Customer care group; never name/phone) and "Add to factory claims"
+  // (goes to the FOC claims portal). A click only logs it; Care's server does the posting within ~1 minute.
+  function drawShare(claimId) {
+    var el = document.getElementById('cc-share');
+    if (!el) return;
+    if (!claimId || !canEditOrder()) { el.innerHTML = ''; return; }
+    el.innerHTML = '<div class="cm-sec"><div class="cm-sec-title">Share</div></div><div class="nt-card"><div class="cl-top">' +
+      '<button type="button" class="case-act" data-share="wa">&#128172; WhatsApp to care group</button>' +
+      '<button type="button" class="case-act" data-share="claim">&#128203; Add to factory claims</button>' +
+      '<span class="cl-info" id="cc-share-info">Team only. No customer name or phone is sent.</span></div></div>';
+    el.querySelectorAll('[data-share]').forEach(function (b) {
+      b.addEventListener('click', async function () {
+        var kind = b.dataset.share, info = document.getElementById('cc-share-info');
+        b.disabled = true;
+        try {
+          var x = await post('ccShareAdd', { kind: kind, claim_id: claimId });
+          if (!x || !x.ok) throw new Error((x && x.error) || 'failed');
+          var h = new Date().getHours();
+          info.textContent = kind === 'wa'
+            ? (h >= 21 || h < 8 ? 'Queued. It posts to the group at 8 am (no messages at night).' : 'Queued. It posts to the Customer care group in about a minute.')
+            : (x.dup ? 'Already added.' : 'Added. It shows in the FOC claims portal within 30 minutes.');
+        } catch (e) { info.textContent = "Couldn't share: " + e.message; b.disabled = false; }
+      });
+    });
+  }
   async function loadNotes(keys, legacy, closed, req) {
     keys = keys.filter(Boolean).filter(function (k, i, a) { return a.indexOf(k) === i; });
     var ctx = notesCtx = { keys: keys, legacy: legacy || [], closed: !!closed, list: null, req: req || null };   // req = open request → missed-call buttons
@@ -5551,7 +5645,7 @@ window.TMSku = (function () {
 
   var openCaseId = null;
   function openCase(c) {
-    openCaseId = c.id;
+    openCaseId = c.id; navOpen = 'case';
     var legs = [];
     if (c.reverse) legs.push([c.reverse, 'Reverse pickup']);
     var legName = c.reverse ? 'Send-back' : 'Forward shipment';
@@ -5644,6 +5738,7 @@ window.TMSku = (function () {
     fillRefundBank(c);   // refund details: load masked bank details, if submitted
     var ncr = caseRequest(c);
     loadNotes([c.claim || c.caseNo, ncr && ncr.prev_claim_id, c.claim ? null : c.id], ncr ? ncr.events : [], c.st && c.st.tone === 'closed');
+    drawShare(ncr && ncr.claim_id);
     loadInward(c);
     loadRes([c.claim || c.caseNo, ncr && ncr.prev_claim_id, c.claim ? null : c.id], c.st && c.st.tone === 'closed');
     var rfe = modal.querySelector('[data-act="rf-reason-edit"]');
@@ -5878,7 +5973,9 @@ window.TMSku = (function () {
     { key: 'service', label: 'Service requests', test: function (r) { return isToReview(r) && isSRN(r); } },
     { key: 'warranty', label: 'Warranty requests', test: function (r) { return isToReview(r) && !isSRN(r) && !isDRN(r); } },
     { key: 'waiting', label: 'Waiting for customer', test: function (r) { return ['waiting_customer', 'tip_sent', 'quote_sent'].indexOf(r.status) !== -1; } },
-    { key: 'done', label: 'Closed', test: function (r) { return !isBooked(r) && (r.status === 'closed' || r.status === 'not_covered'); } }
+    { key: 'done', label: 'Closed', test: function (r) { return !isBooked(r) && (r.status === 'closed' || r.status === 'not_covered'); } },
+    // SK 23 Dec 2026: "need portal to see the automated focs triggered" — free parts the self-help robot booked
+    { key: 'auto', label: 'Auto free parts', test: function (r) { return (r.events || []).some(function (e) { return /^selfhelp/.test(e.by || '') && e.kind === 'approve'; }); } }
   ];
   function reqTest(key) { return REQ_FILTERS.filter(function (f) { return f.key === key; })[0].test; }
   // Pick the opening tab: NV first, then Service, then Warranty (falls back to Warranty if all empty).
@@ -5985,6 +6082,7 @@ window.TMSku = (function () {
     document.getElementById('case-panel').style.display = which === 'cases' ? '' : 'none';
     document.getElementById('req-panel').style.display = which === 'requests' ? '' : 'none';
     document.getElementById('qry-panel').style.display = which === 'queries' ? '' : 'none';
+    document.getElementById('grv-panel').style.display = which === 'grievance' ? '' : 'none';
   }
 
   function warrantyBadge(w) {
@@ -6088,6 +6186,7 @@ window.TMSku = (function () {
     // High-priority repeats first (still open), then the usual order
     var hp = function (r) { return (r.repeat_kind === 'priority' || isDRN(r)) && ['closed', 'not_covered'].indexOf(r.status) === -1 ? 0 : 1; };
     rows = rows.map(function (r, i) { return [r, i]; }).sort(function (a, b) { return hp(a[0]) - hp(b[0]) || a[1] - b[1]; }).map(function (x) { return x[0]; });
+    navReqs = rows.map(function (r) { return r.claim_id; });   // J/K (SK 23 Dec)
     var total = rows.length, totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
     if (reqPage > totalPages) reqPage = totalPages;
     if (reqPage < 1) reqPage = 1;
@@ -6102,7 +6201,7 @@ window.TMSku = (function () {
         '<td class="mono">' + esc(r.claim_id) + repeatChip(r) + againChip(r) + (isMarketDRN(r) ? ' <span class="badge b-blue">' + esc(r.platform) + '</span>' : '') + '<div class="sub">' + esc(fmtWhen(r.created_at)) + (r.prev_claim_id ? ' · was ' + esc(r.prev_claim_id) : '') + '</div>' + stepsMini(computeSteps(reqCase(r), r, null)) + '</td>' +
         '<td class="name-cell" title="' + esc(r.name) + '">' + esc(r.name) + '</td>' +
         '<td class="name-cell">' + esc(reqKindLabel(r)) + '</td>' +
-        '<td class="prod-cell req-prod" title="' + esc(r.product) + '">' + esc(r.product) + '</td>' +
+        '<td class="prod-cell req-prod" title="' + esc(r.product) + '">' + prodCell(r.product, r.confirmed_sku || r.order_skus) + '</td>' +
         '<td class="ref-cell" title="' + esc((r.platform || '\u2014') + ' · ' + (r.order_id || '\u2014')) + '">' + esc(r.platform || '\u2014') + '<div class="sub mono">' + esc(r.order_id || '\u2014') + '</div></td>' +
         '<td>' + (wf ? '<span class="badge ' + st[1] + '" title="' + esc(wf.note) + '">Waiting: ' + esc(wf.label) + '</span>' + (daysAgo(wf.at) !== null ? '<div class="sub">asked ' + (daysAgo(wf.at) ? daysAgo(wf.at) + 'd ago' : 'today') + '</div>' : '')
           : '<span class="badge ' + st[1] + '">' + esc(st[0]) + '</span>') + payChip(r) + (cs ? '<div class="sub">' + esc(r.case_id + ' · ' + cs) + '</div>' : '') + '</td>' +
@@ -6123,7 +6222,7 @@ window.TMSku = (function () {
   function openRequest(id) {
     var r = requests.filter(function (x) { return x.claim_id === id; })[0];
     if (!r) return;
-    openCaseId = null; openReqId = id; payView = 'req'; payClaim = id;
+    openCaseId = null; openReqId = id; payView = 'req'; payClaim = id; navOpen = 'req';
     var st = REQ_STATUS[r.status || 'new'] || [r.status, 'b-gray'];
     document.getElementById('case-title').textContent = r.claim_id;
     document.getElementById('case-sub').innerHTML = 'Received ' + esc(fmtWhen(r.created_at)) + ageText(r.created_at) + ' &nbsp; <span class="badge ' + st[1] + '">' + esc(st[0]) + '</span>' + repeatChip(r) +
@@ -6270,6 +6369,7 @@ window.TMSku = (function () {
       }).catch(function () { var el = document.getElementById('rq-delivered'); if (el) el.textContent = '—'; });
     }
     loadNotes([r.claim_id, r.prev_claim_id], r.events, r.status === 'closed' || r.status === 'not_covered' || !!(nCase && nCase.st && nCase.st.tone === 'closed'), r);
+    drawShare(r.claim_id);
     loadRes([r.claim_id, r.prev_claim_id], r.status === 'closed' || r.status === 'not_covered' || !!(nCase && nCase.st && nCase.st.tone === 'closed'));
     var ht = document.getElementById('hist-toggle');
     if (ht) ht.addEventListener('click', function () {
@@ -6283,7 +6383,9 @@ window.TMSku = (function () {
     (window.ccQuiet ? window.ccQuiet(function () { return api('ccClaimFiles&claim_id=' + encodeURIComponent(r.claim_id)); }) : api('ccClaimFiles&claim_id=' + encodeURIComponent(r.claim_id))).then(function (res) {
       var el = document.getElementById('req-files'); if (!el || openReqId !== r.claim_id) return;
       var fl = (res && res.files) || [];
-      if (!fl.length) { el.innerHTML = '<span class="muted">' + (r.file_count ? 'Files were emailed to support (not stored for this older request).' : 'No files.') + '</span>'; return; }
+      // SK 23 Dec: a failed load said "emailed to support" even when the photos are stored
+      if (!res || !res.ok) { el.innerHTML = '<span class="muted">Couldn\'t load the photos. Close and open the request again.</span>'; return; }
+      if (!fl.length) { el.innerHTML = '<span class="muted">' + (r.file_count ? 'Photos were emailed to Faique but not saved here.' : 'No files.') + '</span>'; return; }
       // Re-uploaded invoices (kind 'invoice', newest first) lead the row, tagged "Invoice".
       var ok = fl.filter(function (x) { return x.url; }).map(function (x, n) { return { f: x, n: n }; }).sort(function (a, b) {
         var ia = a.f.kind === 'invoice', ib = b.f.kind === 'invoice';
@@ -7517,6 +7619,63 @@ window.TMSku = (function () {
   // here is emailed to the customer from no-reply@ and the query moves to Replied.
   // Order: Complaint / Refund first, then the oldest. Age = working days
   // (Mon–Sat): amber from 5, red from 7 — replies may take up to 7 working days.
+  // ── Grievances (23-Dec-2026, SK: "we need it on the portal ... they are the real escalations") ──
+  var grievances = [], grvErr = '';
+  async function loadGrievances() {
+    try {
+      var r = await api('ccGrievanceList');
+      if (r && r.ok) { grievances = r.rows || []; grvErr = ''; } else grvErr = (r && r.error) || 'Could not load grievances.';
+    } catch (e) { grvErr = 'Could not load grievances. Check the internet and refresh.'; }
+  }
+  function grvTs(v) { if (!v) return null; var t = Date.parse(String(v).replace(' ', 'T') + 'Z'); return isNaN(t) ? null : t; }   // Desk times are UTC
+  // Where it stands: we owe a reply / closed without any reply = needs us
+  function grvState(g) {
+    var lin = grvTs(g.last_in_at), lout = grvTs(g.last_out_at), closed = /closed/i.test(g.desk_status || '');
+    if (closed && !g.first_out_at) return { k: 'noreply', label: 'Closed without a reply', cls: 'b-red', us: true };
+    if (closed && lin && lout && lin > lout) return { k: 'closed', label: "Closed, customer's last mail not answered", cls: 'b-amber', us: false };
+    if (closed) return { k: 'closed', label: 'Closed', cls: 'b-gray', us: false };
+    if (lin && (!lout || lout < lin)) {
+      var late = Date.now() - lin > 48 * 3600 * 1000;
+      return { k: 'owe', label: late ? 'Reply overdue' : 'Waiting for our reply', cls: late ? 'b-red' : 'b-amber', us: true };
+    }
+    return { k: 'replied', label: 'Replied, still open', cls: 'b-blue', us: false };
+  }
+  function grvNeedsUs(g) { return grvState(g).us; }
+  function grvDeadline(g) {
+    var st = grvState(g), rec = grvTs(g.received_at), lin = grvTs(g.last_in_at);
+    if (st.k === 'closed') return '<span class="sub">closed ' + esc(fmtWhen(g.closed_at)) + '</span>';
+    if (st.k === 'owe' && lin) {
+      var h = Math.round((lin + 48 * 3600 * 1000 - Date.now()) / 3600000);
+      return h >= 0 ? 'Reply in ' + h + ' h' : '<b style="color:var(--red)">' + (-h > 48 ? Math.round(-h / 24) + ' days' : -h + ' h') + ' late</b>';
+    }
+    if (rec) {
+      var d = Math.round((rec + 30 * 86400000 - Date.now()) / 86400000);
+      return d >= 0 ? 'Solve in ' + d + ' days' : '<b style="color:var(--red)">' + (-d) + ' days past 1 month</b>';
+    }
+    return '\u2014';
+  }
+  function renderGrievances() {
+    var body = document.getElementById('grv-body');
+    if (grvErr) { body.innerHTML = '<tr><td colspan="6" class="muted">' + esc(grvErr) + '</td></tr>'; return; }
+    if (!grievances.length) { body.innerHTML = '<tr><td colspan="6" class="muted">No grievance mails yet.</td></tr>'; return; }
+    var rows = grievances.slice().sort(function (a, b) {   // the ones that need us first, then newest
+      return (grvNeedsUs(b) ? 1 : 0) - (grvNeedsUs(a) ? 1 : 0) || String(b.received_at || '').localeCompare(String(a.received_at || ''));
+    });
+    body.innerHTML = rows.map(function (g) {
+      var st = grvState(g);
+      return '<tr class="case-row' + (st.us ? ' attn' : '') + '" data-url="' + esc(g.desk_url || '') + '">' +
+        '<td class="mono">#' + esc(g.ticket_no) + (g.claim_ids ? '<div class="sub mono">' + esc(g.claim_ids) + '</div>' : '') + '</td>' +
+        '<td class="name-cell" title="' + esc(g.customer || '') + '">' + esc(g.customer || '\u2014') + '</td>' +
+        '<td class="prod-cell" title="' + esc(g.subject || '') + '">' + esc(g.subject || '\u2014') + '</td>' +
+        '<td>' + esc(fmtWhen(g.received_at)) + '</td>' +
+        '<td><span class="badge ' + st.cls + '">' + esc(st.label) + '</span></td>' +
+        '<td>' + grvDeadline(g) + '</td></tr>';
+    }).join('');
+    body.querySelectorAll('tr[data-url]').forEach(function (tr) {
+      tr.addEventListener('click', function () { if (/^https:\/\/desk\.zoho\.in\//.test(tr.dataset.url)) window.open(tr.dataset.url, '_blank', 'noopener'); });
+    });
+  }
+
   var queries = [], qryFilter = 'open', qryPage = 1, openQryId = null, qryDraft = {}, qryLoadErr = '';
   var QRY_STATUS = { open: ['Open', 'b-amber'], replied: ['Replied', 'b-green'], closed: ['Closed', 'b-gray'] };
   function qryOpen(x) { return x.status === 'open'; }
@@ -7729,7 +7888,7 @@ window.TMSku = (function () {
 
   async function load(force) {
     try {
-      var reqP = Promise.all([loadRequests(), loadQueries()]);
+      var reqP = Promise.all([loadRequests(), loadQueries(), loadGrievances()]);
       var res = await api('delhiveryListOrders&limit=500' + (force ? '&refresh=1' : ''));
       await reqP;
       if (!res || !res.ok) throw new Error((res && res.error) || 'failed');
@@ -7742,7 +7901,18 @@ window.TMSku = (function () {
         tileChosen = true;
       }
       renderTiles();
+      if (tileFilter === 'grievance') { showView('grievance'); renderGrievances(); } else
       if (tileFilter === 'requests') { showView('requests'); renderRequests(); } else if (tileFilter === 'queries') { showView('queries'); renderQueries(); } else { showView('cases'); renderTable(); }
+      // Link from the team WhatsApp post (SK 23 Dec): ?req=<Request ID> opens that request once
+      if (!window.ccReqLinkDone) {
+        window.ccReqLinkDone = true;
+        var want = new URLSearchParams(location.search).get('req');
+        if (want && requests.some(function (x) { return x.claim_id === want || x.prev_claim_id === want; })) {
+          var wr = requests.filter(function (x) { return x.claim_id === want || x.prev_claim_id === want; })[0];
+          var wc = isBooked(wr) && reqCase(wr);
+          if (wc) openCase(wc); else openRequest(wr.claim_id);
+        }
+      }
     } catch (e) {
       skClear();
       document.getElementById('case-body').innerHTML = '<tr><td colspan="5" class="muted">Couldn\'t load cases: ' + esc(e.message) + '</td></tr>';
