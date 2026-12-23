@@ -1,6 +1,7 @@
 // Tomahawk Return OTP Watcher — background service worker.
-// Every 15 min: read the day's return OTP from both Seller Flex portals
-// (uses this Chrome's login cookies), then POST both to the Worker.
+// Every 15 min, and again at 12:25 PM IST just before the group message:
+// read the day's return OTP from both Seller Flex portals (uses this
+// browser's login cookies — Chrome or Brave), then POST both to the Worker.
 // The Worker decides whether anything changed and sends the WhatsApp.
 
 const WORKER_URL = 'https://tomahawk-returns.naimuddin.workers.dev/?action=returnOtpSave';
@@ -11,16 +12,25 @@ const PORTALS = {
 };
 const ALARM = 'rotp-check';
 const EVERY_MIN = 15;
+const DAILY_ALARM = 'rotp-daily';   // 12:25 PM IST = 06:55 UTC
 
 chrome.runtime.onInstalled.addListener(setupAlarm);
 chrome.runtime.onStartup.addListener(setupAlarm);
-chrome.alarms.onAlarm.addListener(a => { if (a.name === ALARM) runCheck('alarm'); });
+chrome.alarms.onAlarm.addListener(a => { if (a.name === ALARM || a.name === DAILY_ALARM) runCheck('alarm'); });
 chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
   if (msg && msg.type === 'checkNow') { runCheck('manual').then(reply); return true; }
 });
 
 function setupAlarm() {
   chrome.alarms.create(ALARM, { periodInMinutes: EVERY_MIN, delayInMinutes: 0.1 });
+  chrome.alarms.create(DAILY_ALARM, { when: nextDailyRun(Date.now()), periodInMinutes: 24 * 60 });
+}
+
+// Next 12:25 PM India time, whatever time zone the PC is set to.
+function nextDailyRun(now) {
+  const d = new Date(now);
+  const t = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate(), 6, 55);
+  return t > now ? t : t + 24 * 60 * 60 * 1000;
 }
 
 // Returns the OTP string, or throws if the portal isn't logged in.
