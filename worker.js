@@ -3881,11 +3881,13 @@ export default {
       if (request.method === 'GET' && action === 'ccClaimShare') {
         await ensureServiceRequestCols(env.DB);
         const qid = String(url.searchParams.get('claim_id') || '').trim().slice(0, 40);
-        const row = await env.DB.prepare('SELECT product, order_skus, confirmed_sku, order_date, issue_type, issue_detail, files_json FROM warranty_claims WHERE claim_id = ?').bind(qid).first();
+        // Follows a renamed request (NV- -> SRN-/WRN- keeps the old id in prev_claim_id) and reports the current id (SK OK 23 Dec)
+        const row = (await env.DB.prepare('SELECT claim_id, product, order_skus, confirmed_sku, order_date, issue_type, issue_detail, files_json FROM warranty_claims WHERE claim_id = ?').bind(qid).first())
+          || (await env.DB.prepare('SELECT claim_id, product, order_skus, confirmed_sku, order_date, issue_type, issue_detail, files_json FROM warranty_claims WHERE prev_claim_id = ? ORDER BY rowid DESC LIMIT 1').bind(qid).first());
         if (!row) return json({ ok: false, error: 'No such request' }, 404);
         const files = (await srSignedFiles(env, row)).filter(function (f) { return f.kind !== 'invoice'; })
           .map(function (f) { return { path: f.path, mime: f.mime, url: f.url, kind: f.kind || null }; });
-        return json({ ok: true, product: row.product, sku: row.confirmed_sku || row.order_skus, purchase_date: row.order_date,
+        return json({ ok: true, claim_id: row.claim_id, product: row.product, sku: row.confirmed_sku || row.order_skus, purchase_date: row.order_date,
           problem: (row.issue_type || '') + (row.issue_detail ? ' \u2014 ' + row.issue_detail : ''), files: files });
       }
       // ── GRIEVANCES (23-Dec-2026, SK: "we need it on the portal ... they are the real escalations").
