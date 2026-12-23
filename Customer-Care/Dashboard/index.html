@@ -5086,6 +5086,17 @@ window.TMSku = (function () {
   //   the request History (kind 'note') are merged in. Open = list + add box;
   //   closed = folded to "Internal notes (n) · Show", no add box.
   var notesCtx = null;
+  // Call summaries read clearly (SK 23 Dec: "formatting etc is not very clear"): header line small and grey,
+  // 'Problem: / We said: / Next step: / Unclear:' in bold, stray **markdown** stars removed.
+  function noteHtml(t) {
+    var lines = String(t || '').replace(/\*\*/g, '').split('\n');
+    var call = /^\uD83D\uDCDE/.test(lines[0] || '');
+    return lines.map(function (l, i) {
+      var h = esc(l);
+      if (call && i === 0) return '<span class="cm-muted" style="font-size:12px">' + h + '</span>';
+      return h.replace(/^(\s*(?:\d\.\s*)?)(Problem|We said|Next step|Unclear|Customer'?s problem|Our side)(\s*:)/, '$1<b>$2$3</b>');
+    }).join('\n');
+  }
   function notesHtml() { return '<div id="cc-share"></div><div id="cc-calls"></div><div id="cc-notes"></div>'; }
   // Share buttons (SK 23 Dec 2026): "WhatsApp to care group" (the assistant posts ID, product, SKU, problem,
   // purchase date, city + photos/videos to the Customer care group; never name/phone) and "Add to factory claims"
@@ -5135,7 +5146,7 @@ window.TMSku = (function () {
       .concat(ctx.legacy.filter(function (e) { return e.kind === 'note' && e.by !== 'system' && e.note; }))
       .sort(function (a, b) { return String(b.at).localeCompare(String(a.at)); });   // newest first
     var items = all.map(function (n) {
-      return '<div class="nt-item"><div class="nt-meta">' + esc([n.by, fmtWhen(n.at)].filter(Boolean).join(' · ')) + '</div><div class="nt-text">' + esc(n.note) + (n.note === 'Added to factory claims' && window.ccShareClaim
+      return '<div class="nt-item"><div class="nt-meta">' + esc([n.by, fmtWhen(n.at)].filter(Boolean).join(' · ')) + '</div><div class="nt-text">' + noteHtml(n.note) + (n.note === 'Added to factory claims' && window.ccShareClaim
         ? ' \u00b7 <a href="https://team.tomahawk.tools/approvals/foc/#case=' + encodeURIComponent(window.ccShareClaim) + (window.ccShareClaimPrev ? ',' + encodeURIComponent(window.ccShareClaimPrev) : '') + '" target="_blank" rel="noopener">Open in factory claims</a>' : '') + '</div></div>';   // SK 23 Dec: "should show the link"
     }).join('');
     var loading = ctx.list === null;
