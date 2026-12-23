@@ -1880,6 +1880,7 @@ const ACTION_TIERS = {
   scannerPickSession: 'public', // phone app "tap your name" login — locked to picker_packer role only, see handler
   validateSession: 'viewer_read', // any authenticated role may confirm their own session
   warrantyLookup: 'public', // public Warranty Check page — non-personal order facts only, rate-limited
+  claimUploadUrls: 'public', // single-use links for sending request photos / video straight to storage — rate-limited
   warrantyClaimSubmit: 'public', // public warranty claim form — rate-limited, emails support
   helpSubmit: 'public', // public 'Need help with something else' form (tomahawk.tools/pages/help) — rate-limited (17-Dec-2026)
   qryList: 'viewer_read', qryFiles: 'viewer_read', qryReply: 'manager_up', qryClose: 'manager_up', qryReopen: 'manager_up', // Customer Care → General queries
@@ -1901,7 +1902,7 @@ const ACTION_TIERS = {
   ccInvoiceRequest: 'manager_up', // Customer Care: ask the customer to upload the invoice again (makes the link)
   ccClaimsList: 'viewer_read', ccClaimGet: 'viewer_read', ccClaimFiles: 'viewer_read', // Customer Care: New requests
   ccClaimAction: 'manager_up',
-  ccPaymentInfo: 'manager_up', ccPaymentCreate: 'manager_up', ccPaymentVoid: 'manager_up', ccPaymentGet: 'viewer_read', ccPaymentFinal: 'manager_up', ccPaymentSkipRepair: 'manager_up', ccPaymentWaive: 'manager_up',
+  ccPaymentInfo: 'manager_up', ccPaymentCreate: 'manager_up', ccPaymentVoid: 'manager_up', ccPaymentGet: 'viewer_read', ccPaymentFinal: 'manager_up', ccPaymentSkipRepair: 'manager_up', ccPaymentWaive: 'manager_up', ccCouponGet: 'viewer_read', ccCouponSend: 'manager_up', ccCouponCancel: 'manager_up',
   ccVersion: 'viewer_read', // Customer Care Dashboard: tiny "anything changed?" check (every 15 s) // Repair payments (Zoho Books)
   ccLogisticsQuote: 'manager_up', // Out-of-warranty pickup + delivery quote (Delhivery + Ekart rates, Amazon dimensions)
   // Shikhar's Care Desk server — checked by the X-Care-Key header (env.CARE_KEY) inside the handler
@@ -2219,7 +2220,7 @@ const ACTION_TIERS = {
 // Actions that need a valid session + role even when enforce_auth = '0'.
 // Only add actions whose frontend already sends X-Tomahawk-Session.
 const ALWAYS_GATED = new Set(['ccDeliveredDate', 'mailBotList', 'mailBotZohoOpen', 'mailBotThread', 'mailBotRefine', 'mailBotRedraft', 'mailBotLearn', 'mailBotLessons', 'mailBotLessonDelete', 'mailBotRate', 'mailBotTest', 'mailBotSend', 'mailBotTemplates', 'ccNotesList', 'ccNoteAdd', 'ccCallTry', 'ccCallStart', 'ccCallList', 'ccApprovalPending', 'ccApprovalCreate', 'ccApprovalList', 'ccApprovalGet', 'ccApprovalDraftGet', 'ccApprovalDraftSave', 'ccApprovalDraftDelete', 'ccResolutionGet', 'ccResolutionSave', 'ccSlipPrints', 'ccSlipPrinted', 'otherCourierCreate', 'otherCourierUpdate', 'ccDrnToWrn', 'ccClaimsList', 'ccClaimGet', 'ccClaimFiles', 'ccClaimAction', 'ccInvoiceRequest', 'ccMediaRequest', 'ccCloseRequest', 'ccAnalyticsData',
-  'ccPaymentInfo', 'ccPaymentCreate', 'ccPaymentGet', 'ccPaymentVoid', 'ccPaymentFinal', 'ccPaymentSkipRepair', 'ccPaymentWaive', 'ccLogisticsQuote', 'ccVersion',
+  'ccPaymentInfo', 'ccPaymentCreate', 'ccPaymentGet', 'ccPaymentVoid', 'ccPaymentFinal', 'ccPaymentSkipRepair', 'ccPaymentWaive', 'ccCouponGet', 'ccCouponSend', 'ccCouponCancel', 'ccLogisticsQuote', 'ccVersion',
   'shopShipList', 'shopShipRefresh', 'shopShipReceived', 'amzClaimList', 'amzClaimSet',
   'dsProducts', 'dsList', 'dsCreate', 'dsCancel', 'dsHandover',
   'qryList', 'qryFiles', 'qryReply', 'qryClose', 'qryReopen',
@@ -3705,6 +3706,21 @@ export default {
         }
       }
 
+      // ── Upload links for the request form (public, 23-Dec-2026) — see claimUploadUrls() ──
+      if (request.method === 'POST' && act === 'claimUploadUrls') {
+        if (body && body.probe) return json({ ok: true, max_photo_mb: 10, max_video_mb: 50 });
+        const ip = request.headers.get('CF-Connecting-IP') || 'unknown';
+        if (!(await warrantyRateOk(env.DB, 'upl:' + ip, 20))) {
+          return json({ ok: false, error: 'Too many uploads from this connection — please try again in an hour.' }, 429);
+        }
+        try { return json(await claimUploadUrls(env, body || {}, ip)); }
+        catch (e) {
+          if (e.userError) return json({ ok: false, error: e.message }, 400);
+          console.error('claimUploadUrls failed:', e.message);
+          return json({ ok: false, error: 'Your files could not be uploaded. Please try again.' }, 502);
+        }
+      }
+
       // ── WARRANTY CLAIM (public) — /Warranty/claim/ form ─────────────
       // POST JSON { action:'warrantyClaimSubmit', name, phone, email?, order_id,
       // platform, product, issue_type, description, address, pincode, city,
@@ -3716,7 +3732,7 @@ export default {
           return json({ ok: false, error: 'Too many claims from this connection — please try again in an hour.' }, 429);
         }
         try {
-          return json(await submitWarrantyClaim(env, body || {}, ip));
+          return json(await keepGoing(ctx, submitWarrantyClaim(env, body || {}, ip)));
         } catch (e) {
           if (e.userError) return json({ ok: false, error: e.message }, 400);
           console.error('warranty claim failed:', e.message);
@@ -3850,9 +3866,10 @@ export default {
       if (request.method === 'GET' && action === 'ccClaimFiles') {
         await ensureServiceRequestCols(env.DB);
         const qid = String(url.searchParams.get('claim_id') || '').trim();
-        const row = await env.DB.prepare('SELECT files_json FROM warranty_claims WHERE claim_id = ? OR prev_claim_id = ?').bind(qid, qid).first();
+        const row = await env.DB.prepare('SELECT claim_id, prev_claim_id, file_count, files_json FROM warranty_claims WHERE claim_id = ? OR prev_claim_id = ?').bind(qid, qid).first();
         if (!row) return json({ ok: false, error: 'No such request' }, 404);
-        return json({ ok: true, files: await srSignedFiles(env, row) });
+        const all = await srAllFiles(env, row);
+        return json({ ok: true, files: await srSignedFiles(env, { files_json: JSON.stringify(all) }), missing: srMissingFiles(row, all) });
       }
       // ── Internal notes (20-Nov-2026): team-only, many per request / case,
       //   keyed by Request ID (manual cases: case ID). No edit / delete.
@@ -3903,7 +3920,14 @@ export default {
             return env.DB.prepare('INSERT INTO cc_grievances (ticket_no, desk_url, customer, subject, received_at, last_in_at, last_out_at, first_out_at, desk_status, closed_at, claim_ids, updated_at) ' +
               "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now')) ON CONFLICT(ticket_no) DO UPDATE SET desk_url = excluded.desk_url, customer = excluded.customer, subject = excluded.subject, " +
               'received_at = excluded.received_at, last_in_at = excluded.last_in_at, last_out_at = excluded.last_out_at, first_out_at = excluded.first_out_at, desk_status = excluded.desk_status, ' +
-              "closed_at = excluded.closed_at, claim_ids = excluded.claim_ids, updated_at = datetime('now')")
+              "closed_at = excluded.closed_at, claim_ids = excluded.claim_ids, updated_at = datetime('now') " +
+              // Rewrite a row only when something changed (23-Dec-2026) — same mail synced again = no D1 write.
+              // IS NOT is null-safe (NULL vs NULL counts as same).
+              'WHERE cc_grievances.desk_status IS NOT excluded.desk_status OR cc_grievances.last_in_at IS NOT excluded.last_in_at ' +
+              'OR cc_grievances.last_out_at IS NOT excluded.last_out_at OR cc_grievances.first_out_at IS NOT excluded.first_out_at ' +
+              'OR cc_grievances.closed_at IS NOT excluded.closed_at OR cc_grievances.subject IS NOT excluded.subject ' +
+              'OR cc_grievances.customer IS NOT excluded.customer OR cc_grievances.claim_ids IS NOT excluded.claim_ids ' +
+              'OR cc_grievances.received_at IS NOT excluded.received_at OR cc_grievances.desk_url IS NOT excluded.desk_url')
               .bind(t(r.ticket_no, 12), t(r.desk_url, 300), t(r.customer, 80), t(r.subject, 200), t(r.received_at, 30), t(r.last_in_at, 30), t(r.last_out_at, 30), t(r.first_out_at, 30), t(r.desk_status, 20), t(r.closed_at, 30), t(r.claim_ids, 120));
           });
           if (stmts.length) await env.DB.batch(stmts);
@@ -4427,7 +4451,7 @@ export default {
         const ip = request.headers.get('CF-Connecting-IP') || 'unknown';
         if (!(await warrantyRateOk(env.DB, 'medup:' + ip, 10))) return json({ ok: false, error: 'Too many tries — please try again in an hour.' }, 429);
         try {
-          const r = await srMediaUpload(env, body || {});
+          const r = await keepGoing(ctx, srMediaUpload(env, body || {}));
           return json(r, r.ok ? 200 : 400);
         } catch (e) {
           console.error('media upload failed:', e.message);
@@ -4446,7 +4470,7 @@ export default {
         const ip = request.headers.get('CF-Connecting-IP') || 'unknown';
         if (!(await warrantyRateOk(env.DB, 'invup:' + ip, 10))) return json({ ok: false, error: 'Too many tries — please try again in an hour.' }, 429);
         try {
-          const r = await srInvoiceUpload(env, body || {});
+          const r = await keepGoing(ctx, srInvoiceUpload(env, body || {}));
           return json(r, r.ok ? 200 : 400);
         } catch (e) {
           console.error('invoice upload failed:', e.message);
@@ -4494,6 +4518,19 @@ export default {
         if (!user) return json({ ok: false, error: 'Please log in again' }, 401);
         try { const r = await rpWaive(env, user, String((body || {}).claim_id || '').trim(), String((body || {}).reason || ''), !!(body || {}).undo); return json(r, r.ok ? 200 : (r.forbidden ? 403 : 400)); }
         catch (e) { console.error('ccPaymentWaive:', e.message); return json({ ok: false, error: e.message }, 500); }
+      }
+      // Send coupon (23-Dec-2026) — one-time Shopify code; send / cancel: Admin / Shikhar only (checked inside)
+      if (request.method === 'GET' && action === 'ccCouponGet') {
+        try { return json(await cpnGet(env, String(url.searchParams.get('claim_id') || '').trim())); }
+        catch (e) { console.error('ccCouponGet:', e.message); return json({ ok: false, error: e.message }, 500); }
+      }
+      if (request.method === 'POST' && (act === 'ccCouponSend' || act === 'ccCouponCancel')) {
+        const user = authResult.user || (await resolveSession(request, env.DB));
+        if (!user) return json({ ok: false, error: 'Please log in again' }, 401);
+        try {
+          const r = act === 'ccCouponSend' ? await cpnSend(env, user, body || {}) : await cpnCancel(env, user, String((body || {}).claim_id || '').trim());
+          return json(r, r.ok ? 200 : (r.forbidden ? 403 : 400));
+        } catch (e) { console.error(act + ':', e.message); return json({ ok: false, error: e.message }, 500); }
       }
       if (request.method === 'POST' && act === 'ccPaymentFinal') {
         const user = authResult.user || (await resolveSession(request, env.DB));
@@ -8279,6 +8316,13 @@ export default {
             err.message, 90000).catch(() => {}))
       );
     }
+    // Request uploads clean-up (23-Dec-2026) — once a day, on the tick between
+    // 21:00 and 21:14 UTC (02:30 IST), away from the 02:00 order-retention tick.
+    if (tick.getUTCHours() === 21 && tick.getUTCMinutes() < 15) {
+      ctx.waitUntil(srSweepPendingUploads(env)
+        .then(r => { if (r.uploads) console.log('request uploads clean-up: removed ' + r.uploads + ' upload(s), ' + r.files + ' file(s)'); })
+        .catch(err => console.error('request uploads clean-up:', err.message)));
+    }
     ctx.waitUntil(
       checkNewRoEmails(env)
         .then(result => recordHeartbeat(
@@ -10417,6 +10461,12 @@ async function srAddEvent(DB, claimId, ev, sets) {
 function sbStorageHeaders(env, extra) {
   return { apikey: env.SUPABASE_SECRET_KEY, Authorization: 'Bearer ' + env.SUPABASE_SECRET_KEY, ...(extra || {}) };
 }
+// Finish the work even if the customer's phone drops the connection (up to 30 s more, 23-Dec-2026).
+// Before this, SRN-261222-07 lost its video when the phone disconnected during saving.
+function keepGoing(ctx, work) {
+  if (ctx && ctx.waitUntil) ctx.waitUntil(work.catch(() => {}));
+  return work;
+}
 function sbBase(env) { return env.SUPABASE_URL.replace(/\/$/, '') + '/storage/v1'; }
 
 // opts.prefix keeps later uploads (e.g. a re-uploaded invoice) from overwriting
@@ -10429,6 +10479,9 @@ function b64ToBytes(b64) {
   return out;
 }
 
+// opts.record = write each file to the request as soon as it is stored, so one lost
+// file (or a dropped connection) never hides the others (23-Dec-2026).
+// Files that came straight from the browser (f.path, see claimUploadUrls) are only moved.
 async function srUploadFiles(env, claimId, files, opts) {
   if (!env.SUPABASE_URL || !env.SUPABASE_SECRET_KEY || !files.length) return [];
   opts = opts || {};
@@ -10436,28 +10489,288 @@ async function srUploadFiles(env, claimId, files, opts) {
   for (let i = 0; i < files.length; i++) {
     const f = files[i];
     const safe = String(f.filename || 'file').replace(/[^A-Za-z0-9._-]/g, '_').slice(-60);
-    const path = claimId + '/' + (opts.prefix || '') + (i + 1) + '_' + safe;
-    const bin = b64ToBytes(f.base64);
-    const put = () => fetch(sbBase(env) + '/object/' + SR_BUCKET + '/' + path, {
-      method: 'POST', body: bin,
-      headers: sbStorageHeaders(env, { 'Content-Type': f.mime || 'application/octet-stream', 'x-upsert': 'true' })
-    });
-    let r = await put();
-    if (r.status === 400 || r.status === 404) {
-      // first ever upload: create the (private) bucket, then retry once
-      const t = await r.text();
-      if (/bucket/i.test(t)) {
-        await fetch(sbBase(env) + '/bucket', {
-          method: 'POST', headers: sbStorageHeaders(env, { 'Content-Type': 'application/json' }),
-          body: JSON.stringify({ id: SR_BUCKET, name: SR_BUCKET, public: false })
-        });
-        r = await put();
-      }
+    let path = claimId + '/' + (opts.prefix || '') + (i + 1) + '_' + safe;
+    try {
+      if (f.path) {
+        // Move failed → keep the holding-folder path ONLY if the file is really still there.
+        // A "Try again" while the first try is still saving (keepGoing) finds the file already
+        // moved; writing pending/… then would list a dead file (23-Dec-2026).
+        if (!(await srMoveFile(env, f.path, path))) {
+          if (!(await srStillPending(env, f.path))) continue;
+          path = f.path;
+        }
+      } else if (!(await srPutFile(env, path, f))) continue;
+    } catch (e) {
+      console.error('service request file upload failed', e.message, path);
+      if (!f.path || !(await srStillPending(env, f.path).catch(() => false))) continue;
+      path = f.path;
     }
-    if (r.ok) saved.push(opts.kind ? { path, mime: f.mime, name: f.filename, kind: opts.kind, at: new Date().toISOString() } : { path, mime: f.mime, name: f.filename });
-    else console.error('service request file upload failed', r.status, path);
+    const item = opts.kind ? { path, mime: f.mime, name: f.filename, kind: opts.kind, at: new Date().toISOString() } : { path, mime: f.mime, name: f.filename };
+    saved.push(item);
+    if (opts.record) await srAppendFiles(env.DB, claimId, [item]);
   }
   return saved;
+}
+async function srPutFile(env, path, f) {
+  const bin = b64ToBytes(f.base64);
+  // Checked again here, on our side — never trust the page for type or size (23-Dec-2026)
+  if (!srFileOk(f.mime, bin.length)) { console.error('service request file refused (type / size)', f.mime, bin.length, path); return false; }
+  const put = () => fetch(sbBase(env) + '/object/' + SR_BUCKET + '/' + path, {
+    method: 'POST', body: bin,
+    headers: sbStorageHeaders(env, { 'Content-Type': f.mime || 'application/octet-stream', 'x-upsert': 'true' })
+  });
+  let r = await put();
+  if (r.status === 400 || r.status === 404) {
+    // first ever upload: create the (private) bucket, then retry once
+    const t = await r.text();
+    if (/bucket/i.test(t)) {
+      srBucketReady = null;
+      await srEnsureBucket(env);
+      r = await put();
+    }
+  }
+  if (!r.ok) console.error('service request file upload failed', r.status, path);
+  return r.ok;
+}
+async function srMoveFile(env, from, to) {
+  const r = await fetch(sbBase(env) + '/object/move', {
+    method: 'POST', headers: sbStorageHeaders(env, { 'Content-Type': 'application/json' }),
+    body: JSON.stringify({ bucketId: SR_BUCKET, sourceKey: from, destinationKey: to })
+  });
+  if (!r.ok) console.error('service request file move failed', r.status, from);
+  return r.ok;
+}
+// Is this pending/<upload_id>/<file> still in the holding folder? (one storage list call)
+async function srStillPending(env, path) {
+  const cut = path.lastIndexOf('/');
+  const items = await srListFolder(env, path.slice(0, cut));
+  return items.some(x => x.path === path && x.size > 0);
+}
+
+// ── Storage limits, enforced by Supabase itself (23-Dec-2026) ──
+//   The page's own 10 MB / 50 MB check can be skipped, so the bucket refuses anything
+//   over 50 MB or of another type, and the Worker checks again before it records a file.
+//   video/3gpp stays in because the upload page offers .3gp; PDF is for re-uploaded invoices.
+const SR_MAX_FILE = 50 * 1024 * 1024;
+const SR_FILE_TYPES = ['image/jpeg', 'image/png', 'image/webp', 'image/heic', 'image/heif',
+  'video/mp4', 'video/quicktime', 'video/webm', 'video/3gpp', 'application/pdf'];
+// A photo / video the storage will not take → a clear message, never a silently dropped file.
+const SR_TYPE_MSG = 'This file type is not accepted. Please use JPG, PNG, WEBP or HEIC photos, MP4, MOV, WEBM or 3GP videos (PDF for invoices).';
+function srTypeOk(x) {
+  if (!SR_FILE_TYPES.includes(String(x.mime || '').toLowerCase())) throw claimErr(SR_TYPE_MSG);
+  return x;
+}
+function srFileOk(mime, size) {
+  return SR_FILE_TYPES.includes(String(mime || '').toLowerCase()) && Number(size) > 0 && Number(size) <= SR_MAX_FILE;
+}
+// Create the private bucket with the limits, or put the limits on the bucket that is already
+// there. Once per Worker start (one call), like the other *Ready flags in this file.
+let srBucketReady = null;
+async function srEnsureBucket(env) {
+  if (!srBucketReady) srBucketReady = (async function () {
+    const cfg = { public: false, file_size_limit: SR_MAX_FILE, allowed_mime_types: SR_FILE_TYPES };
+    const h = sbStorageHeaders(env, { 'Content-Type': 'application/json' });
+    let r = await fetch(sbBase(env) + '/bucket/' + SR_BUCKET, { method: 'PUT', headers: h, body: JSON.stringify(cfg) });
+    if (!r.ok) r = await fetch(sbBase(env) + '/bucket', { method: 'POST', headers: h, body: JSON.stringify({ id: SR_BUCKET, name: SR_BUCKET, ...cfg }) });
+    if (!r.ok) throw new Error('storage bucket ' + r.status);
+  })().catch(function (e) { srBucketReady = null; throw e; });
+  return srBucketReady;
+}
+// Files in one storage folder: [{ path, name, mime, size }]
+async function srListFolder(env, folder) {
+  const r = await fetch(sbBase(env) + '/object/list/' + SR_BUCKET, {
+    method: 'POST', headers: sbStorageHeaders(env, { 'Content-Type': 'application/json' }),
+    body: JSON.stringify({ prefix: folder, limit: 100, offset: 0, sortBy: { column: 'name', order: 'asc' } })
+  });
+  if (!r.ok) throw new Error('storage list ' + r.status);
+  return ((await r.json()) || []).filter(x => x && x.id && x.name).map(x => ({
+    path: folder + '/' + x.name, name: x.name, mime: (x.metadata && x.metadata.mimetype) || '', size: Number(x.metadata && x.metadata.size) || 0 }));
+}
+
+// ── Direct upload: browser → storage (23-Dec-2026, contract in SK request 93) ──
+//   1. { action:'claimUploadUrls', probe:true }                      → { ok:true } (page switches to 50 MB)
+//   2. { action:'claimUploadUrls', order_id, files:[{name,type,size}] } → { ok, upload_id, files:[{path,url}] }
+//      The page PUTs each file to its url (single file, valid 2 hours), into pending/<upload_id>/.
+//   3. warrantyClaimSubmit with upload_id + files:[{name,type,size,path}] (no file data). The files are
+//      checked in storage, then moved to <claim_id>/. The old base64 way keeps working.
+const UPL_MAX_PHOTO = 10 * 1024 * 1024, UPL_MAX_VIDEO = 50 * 1024 * 1024;
+const UPL_EXT = { jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', webp: 'image/webp', heic: 'image/heic', heif: 'image/heif',
+  mp4: 'video/mp4', mov: 'video/quicktime', '3gp': 'video/3gpp', webm: 'video/webm', m4v: 'video/mp4', pdf: 'application/pdf' };
+// Older / odd names for the same types (iOS .m4v, image/jpg) → the standard name
+const UPL_ALIAS = { 'image/jpg': 'image/jpeg', 'image/pjpeg': 'image/jpeg', 'video/x-m4v': 'video/mp4', 'image/heic-sequence': 'image/heic', 'image/heif-sequence': 'image/heif' };
+// iPhone / some Android browsers send HEIC, MOV etc. with no type or a generic one
+// (application/octet-stream). Then the type comes from the file name, on our side (23-Dec-2026).
+function srMimeOf(mime, name) {
+  const m = String(mime || '').trim().toLowerCase();
+  if (m && m !== 'application/octet-stream' && m !== 'binary/octet-stream') return UPL_ALIAS[m] || m;
+  return UPL_EXT[(String(name || '').split('.').pop() || '').toLowerCase()] || m;
+}
+// Index on (claim_id, created_at) (23-Dec-2026): srAllFiles looks rows up by claim_id and the
+// nightly clean-up by "claim_id IS NULL AND created_at < …" — both read only the matching
+// rows instead of the whole table (the 22-Dec D1 outage was a full scan). Once per Worker start.
+let claimUploadsReady = null;
+async function ensureClaimUploads(DB) {
+  if (!claimUploadsReady) claimUploadsReady = (async function () {
+    await DB.prepare(`CREATE TABLE IF NOT EXISTS claim_uploads (
+      upload_id TEXT PRIMARY KEY, files_json TEXT, claim_id TEXT, ip TEXT, created_at TEXT DEFAULT (datetime('now'))
+    )`).run();
+    await DB.prepare('CREATE INDEX IF NOT EXISTS idx_claim_uploads_claim ON claim_uploads (claim_id, created_at)').run();
+  })().catch(function (e) { claimUploadsReady = null; throw e; });
+  return claimUploadsReady;
+}
+async function claimUploadUrls(env, b, ip) {
+  if (!env.SUPABASE_URL || !env.SUPABASE_SECRET_KEY) throw new Error('storage not set up');
+  const list = Array.isArray(b.files) ? b.files : [];
+  if (!list.length) throw claimErr('Please add at least one photo.');
+  if (list.length > 4) throw claimErr('Up to 3 photos and 1 video, please.');
+  const uploadId = randomHex(16);
+  const files = list.map((x, i) => {
+    const name = String((x && x.name) || ('file' + (i + 1))).slice(0, 80);
+    const mime = srMimeOf(x && x.type, name);
+    if (!/^(image|video)\//.test(mime) || !SR_FILE_TYPES.includes(mime)) throw claimErr('Please upload photos (JPG, PNG, WEBP, HEIC) or videos (MP4, MOV, WEBM, 3GP) only.');
+    const size = Number(x && x.size) || 0;
+    srCheckUploadSize(mime, size);
+    return { path: 'pending/' + uploadId + '/' + (i + 1) + '_' + name.replace(/[^A-Za-z0-9._-]/g, '_').slice(-60), name, mime };
+  });
+  if (files.filter(x => x.mime.startsWith('video/')).length > 1) throw claimErr('Up to 3 photos and 1 video, please.');
+  // The bucket itself refuses > 50 MB / other types, whatever the page does. Best effort: if
+  // Supabase refuses the setting, links still go out and the submit-time check still protects.
+  await srEnsureBucket(env).catch(e => console.error('storage bucket limits not set:', e.message));
+  const urls = await Promise.all(files.map(async f => {
+    // x-upsert: the page may send a file again after a dropped connection
+    const r = await fetch(sbBase(env) + '/object/upload/sign/' + SR_BUCKET + '/' + f.path, {
+      method: 'POST', headers: sbStorageHeaders(env, { 'Content-Type': 'application/json', 'x-upsert': 'true' }), body: '{}'
+    });
+    const j = r.ok ? await r.json() : null;
+    if (!j || !j.url) throw new Error('upload link ' + r.status);
+    // mime: the page must PUT the file with this Content-Type — the bucket refuses a missing / generic one
+    return { path: f.path, url: sbBase(env) + j.url, mime: f.mime };
+  }));
+  await ensureClaimUploads(env.DB);
+  await env.DB.prepare('INSERT INTO claim_uploads (upload_id, files_json, ip) VALUES (?, ?, ?)').bind(uploadId, JSON.stringify(files), ip).run();
+  return { ok: true, upload_id: uploadId, files: urls };
+}
+function srCheckUploadSize(mime, size) {
+  if (mime.startsWith('video/')) { if (size > UPL_MAX_VIDEO) throw claimErr('Video must be under 50 MB.'); }
+  else if (size > UPL_MAX_PHOTO) throw claimErr('Each photo must be under 10 MB.');
+}
+// Files of a submit, from either way: base64 inside the form, or already in storage (upload_id).
+// → { files } or { done } when this upload already became a request ("Try again" after a drop).
+async function srSubmitFiles(env, b) {
+  const list = (Array.isArray(b.files) ? b.files : []).slice(0, 4);
+  if (!b.upload_id) {
+    return { files: list.map((x, i) => ({
+      mime: srMimeOf(x.type, x.name), base64: String(x.data || ''), filename: String(x.name || ('file' + (i + 1))).slice(0, 80)
+    })).filter(x => x.base64 && /^(image|video)\//.test(x.mime)).map(x => srTypeOk(x)) };
+  }
+  const again = () => claimErr('Your files could not be uploaded. Please add them again.');
+  await ensureClaimUploads(env.DB);
+  const get = () => env.DB.prepare('SELECT * FROM claim_uploads WHERE upload_id = ?').bind(String(b.upload_id).slice(0, 64)).first();
+  const done = async up => {
+    const c = await env.DB.prepare('SELECT claim_id, warranty_status, request_type FROM warranty_claims WHERE claim_id = ? OR prev_claim_id = ?').bind(up.claim_id, up.claim_id).first();
+    return { done: { ok: true, claim_id: (c && c.claim_id) || up.claim_id, ...(c && c.request_type === 'DRN' ? { request_type: 'DRN' } : { warranty_status: (c && c.warranty_status) || '' }) } };
+  };
+  const up = await get();
+  if (!up) throw again();
+  if (up.claim_id) return done(up);
+  const wanted = JSON.parse(up.files_json || '[]').filter(f => list.some(x => x && x.path === f.path));
+  const stored = await srListFolder(env, 'pending/' + up.upload_id);
+  const files = [];
+  for (const f of wanted) {
+    const hit = stored.find(x => x.path === f.path);
+    if (!hit || !hit.size) {
+      const now = await get();   // the first try may have just finished
+      if (now && now.claim_id) return done(now);
+      throw again();
+    }
+    // What is really in storage is checked, not what the page said (23-Dec-2026)
+    const realMime = srMimeOf(hit.mime, f.name) || f.mime;
+    if (!srFileOk(realMime, hit.size) || realMime.split('/')[0] !== f.mime.split('/')[0]) throw claimErr('Please upload photos or videos only.');
+    srCheckUploadSize(realMime, hit.size);
+    files.push({ mime: realMime, base64: '', filename: f.name, path: f.path, upload_id: up.upload_id });
+  }
+  return { files };
+}
+// Ties the uploaded files to the request and returns the files THIS run should store.
+// Only the first run gets the storage files (claim_id was still empty); a "Try again" that
+// arrives while the first run is still saving (keepGoing) gets only its own base64 files,
+// so it never moves or records the same pending/ files a second time (23-Dec-2026).
+async function srMarkUpload(env, files, claimId) {
+  const id = files.length && files.find(x => x.upload_id) && files.find(x => x.upload_id).upload_id;
+  if (!id) return files;
+  const mark = () => env.DB.prepare('UPDATE claim_uploads SET claim_id = ? WHERE upload_id = ? AND claim_id IS NULL').bind(claimId, id).run();
+  let r;
+  try { r = await mark(); }
+  catch (e) {
+    // The request already exists — never fail the customer here. One more try; if D1 still
+    // says no, store the files anyway (moving them out of pending/ keeps them safe from the
+    // nightly clean-up).
+    try { r = await mark(); } catch (e2) { console.error('upload mark failed:', e2.message, id); return files; }
+  }
+  return r.meta && r.meta.changes ? files : files.filter(x => !x.path);
+}
+function srFilesLine(files, photos) {
+  const n = photos.length + ' photo(s)' + (files.length > photos.length ? ' + 1 video' : '') + '.';
+  return files.some(x => x.path) ? 'Photos / video  : ' + n + ' Open the request in the Dashboard to see them.' : 'Attachments: ' + n;
+}
+
+// Nightly clean-up (23-Dec-2026): uploads that never became a request (form left half-way,
+// phone gave up) — their pending/ files and claim_uploads rows — once they are 2 days old
+// (well past the 2-hour upload links, so a form left open overnight still works).
+// Uploads that did become a request are never touched, even if a file is still in pending/
+// (srAllFiles shows it from there). Up to 200 a night; storage first, so a storage error
+// leaves the rows for the next night.
+async function srSweepPendingUploads(env) {
+  await ensureClaimUploads(env.DB);
+  const rows = ((await env.DB.prepare(
+    "SELECT upload_id, files_json FROM claim_uploads WHERE claim_id IS NULL AND created_at < datetime('now', '-2 days') ORDER BY created_at LIMIT 200"
+  ).all()).results) || [];
+  if (!rows.length) return { uploads: 0, files: 0 };
+  const paths = [];
+  rows.forEach(u => {
+    let fl = []; try { fl = JSON.parse(u.files_json || '[]') || []; } catch (e) { fl = []; }
+    fl.forEach(f => { if (f && typeof f.path === 'string' && f.path.startsWith('pending/' + u.upload_id + '/')) paths.push(f.path); });
+  });
+  if (paths.length) {
+    if (!env.SUPABASE_URL || !env.SUPABASE_SECRET_KEY) throw new Error('storage not set up');
+    const r = await fetch(sbBase(env) + '/object/' + SR_BUCKET, {
+      method: 'DELETE', headers: sbStorageHeaders(env, { 'Content-Type': 'application/json' }), body: JSON.stringify({ prefixes: paths })
+    });
+    if (!r.ok) throw new Error('storage delete ' + r.status);
+  }
+  const ids = rows.map(u => u.upload_id);
+  for (let i = 0; i < ids.length; i += 50) {   // D1 allows 100 values per statement
+    const part = ids.slice(i, i + 50);
+    await env.DB.prepare('DELETE FROM claim_uploads WHERE claim_id IS NULL AND upload_id IN (' + part.map(() => '?').join(',') + ')').bind(...part).run();
+  }
+  return { uploads: rows.length, files: paths.length };
+}
+
+// Every file of a request: the saved list, plus (when some are missing from it) whatever is in its storage folder.
+async function srAllFiles(env, row) {
+  let files = []; try { files = JSON.parse(row.files_json || '[]') || []; } catch (e) { files = []; }
+  if (!srMissingFiles(row, files) || !env.SUPABASE_URL) return files;
+  try {
+    const folders = [row.claim_id, row.prev_claim_id].filter(Boolean);
+    await ensureClaimUploads(env.DB);
+    const ups = await env.DB.prepare('SELECT upload_id FROM claim_uploads WHERE claim_id IN (?, ?)').bind(row.claim_id, row.prev_claim_id || row.claim_id).all();
+    ((ups && ups.results) || []).forEach(u => folders.push('pending/' + u.upload_id));
+    const known = new Set(files.map(f => f.path));
+    for (const folder of folders) {
+      (await srListFolder(env, folder)).forEach(x => {
+        if (known.has(x.path)) return;
+        if (folder.startsWith('pending/') && !srFileOk(srMimeOf(x.mime, x.name), x.size)) return;   // straight from the browser — checked here too
+        const m = x.name.match(/^(med|inv|again)\d+_/);
+        const kind = m && { med: 'media', inv: 'invoice', again: 'again' }[m[1]];
+        files.push({ path: x.path, mime: srMimeOf(x.mime, x.name), name: x.name.replace(/^(?:(?:med|inv|again)\d+_)?\d+_/, ''), ...(kind ? { kind } : {}) });
+      });
+    }
+  } catch (e) { console.error('request files lookup failed:', e.message); }
+  return files;
+}
+// file_count does not include files a customer added by submitting again
+function srMissingFiles(row, files) {
+  return Math.max(0, (Number(row.file_count) || 0) - files.filter(f => f.kind !== 'again').length);
 }
 
 async function srSignedFiles(env, row) {
@@ -11085,12 +11398,13 @@ async function srMediaUpload(env, b) {
   if (t.error) return { ok: false, error: t.error };
   const row = t.row;
   const all = (Array.isArray(b.files) ? b.files : []).map((x, i) => ({
-    mime: String(x.type || ''), base64: String(x.data || ''), filename: String(x.name || ('file' + (i + 1))).slice(0, 80)
+    mime: srMimeOf(x.type, x.name), base64: String(x.data || ''), filename: String(x.name || ('file' + (i + 1))).slice(0, 80)
   })).filter(x => x.base64);
   const photos = all.filter(x => /^image\//.test(x.mime)).slice(0, MED_MAX_PHOTOS);
   const videos = all.filter(x => /^video\//.test(x.mime)).slice(0, MED_MAX_VIDEOS);
   const files = photos.concat(videos);
   if (!files.length) return { ok: false, error: 'Please add at least one photo or video.' };
+  if (files.some(x => !SR_FILE_TYPES.includes(x.mime.toLowerCase()))) return { ok: false, error: SR_TYPE_MSG };
   if (photos.some(x => x.base64.length > MED_MAX_PHOTO_B64)) return { ok: false, error: 'A photo is too large — please keep each photo under 10 MB.' };
   if (videos.some(x => x.base64.length > MED_MAX_VIDEO_B64)) return { ok: false, error: 'The video is too large — please keep it under 25 MB (a short clip is enough).' };
   const saved = await srUploadFiles(env, row.claim_id, files, { prefix: 'med' + Date.now() + '_', kind: 'media' });
@@ -11123,9 +11437,10 @@ async function srInvoiceUpload(env, b) {
   if (t.error) return { ok: false, error: t.error };
   const row = t.row;
   const files = (Array.isArray(b.files) ? b.files : []).slice(0, INV_MAX_FILES).map((x, i) => ({
-    mime: String(x.type || ''), base64: String(x.data || ''), filename: String(x.name || ('invoice' + (i + 1))).slice(0, 80)
+    mime: srMimeOf(x.type, x.name), base64: String(x.data || ''), filename: String(x.name || ('invoice' + (i + 1))).slice(0, 80)
   })).filter(x => x.base64 && (/^image\//.test(x.mime) || x.mime === 'application/pdf'));
   if (!files.length) return { ok: false, error: 'Please add a photo or PDF of your invoice.' };
+  if (files.some(x => !SR_FILE_TYPES.includes(x.mime.toLowerCase()))) return { ok: false, error: SR_TYPE_MSG };
   if (files.some(x => x.base64.length > INV_MAX_B64)) return { ok: false, error: 'A file is too large — please keep each file under 10 MB.' };
 
   const saved = await srUploadFiles(env, row.claim_id, files, { prefix: 'inv' + Date.now() + '_', kind: 'invoice' });
@@ -11849,6 +12164,206 @@ async function rpWaive(env, user, claimId, reason, undo) {
     await env.DB.prepare(`INSERT INTO repair_payments (claim_id, kind, doc_type, lines_json, amount, total, description, status, created_by)
       VALUES (?, ?, 'waived', '[]', 0, 0, ?, 'skipped', ?)`).bind(claimId, k, 'Free service · ' + why, by).run();
   await srAddEvent(env.DB, claimId, { by, kind: 'note', note: 'Free service — no charges for this request · ' + why }, {});
+  return { ok: true };
+}
+
+// ══════════════════════════════════════════════════════════════════
+// SEND COUPON (23-Dec-2026) — Customer Care request popup → Payments
+// ══════════════════════════════════════════════════════════════════
+// Admin / Shikhar types a discount (% or ₹) → we make a Shopify order discount
+// code that works ONE time on tomahawk.tools for 30 days, and email it to the
+// customer from no-reply. The popup also gives the same text for WhatsApp.
+//  - Needs scopes write_discounts + read_discounts on the "Tomahawk Worker" app.
+//  - One live coupon per request. Used / cancelled / expired → a new one can be sent.
+//  - Used: read from Shopify when the popup opens (order number from read_orders).
+//  - Cancel = deactivate in Shopify (refused once the code is used).
+// D1 care_coupons.status: creating → active → used | cancelled (failed = never made).
+const CPN_DAYS = 30;
+// Limits (23-Dec-2026), checked here on the server — the page only mirrors them.
+// Admin (not Shikhar): rupee coupons up to ₹500, no % coupons, 1 coupon per request
+// (active or used). Above that Shikhar sends it himself. Over ₹20,000: refused for everyone.
+const CPN_ADMIN_MAX_RS = 500, CPN_ADMIN_MAX_PCT = 40, CPN_ADMIN_MAX_PER_REQ = 1, CPN_HARD_MAX_RS = 20000;
+function cpnIsSk(user) { return String((user && user.username) || '').toLowerCase() === 'shikhar'; }
+const CPN_NOT_READY = 'Shopify permission is still missing on the "Tomahawk Worker" app (write_discounts, read_discounts). Coupons can be sent once it is added.';
+const ensureCareCouponsTable = onceEnsure('ensureCareCouponsTable', async function ensureCareCouponsTable_run(DB) {
+  await DB.prepare(`CREATE TABLE IF NOT EXISTS care_coupons (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, claim_id TEXT, code TEXT UNIQUE, shopify_id TEXT,
+    dtype TEXT, dvalue REAL, reason TEXT, status TEXT DEFAULT 'creating', ends_at TEXT,
+    emailed_at TEXT, order_name TEXT, used_at TEXT, checked_at TEXT,
+    created_by TEXT, created_at TEXT DEFAULT (datetime('now')), cancelled_by TEXT, cancelled_at TEXT)`).run();
+  await DB.prepare('CREATE INDEX IF NOT EXISTS idx_care_coupons_claim ON care_coupons (claim_id)').run();
+});
+function cpnFriendly(e) {
+  if (/access denied|ACCESS_DENIED|required access/i.test(e.message)) return CPN_NOT_READY;
+  return 'Shopify did not answer properly — please try again. (' + String(e.message).slice(0, 160) + ')';
+}
+function cpnLabel(c) { return c.dtype === 'amount' ? '₹' + Number(c.dvalue).toLocaleString('en-IN') + ' off' : Number(c.dvalue) + '% off'; }
+function cpnExpired(c) { return !!c.ends_at && Date.parse(c.ends_at) < Date.now(); }
+function cpnCode() {   // no 0/O/1/I/L, so it is easy to read out on a call
+  const abc = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+  return 'TT-' + Array.from(crypto.getRandomValues(new Uint32Array(6)), n => abc[n % abc.length]).join('');
+}
+// Last moment of the 30th day, India time.
+function cpnEndsAt() {
+  const day = new Date(Date.now() + 330 * 60000 + CPN_DAYS * 86400000).toISOString().slice(0, 10);
+  return new Date(day + 'T23:59:59+05:30').toISOString();
+}
+function cpnEndDay(c) { return fmtDateIN(new Date(Date.parse(c.ends_at) + 330 * 60000).toISOString()); }
+function cpnText(c, row) {
+  return ['Hi ' + srFirstName(row) + ',', '',
+    'Thank you for being a Tomahawk customer. Here is a ' + cpnLabel(c) + ' coupon for your next order on our website.', '',
+    'Code: ' + c.code,
+    'It works 1 time and is valid till ' + cpnEndDay(c) + '.', '',
+    'Shop here: https://tomahawk.tools',
+    'Enter the code at checkout.', '',
+    'Team Tomahawk'].join('\n');
+}
+async function cpnSendEmail(env, c, row) {
+  const esc = x => String(x == null ? '' : x).replace(/[&<>"]/g, k => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[k]));
+  const html = '<div style="font-family:Arial,Helvetica,sans-serif;background:#f5f4f0;padding:24px">' +
+    '<div style="max-width:560px;margin:0 auto;background:#fff;border-radius:12px;overflow:hidden">' +
+    '<div style="background:#161616;padding:20px 24px;border-bottom:4px solid #F5A800">' +
+      '<div style="color:#F5A800;font-weight:800;font-size:20px;letter-spacing:1px">TOMAHAWK</div>' +
+      '<div style="color:#fff;font-size:18px;font-weight:700;margin-top:8px">Your ' + esc(cpnLabel(c)) + ' coupon</div></div>' +
+    '<div style="padding:24px;color:#222;font-size:15px;line-height:1.5">' +
+      '<p style="margin:0 0 16px">Hi ' + esc(srFirstName(row)) + ',<br>Thank you for being a Tomahawk customer. Here is a ' + esc(cpnLabel(c)) + ' coupon for your next order on our website.</p>' +
+      '<p style="margin:0 0 6px;padding:14px;background:#fff8e6;border:2px dashed #F5A800;border-radius:8px;text-align:center;font-size:24px;font-weight:800;letter-spacing:2px">' + esc(c.code) + '</p>' +
+      '<p style="margin:0 0 20px;color:#777;font-size:13px;text-align:center">It works 1 time and is valid till ' + esc(cpnEndDay(c)) + '.</p>' +
+      '<a href="https://tomahawk.tools" style="display:inline-block;background:#F5A800;color:#111;font-weight:700;text-decoration:none;padding:12px 22px;border-radius:8px">Shop now</a>' +
+      '<p style="margin:16px 0 0">Enter the code at checkout.</p></div>' +
+    '<div style="padding:16px 24px;background:#faf9f6;color:#888;font-size:12px;border-top:1px solid #eee">' +
+      "This is an automated email, please don't reply. Need help? WhatsApp us at " + SR_HELP_WHATSAPP + '.<br>Team TOMAHAWK® Tools · Industrial Tools &amp; Hardware</div>' +
+    '</div></div>';
+  return sendNoReplyEmail(env, { to: row.email, subject: 'Your ' + cpnLabel(c) + ' coupon from Tomahawk Tools', text: cpnText(c, row) +
+    "\n\n—\nThis is an automated email, please don't reply. Need help? WhatsApp us at " + SR_HELP_WHATSAPP + '.', html });
+}
+function cpnClaim(DB, claimId) {
+  return DB.prepare('SELECT claim_id, prev_claim_id, name, email, status FROM warranty_claims WHERE claim_id = ?').bind(claimId).first();
+}
+// Newest real coupon of a request (also under its earlier ID, e.g. NV- → SRN-).
+function cpnLatest(DB, row) {
+  return DB.prepare("SELECT * FROM care_coupons WHERE claim_id IN (?, ?) AND status IN ('active', 'used', 'cancelled') ORDER BY id DESC LIMIT 1")
+    .bind(row.claim_id, row.prev_claim_id || row.claim_id).first();
+}
+// Has the customer used it? Shopify's own usage count can run late, so the order is looked up too.
+async function cpnRefresh(env, c) {
+  if (!c.shopify_id || !(c.status === 'active' || (c.status === 'used' && !c.order_name))) return c;
+  const d = await shopifyGql(env, `query($id: ID!, $q: String!) {
+    codeDiscountNode(id: $id) { codeDiscount { ... on DiscountCodeBasic { asyncUsageCount } } }
+    orders(first: 5, query: $q, sortKey: CREATED_AT, reverse: true) { nodes { name createdAt discountCodes } } }`,
+    { id: c.shopify_id, q: 'discount_code:"' + c.code + '"' });
+  const o = ((d.orders && d.orders.nodes) || []).find(x => (x.discountCodes || []).some(k => String(k).toUpperCase() === c.code));
+  const n = d.codeDiscountNode && d.codeDiscountNode.codeDiscount && d.codeDiscountNode.codeDiscount.asyncUsageCount;
+  if (o || (n > 0 && c.status === 'active')) {
+    c.status = 'used'; c.order_name = o ? o.name : null; c.used_at = o ? o.createdAt : new Date().toISOString();
+    await env.DB.prepare("UPDATE care_coupons SET status = 'used', order_name = ?, used_at = ?, checked_at = datetime('now') WHERE id = ?")
+      .bind(c.order_name, c.used_at, c.id).run();
+  }
+  return c;
+}
+function cpnOut(c, row) {
+  if (!c) return null;
+  return { code: c.code, label: cpnLabel(c), status: c.status === 'active' && cpnExpired(c) ? 'expired' : c.status, valid_till: cpnEndDay(c),
+    emailed: !!c.emailed_at, order_name: c.order_name, used_at: c.used_at, reason: c.reason, created_by: c.created_by, created_at: c.created_at,
+    cancelled_by: c.cancelled_by, cancelled_at: c.cancelled_at, message: cpnText(c, row) };
+}
+async function cpnGet(env, claimId) {
+  await ensureCareCouponsTable(env.DB);
+  const row = await cpnClaim(env.DB, claimId);
+  if (!row) return { ok: false, error: 'No such request' };
+  let c = await cpnLatest(env.DB, row), checkError = null;
+  if (c) { try { c = await cpnRefresh(env, c); } catch (e) { checkError = cpnFriendly(e); } }
+  return { ok: true, coupon: cpnOut(c, row), has_email: validEmail(String(row.email || '').trim()), ...(checkError ? { checkError } : {}) };
+}
+// Why an Admin may not send this coupon ('' = within the limit).
+function cpnOverAdmin(dtype, dvalue, sentOnRequest) {
+  if (dtype === 'percent' && dvalue > CPN_ADMIN_MAX_PCT) return CPN_ADMIN_MAX_PCT ? 'up to ' + CPN_ADMIN_MAX_PCT + '% off' : 'no % coupons';
+  if (dtype === 'amount' && dvalue > CPN_ADMIN_MAX_RS) return 'up to ₹' + CPN_ADMIN_MAX_RS + ' off';
+  if (sentOnRequest >= CPN_ADMIN_MAX_PER_REQ) return CPN_ADMIN_MAX_PER_REQ + ' coupon per request';
+  return '';
+}
+async function cpnSend(env, user, b) {
+  if (!canApproveRefund(user)) return { ok: false, forbidden: true, error: 'Only Admin or Shikhar can send a coupon.' };
+  if (!shopifyConfigured(env)) return { ok: false, error: 'Shopify is not connected on the Worker.' };
+  await ensureCareCouponsTable(env.DB);
+  const row = await cpnClaim(env.DB, String(b.claim_id || '').trim());
+  if (!row) return { ok: false, error: 'No such request' };
+  if (SR_FINAL.includes(row.status)) return { ok: false, error: 'This request is closed — no coupon can be sent on it.' };
+  const dtype = b.dtype === 'amount' ? 'amount' : 'percent';
+  const dvalue = Math.round(Number(b.dvalue) * 100) / 100;
+  if (!(dvalue > 0)) return { ok: false, error: 'Enter the discount.' };
+  if (dtype === 'percent' && dvalue >= 100) return { ok: false, error: 'The discount must be less than 100%.' };
+  if (dtype === 'amount' && dvalue > CPN_HARD_MAX_RS) return { ok: false, error: 'A coupon can be at most ₹' + CPN_HARD_MAX_RS.toLocaleString('en-IN') + '.' };
+  const reason = String(b.reason || '').replace(/\s+/g, ' ').trim().slice(0, 200);
+  if (!reason) return { ok: false, error: 'Enter a reason for the coupon.' };
+  if (!cpnIsSk(user)) {
+    const sent = await env.DB.prepare("SELECT COUNT(*) AS n FROM care_coupons WHERE claim_id IN (?, ?) AND status IN ('active', 'used')")
+      .bind(row.claim_id, row.prev_claim_id || row.claim_id).first();
+    const why = cpnOverAdmin(dtype, dvalue, Number(sent && sent.n) || 0);
+    if (why) return { ok: false, forbidden: true, needs_sk: true, error: 'Above the Admin limit (' + why + '). Shikhar must send this one himself.' };
+  }
+  const last = await cpnLatest(env.DB, row);
+  if (last && last.status === 'active' && !cpnExpired(last)) {
+    try { await cpnRefresh(env, last); } catch (e) { return { ok: false, error: cpnFriendly(e) }; }
+    if (last.status === 'active') return { ok: false, error: 'This request already has a coupon (' + last.code + '). Cancel it first to send a new one.' };
+  }
+  const by = (user && user.username) || 'unknown';
+  const c = { code: cpnCode(), dtype, dvalue, reason, ends_at: cpnEndsAt() };
+  // One at a time: a double click or a second person finds the 'creating' row and stops here.
+  const ins = await env.DB.prepare(`INSERT INTO care_coupons (claim_id, code, dtype, dvalue, reason, ends_at, created_by)
+    SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7 WHERE NOT EXISTS (SELECT 1 FROM care_coupons WHERE claim_id IN (?1, ?8)
+      AND ((status = 'creating' AND created_at > datetime('now', '-2 minutes')) OR (status = 'active' AND ends_at > ?9)))`)
+    .bind(row.claim_id, c.code, dtype, dvalue, reason, c.ends_at, by, row.prev_claim_id || row.claim_id, new Date().toISOString()).run();
+  if (!ins.meta || !ins.meta.changes) return { ok: false, error: 'A coupon is already being made for this request — open it again in a minute.' };
+  c.id = ins.meta.last_row_id;
+  try {
+    const d = await shopifyGql(env, `mutation($d: DiscountCodeBasicInput!) { discountCodeBasicCreate(basicCodeDiscount: $d) {
+      codeDiscountNode { id } userErrors { field message } } }`, { d: {
+      title: 'Customer Care ' + row.claim_id + ' · ' + c.code, code: c.code,
+      startsAt: new Date(Date.now() - 60000).toISOString(), endsAt: c.ends_at,
+      context: { all: 'ALL' }, usageLimit: 1, appliesOncePerCustomer: true,
+      customerGets: { items: { all: true },
+        value: dtype === 'amount' ? { discountAmount: { amount: dvalue.toFixed(2), appliesOnEachItem: false } } : { percentage: Math.round(dvalue * 100) / 10000 } }
+    } });
+    const p = d.discountCodeBasicCreate || {};
+    c.shopify_id = p.codeDiscountNode && p.codeDiscountNode.id;
+    if (!c.shopify_id) throw new Error((p.userErrors || []).map(x => x.message).join(' · ') || 'no code returned');
+  } catch (e) {
+    await env.DB.prepare("UPDATE care_coupons SET status = 'failed' WHERE id = ?").bind(c.id).run();
+    return { ok: false, error: cpnFriendly(e) };
+  }
+  await env.DB.prepare("UPDATE care_coupons SET status = 'active', shopify_id = ? WHERE id = ?").bind(c.shopify_id, c.id).run();
+  // The coupon exists from here on: a failed email must not lose it (the team copies the message instead).
+  let emailed = false, emailError = null;
+  const to = String(row.email || '').trim();
+  if (!validEmail(to)) emailError = 'no email address on this request';
+  else {
+    try {
+      await cpnSendEmail(env, c, { ...row, email: to }); emailed = true;
+      await env.DB.prepare("UPDATE care_coupons SET emailed_at = datetime('now') WHERE id = ?").bind(c.id).run();
+    } catch (e) { console.error('coupon email', row.claim_id, e.message); emailError = 'the email could not be sent'; }
+  }
+  await srAddEvent(env.DB, row.claim_id, { by, kind: 'coupon',
+    note: cpnLabel(c) + ' · ' + c.code + ' · valid till ' + cpnEndDay(c) + (emailed ? ' · emailed to customer' : ' · not emailed (' + emailError + ')') + ' · ' + reason }, {});
+  return { ok: true, code: c.code, emailed, emailError };
+}
+async function cpnCancel(env, user, claimId) {
+  if (!canApproveRefund(user)) return { ok: false, forbidden: true, error: 'Only Admin or Shikhar can cancel a coupon.' };
+  await ensureCareCouponsTable(env.DB);
+  const row = await cpnClaim(env.DB, claimId);
+  if (!row) return { ok: false, error: 'No such request' };
+  const c = await cpnLatest(env.DB, row);
+  if (!c || c.status !== 'active') return { ok: false, error: 'There is no open coupon on this request.' };
+  try {
+    await cpnRefresh(env, c);
+    if (c.status === 'used') return { ok: false, error: 'The customer has already used this coupon' + (c.order_name ? ' (order ' + c.order_name + ')' : '') + '.' };
+    const d = await shopifyGql(env, 'mutation($id: ID!) { discountCodeDeactivate(id: $id) { codeDiscountNode { id } userErrors { message } } }', { id: c.shopify_id });
+    const p = d.discountCodeDeactivate || {};
+    if (!p.codeDiscountNode) throw new Error((p.userErrors || []).map(x => x.message).join(' · ') || 'not cancelled');
+  } catch (e) { return { ok: false, error: cpnFriendly(e) }; }
+  const by = (user && user.username) || 'unknown';
+  await env.DB.prepare("UPDATE care_coupons SET status = 'cancelled', cancelled_by = ?, cancelled_at = datetime('now') WHERE id = ?").bind(by, c.id).run();
+  await srAddEvent(env.DB, row.claim_id, { by, kind: 'coupon', note: c.code + ' cancelled' }, {});
   return { ok: true };
 }
 
@@ -13850,8 +14365,8 @@ async function srAddToTicket(env, row, f, files) {
   if (!ins.meta || !ins.meta.changes) return out;
   await srAddEvent(env.DB, row.claim_id, { by: 'customer', kind: 'customer_again', note });
   try {
-    const saved = await srUploadFiles(env, row.claim_id, files, { prefix: 'again' + Date.now() + '_', kind: 'again' });
-    if (saved.length) await srAppendFiles(env.DB, row.claim_id, saved);
+    const mine = await srMarkUpload(env, files, row.claim_id);
+    await srUploadFiles(env, row.claim_id, mine, { prefix: 'again' + Date.now() + '_', kind: 'again', record: true });
   } catch (e) { console.error('add to ticket: file store failed:', e.message); }
   try {
     await sendGmailMessage(env, {
@@ -13880,7 +14395,7 @@ async function srMergeInto(env, user, row, other) {
   const note = ('Merged from ' + row.claim_id + ' · ' + (row.issue_type || '') + ' · ' + (row.product || '') + ' · "' + (row.description || '') + '"').slice(0, 1000);
   await env.DB.prepare('INSERT INTO cc_notes (case_key, note, by_user) VALUES (?, ?, ?)').bind(other.claim_id, note, by).run();
   await srAddEvent(env.DB, other.claim_id, { by, kind: 'merged', note });
-  let files = []; try { files = JSON.parse(row.files_json || '[]') || []; } catch (e) { files = []; }
+  const files = await srAllFiles(env, row);
   if (files.length) await srAppendFiles(env.DB, other.claim_id, files);
   return { ok: true, merged: true, claim_id: other.claim_id };
 }
@@ -13928,10 +14443,9 @@ async function submitWarrantyClaim(env, b, ip) {
   if (!/^[1-9]\d{5}$/.test(f.pincode)) throw claimErr('Please enter a valid 6-digit pincode.');
   if (b.consent !== true) throw claimErr('Please tick the confirmation box.');
 
-  const files = (Array.isArray(b.files) ? b.files : []).slice(0, 4).map((x, i) => ({
-    mime: String(x.type || ''), base64: String(x.data || ''),
-    filename: String(x.name || ('file' + (i + 1))).slice(0, 80)
-  })).filter(x => x.base64 && /^(image|video)\//.test(x.mime));
+  const sent = await srSubmitFiles(env, b);
+  if (sent.done) return sent.done;
+  const files = sent.files;
   const photos = files.filter(x => x.mime.startsWith('image/'));
   if (!photos.length) throw claimErr('Please add at least one photo of the product / issue.');
   if (photos.length > 3 || files.length - photos.length > 1) throw claimErr('Up to 3 photos and 1 video, please.');
@@ -13999,6 +14513,7 @@ async function submitWarrantyClaim(env, b, ip) {
     if (twin) return srAddToTicket(env, twin, f, files);
     throw claimErr('Please try again in a minute.');
   }
+  const mine = await srMarkUpload(env, files, claimId);
 
   const v = x => x ? String(x) : '-';
   const to = CC_ORDER_EMAIL_TEST_MODE ? CC_ORDER_EMAIL_TEST_TO : SR_ALERT_EMAIL_TO;
@@ -14020,7 +14535,7 @@ async function submitWarrantyClaim(env, b, ip) {
     '', '— Issue —',
     'Type            : ' + f.issue_type,
     'Description     : ' + f.description,
-    '', 'Attachments: ' + photos.length + ' photo(s)' + (files.length > photos.length ? ' + 1 video' : '') + '.',
+    '', srFilesLine(files, photos),
     '', 'Review it and act on it in the Customer Care Dashboard → New requests:',
     'https://shikhar-cpu.github.io/Tomahawk/Customer-Care/Dashboard/'
   ].join('\n');
@@ -14048,8 +14563,7 @@ async function submitWarrantyClaim(env, b, ip) {
   // Keep the photos / video so the care team can review them on the dashboard
   // (best effort — the email above already carries them).
   try {
-    const saved = await srUploadFiles(env, claimId, files);
-    if (saved.length) await env.DB.prepare('UPDATE warranty_claims SET files_json = ? WHERE claim_id = ?').bind(JSON.stringify(saved), claimId).run();
+    await srUploadFiles(env, claimId, mine, { record: true });
   } catch (e) { console.error('service request file store failed:', e.message); }
 
   // WhatsApp "Request received" from the main number via Zoho Desk (best effort).
@@ -14416,6 +14930,9 @@ async function submitDeliveryIssue(env, b, ip) {
   if (f.description.length < 20) throw claimErr('Please describe the issue in a little more detail (at least 20 characters).');
   if (b.consent !== true) throw claimErr('Please tick the confirmation box.');
 
+  const sent = await srSubmitFiles(env, b);
+  if (sent.done) return sent.done;
+
   // Order + item checked again on our side (lookup_phone / lookup_email = what was typed on step 1).
   // Marketplace orders: delivery date + contact / address typed by the customer.
   const mp = drnMarketplaceOf(f.order_id);
@@ -14455,9 +14972,7 @@ async function submitDeliveryIssue(env, b, ip) {
   if (it.state === 'expired') throw claimErr('This item was delivered more than ' + drnWindowDays(mp && mp.platform) + ' days ago. Please raise a service request instead.');
   if (f.issue_type === 'Short quantity' && !(it.qty > 1)) throw claimErr('Short quantity is only for items ordered as 2 or more.');
 
-  const files = (Array.isArray(b.files) ? b.files : []).slice(0, 4).map((x, i) => ({
-    mime: String(x.type || ''), base64: String(x.data || ''), filename: String(x.name || ('file' + (i + 1))).slice(0, 80)
-  })).filter(x => x.base64 && /^(image|video)\//.test(x.mime));
+  const files = sent.files;
   const photos = files.filter(x => x.mime.startsWith('image/'));
   if (photos.length < 2) throw claimErr('Please add a photo of the outer box and a photo of the product.');
   if (photos.length > 3 || files.length - photos.length > 1) throw claimErr('Up to 3 photos and 1 video, please.');
@@ -14488,6 +15003,7 @@ async function submitDeliveryIssue(env, b, ip) {
     if (twin) return srAddToTicket(env, twin, { ...f, product: it.title }, files);
     throw claimErr('Please try again in a minute.');
   }
+  const mine = await srMarkUpload(env, files, claimId);
   const deliveredDay = String(it.delivered_at).slice(0, 10);
   await srAddEvent(env.DB, claimId, { by: 'customer', kind: 'note',
     note: 'Delivery issue · ' + f.issue_type + (f.issue_detail ? ' — ' + f.issue_detail : '') + ' · delivered ' + deliveredDay + (mp ? ' as per customer (' + mp.platform + ' order)' : '') + ' (' + it.days_since + ' day(s) before reporting)' + (!mp && DRN_LATE_OK[ord.order_id] ? ' · LATE — ' + DRN_LATE_OK[ord.order_id] : '') }, {});
@@ -14506,7 +15022,7 @@ async function submitDeliveryIssue(env, b, ip) {
     '— Order —',
     'Order           : ' + ord.order, 'Item            : ' + it.title + ' · qty ' + it.qty, 'SKU             : ' + v(it.sku), '',
     'Customer says   : ' + f.description, '',
-    'Attachments: ' + photos.length + ' photo(s)' + (files.length > photos.length ? ' + 1 video' : '') + '.', '',
+    srFilesLine(files, photos), '',
     'Review it in the Customer Care Dashboard → New requests → Delivery issues:',
     'https://shikhar-cpu.github.io/Tomahawk/Customer-Care/Dashboard/'
   ].join('\n');
@@ -14520,8 +15036,7 @@ async function submitDeliveryIssue(env, b, ip) {
   } catch (e) { console.error('DRN team email failed:', e.message); }
 
   try {
-    const saved = await srUploadFiles(env, claimId, files);
-    if (saved.length) await env.DB.prepare('UPDATE warranty_claims SET files_json = ? WHERE claim_id = ?').bind(JSON.stringify(saved), claimId).run();
+    await srUploadFiles(env, claimId, mine, { record: true });
   } catch (e) { console.error('DRN file store failed:', e.message); }
 
   try {

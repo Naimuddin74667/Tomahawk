@@ -410,6 +410,12 @@ body.cc-fit .pager { padding: 6px 0 4px; margin-top: 0; }
 .pay-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
 .pay-hint { color: var(--text2); font-size: 12px; }
 .pay-total { font-weight: 700; }
+/* Send coupon (23-Dec-2026) */
+#pay-coupon[hidden], [data-coupon][hidden] { display: none; }
+#pay-coupon { margin-top: 10px; }
+.cpn-code { font-size: 20px; font-weight: 800; letter-spacing: .04em; }
+.cpn-disc { display: flex; gap: 6px; align-items: center; margin-top: 2px; }
+.cpn-disc .sb-input { width: 110px; margin-top: 0; font-weight: 700; }
 /* Two-step out-of-warranty billing */
 .pay-step + .pay-step { margin-top: 10px; }
 .pay-step-h { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
@@ -5782,7 +5788,7 @@ window.TMSku = (function () {
     modal.hidden = false;
     drawSteps();
     var cr = caseRequest(c);
-    if (casePaysShown(cr)) { payView = 'case'; payClaim = cr.claim_id; loadPayment(cr, false); } else { payView = null; payClaim = null; }
+    if (casePaysShown(cr)) { payView = 'case'; payClaim = cr.claim_id; loadPayment(cr, false); loadCoupon(cr); } else { payView = null; payClaim = null; }
     fillRefundBank(c);   // refund details: load masked bank details, if submitted
     var ncr = caseRequest(c);
     loadNotes([c.claim || c.caseNo, ncr && ncr.prev_claim_id, c.claim ? null : c.id], ncr ? ncr.events : [], c.st && c.st.tone === 'closed');
@@ -6066,7 +6072,7 @@ window.TMSku = (function () {
   // Mirrors SR_CUSTOMER_EMAILS in worker.js — off for the first go-live.
   var REQ_CUSTOMER_EMAILS = false;
   var REQ_ACT_LABEL = { ask_info: 'Ask for info / video', tip: 'Send a tip', quote: 'Repair quote', not_covered: 'Not covered', resolve: 'Resolved', note: 'Internal note',
-    payment_link: 'Payment link sent', payment_received: 'Payment received', payment_void: 'Invoice voided', verified: 'Order verified', consent: 'Customer agreed to charges',
+    payment_link: 'Payment link sent', payment_received: 'Payment received', payment_void: 'Invoice voided', coupon: 'Coupon', verified: 'Order verified', consent: 'Customer agreed to charges',
     invoice_request: 'Asked for invoice again', invoice_uploaded: 'Customer uploaded invoice',
     media_request: 'Asked for photos / video again', media_uploaded: 'Customer uploaded photos / video', whatsapp: 'WhatsApp', closed: 'Closed', call_try: 'Call not connected', customer_again: 'Customer submitted again', merged: 'Merged from another request', feedback: 'Customer feedback',
     handed_over: 'Customer collected', converted: 'Converted to warranty request',
@@ -6450,14 +6456,20 @@ window.TMSku = (function () {
       ht.textContent = open ? 'Hide' : 'Show (' + evs.length + ')';
     });
     drawSteps();
-    if (showPay) loadPayment(r, false);
+    if (showPay) { loadPayment(r, false); loadCoupon(r); }
     // Quiet (23-Nov-2026): no full-screen spinner — the Files box shows "Loading…" and the rest of the popup stays usable
     (window.ccQuiet ? window.ccQuiet(function () { return api('ccClaimFiles&claim_id=' + encodeURIComponent(r.claim_id)); }) : api('ccClaimFiles&claim_id=' + encodeURIComponent(r.claim_id))).then(function (res) {
       var el = document.getElementById('req-files'); if (!el || openReqId !== r.claim_id) return;
+      // One note only (23-Dec-2026): drop the one from the last open before writing a new one
+      var oldMiss = document.getElementById('req-files-miss'); if (oldMiss) oldMiss.remove();
       var fl = (res && res.files) || [];
       // SK 23 Dec: a failed load said "emailed to support" even when the photos are stored
       if (!res || !res.ok) { el.innerHTML = '<span class="muted">Couldn\'t load the photos. Close and open the request again.</span>'; return; }
-      if (!fl.length) { el.innerHTML = '<span class="muted">' + (r.file_count ? 'Photos were emailed to Faique but not saved here.' : 'No files.') + '</span>'; return; }
+      // Files that never reached storage (23-Dec-2026) — say so, with the count
+      var miss = res.missing || 0;
+      var missTxt = miss ? miss + (miss === 1 ? ' file was' : ' files were') + ' emailed to Faique but not saved here.' : '';
+      if (!fl.length) { el.innerHTML = '<span class="muted">' + (missTxt || 'No files.') + '</span>'; return; }
+      if (missTxt) el.insertAdjacentHTML('afterend', '<div class="muted" id="req-files-miss" style="margin-top:6px">' + missTxt + '</div>');
       // Re-uploaded invoices (kind 'invoice', newest first) lead the row, tagged "Invoice".
       var ok = fl.filter(function (x) { return x.url; }).map(function (x, n) { return { f: x, n: n }; }).sort(function (a, b) {
         var ia = a.f.kind === 'invoice', ib = b.f.kind === 'invoice';
@@ -6488,7 +6500,7 @@ window.TMSku = (function () {
       el.querySelectorAll('button.rq-thumb').forEach(function (b) {
         b.addEventListener('click', function () { if (media.length) openLightbox(media, +b.dataset.i); });
       });
-    }).catch(function () { var el = document.getElementById('req-files'); if (el) el.innerHTML = '<span class="muted">Could not load files.</span>'; });
+    }).catch(function () { var el = document.getElementById('req-files'), om = document.getElementById('req-files-miss'); if (om) om.remove(); if (el) el.innerHTML = '<span class="muted">Could not load files.</span>'; });
   }
 
   // Order details box for verified requests: platform, order ID, purchase date,
@@ -6986,7 +6998,8 @@ window.TMSku = (function () {
         '<div class="pay-box pay-step" id="pay-repair"><span class="pay-hint">Loading…</span></div>' +
         '<div class="pay-box pay-step" id="pay-delivery"><span class="pay-hint">Loading…</span></div>' +
         '<div class="pay-box pay-step" id="pay-final"><span class="pay-hint">Loading…</span></div>' +
-      '</div>';
+      '</div>' +
+      '<div class="pay-box" id="pay-coupon" hidden></div>';
   }
   function paySumLine(name, p) {
     var state = !p || p.status === 'void' ? '<span class="pay-hint">Not sent yet</span>'
@@ -7199,6 +7212,117 @@ window.TMSku = (function () {
     });
   }
 
+  // ── Send coupon (23-Dec-2026): one-time Shopify discount code for a website order ──
+  // Admin / Shikhar. Button on the Step 1 card; the coupon itself shows in its own box below.
+  var cpnState = null;   // { claim, coupon, has_email }
+  function cpnBox() { return document.getElementById('pay-coupon'); }
+  function cpnLive() { return !!(cpnState && cpnState.claim === payClaim && cpnState.coupon && cpnState.coupon.status === 'active'); }
+  function cpnButtons() { document.querySelectorAll('#pay-details [data-coupon]').forEach(function (b) { b.hidden = cpnLive(); }); }
+  function loadCoupon(r) {
+    if (!cpnBox()) return;
+    api('ccCouponGet&claim_id=' + encodeURIComponent(r.claim_id)).then(function (res) {
+      if (!payOpen(r) || !res || !res.ok) return;
+      cpnState = { claim: r.claim_id, coupon: res.coupon, has_email: res.has_email };
+      if (!document.getElementById('cp-send')) drawCoupon(r, res.checkError);   // don't wipe a form someone is typing in
+      cpnButtons();
+    }).catch(function () { /* older Worker / offline: no coupon box */ });
+  }
+  function drawCoupon(r, checkError) {
+    var el = cpnBox(); if (!el) return;
+    var c = cpnState && cpnState.claim === r.claim_id ? cpnState.coupon : null;
+    if (!c) { el.hidden = true; el.innerHTML = ''; return; }
+    var live = c.status === 'active';
+    var chip = { active: ['Not used yet', 'b-amber'], used: ['Used ✓', 'b-green'], expired: ['Expired', 'b-gray'], cancelled: ['Cancelled', 'b-gray'] }[c.status] || [c.status, 'b-gray'];
+    el.innerHTML = '<div class="pay-step-h"><b>Coupon · ' + esc(c.label) + '</b><span class="badge ' + chip[1] + '">' + esc(chip[0]) + '</span></div>' +
+      '<div class="pay-row"><span class="mono cpn-code">' + esc(c.code) + '</span><span class="pay-hint">' +
+        (c.status === 'used' ? 'used' + (c.order_name ? ' on order ' + esc(c.order_name) : '') + ', ' + esc(shortWhen(c.used_at))
+          : c.status === 'cancelled' ? 'cancelled by ' + esc(c.cancelled_by || '') + ', ' + esc(fmtWhen(c.cancelled_at))
+          : '1 time use · valid till ' + esc(c.valid_till)) + '</span></div>' +
+      '<div class="pay-hint">' + (c.emailed ? 'emailed to the customer' : 'not emailed — copy the message for WhatsApp') + ' · by ' + esc(c.created_by || '') + ', ' + esc(fmtWhen(c.created_at)) +
+        (c.reason ? ' · ' + esc(c.reason) : '') + '</div>' +
+      (checkError ? '<div class="pay-hint">Could not check Shopify just now: ' + esc(checkError) + '</div>' : '') +
+      (live ? '<div class="pay-row"><button type="button" class="case-act primary" data-cpmsg>Copy message for WhatsApp</button>' +
+        '<button type="button" class="case-act" data-cpcode>Copy code</button>' +
+        (canWaive() ? '<button type="button" class="case-act danger" data-cpcancel>Cancel coupon</button>' : '') + '</div>' : '');
+    el.hidden = false;
+    var copy = function (sel, txt) {
+      var b = el.querySelector(sel); if (!b) return;
+      b.addEventListener('click', function () {
+        var t = b.textContent;
+        navigator.clipboard.writeText(txt).then(function () { b.textContent = 'Copied ✓'; setTimeout(function () { b.textContent = t; }, 1500); },
+          function () { prompt('Copy this:', txt); });
+      });
+    };
+    copy('[data-cpmsg]', c.message); copy('[data-cpcode]', c.code);
+    var x = el.querySelector('[data-cpcancel]');
+    if (x) x.addEventListener('click', async function () {
+      if (!confirm('Cancel coupon ' + c.code + '? The customer can no longer use it.')) return;
+      x.disabled = true;
+      try {
+        var res = await post('ccCouponCancel', { claim_id: r.claim_id });
+        if (!res || !res.ok) throw new Error((res && res.error) || 'failed');
+        await payAfterChange(r);
+      } catch (e) { alert("Couldn't cancel: " + e.message); x.disabled = false; loadCoupon(r); }
+    });
+  }
+  // Admin limit (23-Dec-2026) — mirror of the Worker's CPN_ADMIN_* check; the Worker is the real gate.
+  // The page only knows the newest coupon, so 'already one' is a best guess here.
+  function cpnNeedsSk(type, n) {
+    if (window.TM_USER === 'shikhar') return false;
+    var c = cpnState && cpnState.claim === payClaim ? cpnState.coupon : null;
+    var one = !!(c && (c.status === 'active' || c.status === 'used'));
+    return type === 'percent' ? (n > 40 || one) : (n > 500 || one);
+  }
+  function couponForm(r) {
+    var el = cpnBox(); if (!el || document.getElementById('cp-send')) return;
+    var type = 'percent', till = new Date(Date.now() + 330 * 60000 + 30 * 86400000).toISOString().slice(0, 10) + 'T12:00:00+05:30';
+    el.innerHTML = '<div class="cm-sec-title" style="margin-bottom:4px">Send coupon · discount code for a new order on tomahawk.tools</div>' +
+      '<div class="cm-summary">' +
+        '<div class="span-all"><div class="cm-k">Discount</div><div class="cpn-disc"><input class="sb-input" id="cp-val" type="text" inputmode="decimal" autocomplete="off" maxlength="8" placeholder="e.g. 30" aria-label="Discount">' +
+          '<button type="button" class="case-act primary" data-t="percent" aria-pressed="true">%</button><button type="button" class="case-act" data-t="amount" aria-pressed="false">&#8377;</button></div></div>' +
+        '<div><div class="cm-k">Can be used</div><b>1 time only</b></div>' +
+        '<div><div class="cm-k">Valid till</div><b>' + esc(new Date(till).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'Asia/Kolkata' })) + '</b> (30 days)</div>' +
+        '<div class="span-all"><div class="cm-k">Reason (team only)</div><input class="sb-input" id="cp-why" type="text" maxlength="200" autocomplete="off" placeholder="e.g. Out of warranty, customer wants a new machine"></div>' +
+      '</div>' +
+      '<div class="pay-row"><button type="button" class="case-act primary" id="cp-send">Send coupon</button><button type="button" class="case-act" id="cp-no">Cancel</button>' +
+        '<span class="pay-hint" id="cp-hint">' + (cpnState && cpnState.has_email === false ? 'No email on this request — copy the message after it is made.' : 'Goes to the customer by email.') + '</span></div>';
+    el.hidden = false;
+    var val = document.getElementById('cp-val'), hint = document.getElementById('cp-hint'), hint0 = hint.textContent;
+    function limitView() {
+      var sk = cpnNeedsSk(type, Number(val.value.trim().replace(/,/g, '')) || 0);
+      go.disabled = sk; hint.textContent = sk ? 'Above the Admin limit (₹500, no % coupons, 1 per request) — needs Shikhar.' : hint0;
+    }
+    el.querySelectorAll('[data-t]').forEach(function (b) {
+      b.addEventListener('click', function () {
+        type = b.dataset.t;
+        el.querySelectorAll('[data-t]').forEach(function (y) { y.classList.toggle('primary', y === b); y.setAttribute('aria-pressed', String(y === b)); });
+        limitView();
+        val.focus();
+      });
+    });
+    val.addEventListener('input', limitView);
+    document.getElementById('cp-no').addEventListener('click', function () { el.innerHTML = ''; drawCoupon(r); });
+    var go = document.getElementById('cp-send');
+    go.addEventListener('click', async function () {
+      var raw = val.value.trim().replace(/,/g, ''), n = Number(raw), why = document.getElementById('cp-why').value.trim();
+      if (!/^\d+(\.\d{1,2})?$/.test(raw) || !(n > 0)) { alert('Enter the discount, e.g. 30.'); val.focus(); return; }
+      if (type === 'percent' && n >= 100) { alert('The discount must be less than 100%.'); val.focus(); return; }
+      if (!why) { alert('Please enter a reason.'); document.getElementById('cp-why').focus(); return; }
+      if (type === 'percent' && n > 50 && !confirm(n + '% is a big discount. Send it?')) return;
+      go.disabled = true; go.textContent = 'Sending…';
+      try {
+        var res = await post('ccCouponSend', { claim_id: r.claim_id, dtype: type, dvalue: n, reason: why });
+        if (!res || !res.ok) throw new Error((res && res.error) || 'failed');
+        if (!res.emailed) alert('Coupon ' + res.code + ' is ready, but ' + (res.emailError || 'the email was not sent') + '. Please copy the message and send it on WhatsApp.');
+        el.innerHTML = '';
+        await payAfterChange(r);
+      } catch (e) { alert("Couldn't send the coupon: " + e.message); go.textContent = 'Send coupon'; limitView(); }
+    });
+    limitView();
+    val.focus();
+    el.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  }
+
   function setApproveLock(paid) {
     var a = document.getElementById('req-approve'); if (!a) return;
     a.classList.toggle('locked', !paid);
@@ -7255,13 +7379,18 @@ window.TMSku = (function () {
         // Free service (16-Nov-2026) — on the Step 1 card, Admin / Shikhar, nothing paid or pending
         (kind === (paySelf() ? 'repair' : 'logistics') && canWaive() && !fin && !payState.final &&
           ![payState.logistics, payState.repair].some(function (x) { return x && (x.status === 'paid' || x.status === 'pending'); })
-          ? '<button class="case-act" data-waive>Free service</button>' : '') + '</div>';
+          ? '<button class="case-act" data-waive>Free service</button>' : '') +
+        // Send coupon (23-Dec-2026) — same card, Admin / Shikhar; hidden while a coupon is open
+        (kind === (paySelf() ? 'repair' : 'logistics') && canWaive() && !fin
+          ? '<button type="button" class="case-act" data-coupon' + (cpnLive() ? ' hidden' : '') + ' title="One-time discount code for a new order on tomahawk.tools">Send coupon</button>' : '') + '</div>';
       var b = el.querySelector('[data-new]');
       if (b) b.addEventListener('click', function () { kind === 'repair' ? repairForm(r) : logisticsForm(r, null, kind); });
       var ss = el.querySelector('[data-self]');
       if (ss) ss.addEventListener('click', function () { if (noteGate()) selfShipPanel(r); });
       var spb = el.querySelector('[data-spare]');
       if (spb) spb.addEventListener('click', function () { if (noteGate()) repairForm(r, true); });
+      var cpb = el.querySelector('[data-coupon]');
+      if (cpb) cpb.addEventListener('click', function () { couponForm(r); });
       var wv = el.querySelector('[data-waive]');
       if (wv) wv.addEventListener('click', async function () {
         var why = prompt('Free service — no charges for ' + r.claim_id + ': no payment links, no invoice; pickup, repair and send back unlock.\nReason (required), e.g. "Dealer goodwill":', '');
