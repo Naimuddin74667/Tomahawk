@@ -2141,6 +2141,8 @@ const ACTION_TIERS = {
   ccSetOrderId: 'manager_up', ccOrderLookup: 'viewer_read', ccDeliveredDate: 'viewer_read',
   // Internal notes on requests / cases (20-Nov-2026)
   ccNotesList: 'viewer_read', ccNoteAdd: 'manager_up',
+  ccShareAdd: 'manager_up', ccWaSharesList: 'viewer_read', ccClaimAddsList: 'viewer_read',
+  ccGrievanceSync: 'manager_up', ccGrievanceList: 'viewer_read',   // Grievance officer mails on the portal (23-Dec-2026)   // WhatsApp-to-team + Add to factory claims (23-Dec-2026)
   ccCallTry: 'manager_up', // Customer Care: call not received / unable to reach (21-Dec-2026)
   // Exotel click-to-call (21-Dec-2026). exotelCallback is only a nudge: it never trusts what is posted (see exoRefresh)
   ccCallStart: 'manager_up', ccCallList: 'viewer_read', exotelCallback: 'public',
@@ -3869,6 +3871,66 @@ export default {
           const who = (user && user.username) || 'admin';
           const row = await env.DB.prepare("INSERT INTO cc_notes (case_key, note, by_user) VALUES (?, ?, ?) RETURNING id, case_key, note, by_user, created_at").bind(key, note, who).first();
           return json({ ok: true, note: row });
+        }
+      }
+      // ── GRIEVANCES (23-Dec-2026, SK: "we need it on the portal ... they are the real escalations").
+      //   Mail to grievance@tomahawk.tools lands in Zoho Desk. Care's server reads those tickets every 10 min
+      //   and syncs a summary here (ccGrievanceSync); the dashboard's Grievances tile reads ccGrievanceList.
+      //   Law (E-commerce Rules 2020): acknowledge within 48 hours, resolve within one month.
+      if (act === 'ccGrievanceSync' || action === 'ccGrievanceList') {
+        await ensureCcGrievances(env.DB);
+        if (request.method === 'POST' && act === 'ccGrievanceSync') {
+          const rows = Array.isArray(body && body.rows) ? body.rows.slice(0, 100) : [];
+          const t = function (v, n) { return v == null ? null : String(v).slice(0, n || 200); };
+          const stmts = rows.filter(function (r) { return r && /^\d{3,10}$/.test(String(r.ticket_no || '')); }).map(function (r) {
+            return env.DB.prepare('INSERT INTO cc_grievances (ticket_no, desk_url, customer, subject, received_at, last_in_at, last_out_at, first_out_at, desk_status, closed_at, claim_ids, updated_at) ' +
+              "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now')) ON CONFLICT(ticket_no) DO UPDATE SET desk_url = excluded.desk_url, customer = excluded.customer, subject = excluded.subject, " +
+              'received_at = excluded.received_at, last_in_at = excluded.last_in_at, last_out_at = excluded.last_out_at, first_out_at = excluded.first_out_at, desk_status = excluded.desk_status, ' +
+              "closed_at = excluded.closed_at, claim_ids = excluded.claim_ids, updated_at = datetime('now')")
+              .bind(t(r.ticket_no, 12), t(r.desk_url, 300), t(r.customer, 80), t(r.subject, 200), t(r.received_at, 30), t(r.last_in_at, 30), t(r.last_out_at, 30), t(r.first_out_at, 30), t(r.desk_status, 20), t(r.closed_at, 30), t(r.claim_ids, 120));
+          });
+          if (stmts.length) await env.DB.batch(stmts);
+          return json({ ok: true, saved: stmts.length });
+        }
+        if (request.method === 'GET') {
+          const rows = ((await env.DB.prepare('SELECT * FROM cc_grievances ORDER BY received_at DESC LIMIT 300').all()) || {}).results || [];
+          return json({ ok: true, rows: rows });
+        }
+      }
+      // ── SHARE BUTTONS (23-Dec-2026, SK): "WhatsApp to care group" and "Add to factory claims".
+      //   A click only logs a row here. Care's server reads new rows (id > last seen) every minute and the
+      //   assistant posts to the team WhatsApp group; Factory Claims' importer reads claim rows every 30 min.
+      //   Nothing is sent from the Worker itself.
+      if (act === 'ccShareAdd' || action === 'ccWaSharesList' || action === 'ccClaimAddsList') {
+        await ensureCcShares(env.DB);
+        if (request.method === 'POST' && act === 'ccShareAdd') {
+          const kind = String((body && body.kind) || '');
+          const id = String((body && body.claim_id) || '').trim().slice(0, 40);
+          if (kind !== 'wa' && kind !== 'claim') return json({ ok: false, error: 'Unknown share type' }, 400);
+          const row = await env.DB.prepare('SELECT claim_id FROM warranty_claims WHERE claim_id = ?').bind(id).first();
+          if (!row) return json({ ok: false, error: 'No such request' }, 404);
+          const user = authResult.user || (await resolveSession(request, env.DB));
+          const who = (user && user.username) || 'admin';
+          // A double click within 2 minutes is the same share
+          const dup = await env.DB.prepare("SELECT id, created_at FROM cc_shares WHERE claim_id = ? AND kind = ? AND created_at >= datetime('now', '-2 minutes') LIMIT 1").bind(id, kind).first();
+          if (dup) return json({ ok: true, id: dup.id, dup: true });
+          const ins = await env.DB.prepare('INSERT INTO cc_shares (kind, claim_id, by_user) VALUES (?, ?, ?) RETURNING id, created_at').bind(kind, id, who).first();
+          await srAddEvent(env.DB, id, { by: who, kind: 'note', note: kind === 'wa' ? 'Shared to the Customer care WhatsApp group' : 'Added to factory claims' }, {});
+          return json({ ok: true, id: ins.id });
+        }
+        if (request.method === 'GET') {
+          const kind = action === 'ccWaSharesList' ? 'wa' : 'claim';
+          const after = Math.max(0, parseInt(url.searchParams.get('after') || '0', 10) || 0);
+          const rows = ((await env.DB.prepare('SELECT s.id, s.claim_id, s.by_user, s.created_at, w.product, w.order_skus, w.confirmed_sku, w.issue_type, w.issue_detail, w.order_date, w.city, w.platform, w.events_json ' +
+            'FROM cc_shares s LEFT JOIN warranty_claims w ON w.claim_id = s.claim_id WHERE s.kind = ? AND s.id > ? ORDER BY s.id LIMIT 20').bind(kind, after).all()) || {}).results || [];
+          return json({ ok: true, rows: rows.map(function (r) {
+            const base = { id: r.id, claim_id: r.claim_id, by_user: r.by_user, created_at: r.created_at, product: r.product, sku: r.confirmed_sku || r.order_skus,
+              problem: (r.issue_type || '') + (r.issue_detail ? ' — ' + r.issue_detail : '') };
+            if (kind === 'wa') return Object.assign(base, { purchase_date: r.order_date, city: r.city, platform: r.platform });
+            // Factory side: never the customer's name, phone, address or order ID
+            const foc = srEvents(r).filter(function (e) { return e && /^(FOC|Spare) part sent: /.test(e.note || ''); }).map(function (e) { return e.note.replace(/^(FOC|Spare) part sent: /, ''); });
+            return Object.assign(base, { part_sent: foc.length ? foc[foc.length - 1] : null });
+          }) });
         }
       }
       // ── RESOLUTION REMARK (02-Dec-2026) — the final verdict / resolution given
@@ -9091,8 +9153,8 @@ async function backfillOrderClaimIds(DB) {
   try {
     await ensureServiceRequestCols(DB);
     await DB.batch([
-      DB.prepare("UPDATE delhivery_orders SET claim_id = (SELECT w.claim_id FROM warranty_claims w WHERE w.case_id = delhivery_orders.order_id LIMIT 1) " +
-                 "WHERE claim_id IS NULL AND EXISTS (SELECT 1 FROM warranty_claims w WHERE w.case_id = delhivery_orders.order_id AND w.claim_id IS NOT NULL)"),
+      DB.prepare("UPDATE delhivery_orders SET claim_id = (SELECT w.claim_id FROM warranty_claims w WHERE w.case_id = delhivery_orders.order_id AND w.claim_id IS NOT NULL LIMIT 1) " +
+                 "WHERE claim_id IS NULL AND order_id IN (SELECT case_id FROM warranty_claims WHERE case_id IS NOT NULL AND claim_id IS NOT NULL)"),   // Care 22 Dec pm: IN list is read once; the per-row EXISTS read warranty_claims for every row (2.4M reads/2h, hit the daily read limit)
       DB.prepare("UPDATE delhivery_orders SET claim_id = (SELECT r.claim_id FROM delhivery_orders r WHERE r.order_id = delhivery_orders.linked_order_id AND r.direction = 'reverse' AND r.claim_id IS NOT NULL LIMIT 1) " +
                  "WHERE claim_id IS NULL AND COALESCE(direction, 'forward') = 'forward' AND linked_order_id IS NOT NULL " +
                  "AND EXISTS (SELECT 1 FROM delhivery_orders r WHERE r.order_id = delhivery_orders.linked_order_id AND r.direction = 'reverse' AND r.claim_id IS NOT NULL)")   // Care 22 Dec: only rows that really get a value
@@ -10637,6 +10699,20 @@ const CALL_TRY_KINDS = { not_received: 'Call not received', unreachable: 'Unable
 
 // Internal notes table; kind = 'call_try' marks a missed-call note (does not unlock Book Pickup).
 let ccNotesReady = null;
+let ccGrievancesReady = null;
+function ensureCcGrievances(DB) {
+  if (!ccGrievancesReady) ccGrievancesReady = DB.prepare('CREATE TABLE IF NOT EXISTS cc_grievances (ticket_no TEXT PRIMARY KEY, desk_url TEXT, customer TEXT, subject TEXT, received_at TEXT, ' +
+    'last_in_at TEXT, last_out_at TEXT, first_out_at TEXT, desk_status TEXT, closed_at TEXT, claim_ids TEXT, updated_at TEXT)').run().catch(function (e) { ccGrievancesReady = null; throw e; });
+  return ccGrievancesReady;
+}
+let ccSharesReady = null;
+function ensureCcShares(DB) {
+  if (!ccSharesReady) ccSharesReady = (async function () {
+    await DB.prepare("CREATE TABLE IF NOT EXISTS cc_shares (id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, claim_id TEXT NOT NULL, by_user TEXT, created_at TEXT DEFAULT (datetime('now')))").run();
+    await DB.prepare('CREATE INDEX IF NOT EXISTS idx_cc_shares_claim ON cc_shares (claim_id, kind)').run();
+  })().catch(function (e) { ccSharesReady = null; throw e; });
+  return ccSharesReady;
+}
 function ensureCcNotes(DB) {
   if (!ccNotesReady) ccNotesReady = (async function () {
     await DB.prepare("CREATE TABLE IF NOT EXISTS cc_notes (id INTEGER PRIMARY KEY AUTOINCREMENT, case_key TEXT NOT NULL, note TEXT NOT NULL, by_user TEXT, created_at TEXT DEFAULT (datetime('now')), kind TEXT)").run();
