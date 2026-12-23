@@ -637,12 +637,16 @@ function rotpIsGroupWindow(ts) {
 }
 
 // Sends the group message, once per IST day. Only OTPs read today are used.
-async function rotpGroupSend(env) {
+// test = one-time trial (23-Dec-2026): goes on the first */15 tick between 9 AM
+// and 8 PM after both secrets are saved, marked TEST; the 12:30 message still goes.
+async function rotpGroupSend(env, test) {
   const DB = env.DB;
   if (!env.TEAM_PASSWORD || !env.ALERT_KEY) return { skipped: 'TEAM_PASSWORD / ALERT_KEY not set' };
   await ensureRotpTables(DB);
   const today = rotpTodayIST();
-  if ((await saGetSetting(DB, 'rotp_group_sent')) === today) return { skipped: 'already sent today' };
+  const doneKey = test ? 'rotp_group_tested' : 'rotp_group_sent';
+  const done = await saGetSetting(DB, doneKey);
+  if (test ? done : done === today) return { skipped: 'already sent' };
   const data = {};
   for (const loc of ROTP_LOCATIONS) {
     const d = data[loc] = { otp: null, count: null };
@@ -651,7 +655,7 @@ async function rotpGroupSend(env) {
       try { d.count = JSON.parse(await saGetSetting(DB, 'rotp_returns_' + loc)).length; } catch (e) {}
     }
   }
-  const text = rotpGroupText(rotpDateLabel(), data);
+  const text = (test ? 'TEST - ' : '') + rotpGroupText(rotpDateLabel(), data);
   try {
     const res = await fetch(ROTP_GROUP_URL, {
       method: 'POST',
@@ -661,11 +665,11 @@ async function rotpGroupSend(env) {
     const out = await res.json().catch(() => ({}));
     if (!res.ok || out.ok !== true) throw new Error('SK bot ' + res.status + ': ' + String(out.error || out.message || 'send failed').slice(0, 200));
   } catch (e) {
-    await rotpLog(DB, '', '', 'group-failed', e.message);
+    await rotpLog(DB, '', '', 'group-failed', (test ? 'TEST: ' : '') + e.message);
     return { error: e.message };
   }
-  await saSetSetting(DB, 'rotp_group_sent', today);
-  await rotpLog(DB, '', '', 'group-sent', ROTP_LOCATIONS.map(l => l + (data[l].otp ? ' OTP ok' : ' no OTP') + ', ' + (data[l].count == null ? 'no count' : data[l].count + ' returns')).join('; '));
+  await saSetSetting(DB, doneKey, today);
+  await rotpLog(DB, '', '', 'group-sent', (test ? 'TEST: ' : '') + ROTP_LOCATIONS.map(l => l + (data[l].otp ? ' OTP ok' : ' no OTP') + ', ' + (data[l].count == null ? 'no count' : data[l].count + ' returns')).join('; '));
   return { sent: true };
 }
 
@@ -8347,6 +8351,8 @@ export default {
     // Return OTP — group message at 12:30 PM IST through SK's bot; saved OTPs cleared at 8 PM.
     if (rotpIsGroupWindow(event.scheduledTime || Date.now())) {
       ctx.waitUntil(rotpGroupSend(env).catch(err => console.error('return otp group:', err.message)));
+    } else if (rotpInDayHours(event.scheduledTime)) {
+      ctx.waitUntil(rotpGroupSend(env, true).catch(err => console.error('return otp group test:', err.message)));
     }
     if (rotpIsClearWindow(event.scheduledTime || Date.now())) {
       ctx.waitUntil(rotpClearDay(env).catch(err => console.error('return otp clear:', err.message)));
