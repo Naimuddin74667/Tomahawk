@@ -5135,7 +5135,7 @@ window.TMSku = (function () {
       .sort(function (a, b) { return String(b.at).localeCompare(String(a.at)); });   // newest first
     var items = all.map(function (n) {
       return '<div class="nt-item"><div class="nt-meta">' + esc([n.by, fmtWhen(n.at)].filter(Boolean).join(' · ')) + '</div><div class="nt-text">' + esc(n.note) + (n.note === 'Added to factory claims' && window.ccShareClaim
-        ? ' \u00b7 <a href="https://team.tomahawk.tools/approvals/foc/#case=' + encodeURIComponent(window.ccShareClaim) + '" target="_blank" rel="noopener">Open in factory claims</a>' : '') + '</div></div>';   // SK 23 Dec: "should show the link"
+        ? ' \u00b7 <a href="https://team.tomahawk.tools/approvals/foc/#case=' + encodeURIComponent(window.ccShareClaim) + (window.ccShareClaimPrev ? ',' + encodeURIComponent(window.ccShareClaimPrev) : '') + '" target="_blank" rel="noopener">Open in factory claims</a>' : '') + '</div></div>';   // SK 23 Dec: "should show the link"
     }).join('');
     var loading = ctx.list === null;
     var body = (loading ? '<div class="cm-muted">Loading…</div>' : '') +
@@ -5740,7 +5740,7 @@ window.TMSku = (function () {
     fillRefundBank(c);   // refund details: load masked bank details, if submitted
     var ncr = caseRequest(c);
     loadNotes([c.claim || c.caseNo, ncr && ncr.prev_claim_id, c.claim ? null : c.id], ncr ? ncr.events : [], c.st && c.st.tone === 'closed');
-    drawShare(ncr && ncr.claim_id);
+    window.ccShareClaimPrev = (ncr && ncr.prev_claim_id) || ''; drawShare(ncr && ncr.claim_id);
     loadInward(c);
     loadRes([c.claim || c.caseNo, ncr && ncr.prev_claim_id, c.claim ? null : c.id], c.st && c.st.tone === 'closed');
     var rfe = modal.querySelector('[data-act="rf-reason-edit"]');
@@ -6371,7 +6371,7 @@ window.TMSku = (function () {
       }).catch(function () { var el = document.getElementById('rq-delivered'); if (el) el.textContent = '—'; });
     }
     loadNotes([r.claim_id, r.prev_claim_id], r.events, r.status === 'closed' || r.status === 'not_covered' || !!(nCase && nCase.st && nCase.st.tone === 'closed'), r);
-    drawShare(r.claim_id);
+    window.ccShareClaimPrev = r.prev_claim_id || ''; drawShare(r.claim_id);
     loadRes([r.claim_id, r.prev_claim_id], r.status === 'closed' || r.status === 'not_covered' || !!(nCase && nCase.st && nCase.st.tone === 'closed'));
     var ht = document.getElementById('hist-toggle');
     if (ht) ht.addEventListener('click', function () {
@@ -7783,7 +7783,11 @@ window.TMSku = (function () {
     if (x.files) api('qryFiles&id=' + encodeURIComponent(id)).then(function (r) {
       var el = document.getElementById('qry-files'); if (!el || openQryId !== id) return;
       var ok = ((r && r.files) || []).filter(function (f) { return f.url; });
-      el.innerHTML = ok.map(function (f) { return '<a href="' + esc(f.url) + '" target="_blank" rel="noopener"><img src="' + esc(f.url) + '" alt="' + esc(f.name) + '"></a>'; }).join('') || '<span class="cm-muted">Photos could not be loaded.</span>';
+      // SK 23 Dec: "why can't I move right and left between photos?" - open in the same viewer as requests (← → flips)
+      el.innerHTML = ok.map(function (f, i) { return '<a href="' + esc(f.url) + '" data-qi="' + i + '"><img src="' + esc(f.url) + '" alt="' + esc(f.name || '') + '"></a>'; }).join('') || '<span class="cm-muted">Photos could not be loaded.</span>';
+      el.querySelectorAll('a[data-qi]').forEach(function (a) {
+        a.addEventListener('click', function (e) { e.preventDefault(); openLightbox(ok.map(function (f) { return { url: f.url, name: f.name || 'Photo', mime: f.mime || f.type || '' }; }), +a.dataset.qi); });
+      });
     }).catch(function () { var el = document.getElementById('qry-files'); if (el && openQryId === id) el.innerHTML = '<span class="cm-muted">Photos could not be loaded.</span>'; });
   }
   document.getElementById('qry-close').addEventListener('click', closeQuery);
