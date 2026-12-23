@@ -14475,6 +14475,10 @@ async function srOpenTickets(DB, orderKey, exceptId) {
   const rows = (await DB.prepare(
     "SELECT * FROM warranty_claims WHERE order_key = ? AND claim_id <> ? AND COALESCE(status, 'new') NOT IN ('closed','not_covered') ORDER BY created_at LIMIT 20"
   ).bind(orderKey, exceptId || '').all()).results || [];
+  return srStillOpen(DB, rows);
+}
+// Of these requests, the ones whose case is not finished yet.
+async function srStillOpen(DB, rows) {
   const open = [];
   for (const row of rows) {
     if (row.case_id) {
@@ -14502,16 +14506,67 @@ async function srTicketFor(DB, orderKey, phone, platform, owner) {
     throw claimErr('A request already exists for this order. If it is yours, track it on the Track Your Request page using the mobile number you gave then.');
   return null;
 }
-const SR_EXISTING_MSG = id => 'Your request ' + id + ' is already open for this order. We have added your new details to it — no new request is needed.';
+// ── Same mobile + same product on ANOTHER order (23-Dec-2026, Naimuddin; SK request 226) ──
+// Joins the open request too. Same product = the same item code, never similar words:
+// when a code is not certain (order not in our records, or several items and the chosen
+// one can't be told) a new request is made as before.
+// Item codes of an order_skus text: 'A x2, B' → ['A', 'B']
+function srSkuList(t) { return String(t || '').split(',').map(x => x.trim().replace(/\s+x\d+$/, '')).filter(Boolean); }
+// Which item of an order the customer means. items = [{ sku, name }]; the form sends the item's name (or its code).
+function srPickSku(items, product) {
+  const skus = [...new Set((items || []).map(it => it.sku).filter(Boolean))];
+  if (skus.length < 2) return skus[0] || '';
+  const norm = v => String(v || '').replace(/\s+/g, ' ').trim().slice(0, 120).trim().toLowerCase();
+  const p = norm(product);
+  const hit = p ? [...new Set(items.filter(it => it.sku && (norm(it.sku) === p || norm(it.name) === p)).map(it => it.sku))] : [];
+  return hit.length === 1 ? hit[0] : '';
+}
+async function srProductTicket(env, phone, sku, orderKey) {
+  const want = String(sku || '').trim().toLowerCase();
+  if (!want || !phone) return null;
+  const rows = (await env.DB.prepare(
+    "SELECT * FROM warranty_claims WHERE phone = ? AND COALESCE(order_key, '') <> ? AND COALESCE(status, 'new') NOT IN ('closed','not_covered') ORDER BY created_at LIMIT 20"
+  ).bind(phone, orderKey).all()).results || [];
+  const same = [];
+  for (const row of rows) {
+    const codes = row.confirmed_sku ? [row.confirmed_sku] : srSkuList(row.order_skus);
+    if (!codes.some(c => c.toLowerCase() === want)) continue;
+    if (codes.length > 1) {   // order had several items → is the reported one this product?
+      let got = srPickSku(codes.map(c => ({ sku: c })), row.product);
+      if (!got) {
+        try { got = srPickSku((await warrantyLookup(env, row.order_id)).items, row.product); }
+        catch (e) { console.warn('same-product check skipped for', row.claim_id, e.message); }
+      }
+      if (String(got).toLowerCase() !== want) continue;
+    }
+    same.push(row);
+  }
+  return (await srStillOpen(env.DB, same))[0] || null;
+}
+// Where the open request stands, in the customer's words
+async function srStatusText(DB, row) {
+  if (row.case_id) {
+    const legs = await srCaseLegs(DB, row.case_id);
+    if (legs.rev && legs.rev.direction === 'forward') return 'We are sending your parcel to you';
+    const now = srSteps(row, legs).steps.find(x => x.state === 'now') || {};
+    return { picked: 'Pickup booked', reached: 'On the way to our service centre', repair: 'At our service centre', sent: 'On the way back to you' }[now.key] || 'In progress';
+  }
+  return { waiting_customer: 'Waiting for details from you', tip_sent: 'We sent you a quick fix to try', quote_sent: 'Repair cost sent to you' }[row.status] || 'Our team is checking it';
+}
+const SR_EXISTING_MSG = (id, status, otherOrder) => 'Your request ' + id + ' is already open for this ' + (otherOrder ? 'product' : 'order') + '. ' +
+  (status ? 'Status: ' + status + '. ' : '') + 'We have added your new details to it — no new request is needed.';
 // Second submission → note + history + files on the open request, and a mail to the team.
-async function srAddToTicket(env, row, f, files) {
+// other = { order_id, info, address } when the form came with a different order number.
+async function srAddToTicket(env, row, f, files, other) {
   await ensureCcNotes(env.DB);
-  const note = ('Customer submitted again · ' + f.issue_type + (f.issue_detail ? ' — ' + f.issue_detail : '') +
+  const note = ('Customer submitted again · ' + (other ? 'DIFFERENT ORDER ' + other.order_id + (other.info ? ' (' + other.info + ')' : '') +
+      (other.address ? ' · address given: ' + other.address : '') + ' · ' : '') + f.issue_type + (f.issue_detail ? ' — ' + f.issue_detail : '') +
     (f.product ? ' · ' + f.product : '') + ' · "' + f.description + '"').slice(0, 1000);
-  const out = { ok: true, existing: true, claim_id: row.claim_id, message: SR_EXISTING_MSG(row.claim_id) };
+  const status = await srStatusText(env.DB, row).catch(() => '');
+  const out = { ok: true, existing: true, claim_id: row.claim_id, status_text: status, message: SR_EXISTING_MSG(row.claim_id, status, !!other) };
   // Double click / page retry: the same text again, or the request's own first submission
   const justMade = Date.now() - Date.parse(String(row.created_at).replace(' ', 'T') + 'Z') < 10 * 60000;
-  if (justMade && row.description === f.description && row.issue_type === f.issue_type) return out;
+  if (!other && justMade && row.description === f.description && row.issue_type === f.issue_type) return out;
   const ins = await env.DB.prepare(
     "INSERT INTO cc_notes (case_key, note, by_user, kind) SELECT ?, ?, 'customer', 'customer' WHERE NOT EXISTS (SELECT 1 FROM cc_notes WHERE case_key = ? AND note = ? AND created_at > datetime('now', '-1 day'))"
   ).bind(row.claim_id, note, row.claim_id, note).run();
@@ -14525,7 +14580,8 @@ async function srAddToTicket(env, row, f, files) {
     await sendGmailMessage(env, {
       to: CC_ORDER_EMAIL_TEST_MODE ? CC_ORDER_EMAIL_TEST_TO : SR_ALERT_EMAIL_TO,
       subject: (CC_ORDER_EMAIL_TEST_MODE ? '[TEST] ' : '') + 'Customer wrote again · ' + row.claim_id + ' · ' + row.name + ' · ' + row.order_id,
-      text: ['The customer submitted the form again for an order that already has an open request.',
+      text: [other ? 'The same customer submitted the form for the same product with another order number (' + other.order_id + ').'
+        : 'The customer submitted the form again for an order that already has an open request.',
         'No new request was made — the details were added to ' + row.claim_id + '.', '', note, '',
         'https://shikhar-cpu.github.io/Tomahawk/Customer-Care/Dashboard/'].join('\n'),
       attachments: files.map((x, i) => ({ ...x, filename: row.claim_id + '_again_' + (i + 1) + '_' + x.filename }))
@@ -14623,6 +14679,13 @@ async function submitWarrantyClaim(env, b, ip, opts) {
   if (w.can_request === false) throw claimErr(w.use_delivery_issue ? USE_DELIVERY_ISSUE_MSG : NOT_DELIVERED_MSG);
   let warrantyStatus = !w.found ? 'Order not verified' : w.cancelled ? 'Order cancelled'
     : w.under_warranty ? 'Under warranty' : 'Out of warranty';
+  // Same mobile + same product already open under another order → add it there (23-Dec-2026)
+  if (w.found) {
+    const same = await srProductTicket(env, f.phone, srPickSku(w.items, f.product), orderKey);
+    if (same) return srAddToTicket(env, same, f, files, { order_id: f.order_id,
+      info: 'bought ' + w.order_date + ', ' + warrantyStatus.toLowerCase(),
+      address: [f.address, f.city, f.state].filter(Boolean).join(', ') + ' - ' + f.pincode });
+  }
   // Repeat claim (14-Nov-2026): we already serviced this order and delivered it back.
   //   ≤ 30 days since delivery → high priority, covered again (WRN)
   //   > 30 days               → warranty claim already used → chargeable (SRN)
@@ -15144,6 +15207,11 @@ async function submitDeliveryIssue(env, b, ip, opts) {
 
   if (open) return srAddToTicket(env, open, { ...f, product: it.title }, files);
   const p = ord._private;
+  // Same mobile + same product already open under another order → add it there (23-Dec-2026)
+  const same = await srProductTicket(env, f.phone, it.sku, drnKey);
+  if (same) return srAddToTicket(env, same, { ...f, product: it.title }, files, { order_id: ord.order_id,
+    info: 'delivered ' + String(it.delivered_at).slice(0, 10) + (mp ? ' as per customer' : ''),
+    address: [p.address, p.city, p.state].filter(Boolean).join(', ') + ' - ' + p.pincode });
   const orderDate = String(ord.placed_at || '').slice(0, 10) || null;
   const until = orderDate ? warrantyFromDate(orderDate).until : null;
   const name = p.name || 'Customer';
