@@ -2222,7 +2222,8 @@ const ALWAYS_GATED = new Set(['ccDeliveredDate', 'mailBotList', 'mailBotZohoOpen
   'ccPaymentInfo', 'ccPaymentCreate', 'ccPaymentGet', 'ccPaymentVoid', 'ccPaymentFinal', 'ccPaymentSkipRepair', 'ccPaymentWaive', 'ccLogisticsQuote', 'ccVersion',
   'shopShipList', 'shopShipRefresh', 'shopShipReceived', 'amzClaimList', 'amzClaimSet',
   'dsProducts', 'dsList', 'dsCreate', 'dsCancel', 'dsHandover',
-  'qryList', 'qryFiles', 'qryReply', 'qryClose', 'qryReopen']);
+  'qryList', 'qryFiles', 'qryReply', 'qryClose', 'qryReopen',
+  'ccShareAdd', 'ccWaSharesList', 'ccClaimAddsList', 'ccGrievanceSync', 'ccGrievanceList', 'ccClaimShare']);  // 23-Dec-2026: Care actions need a login
 
 function getAuthRequirement(act) {
   return ACTION_TIERS[act] || 'manager_up'; // fail-closed default for anything unmapped
