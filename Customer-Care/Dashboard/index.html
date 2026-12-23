@@ -1375,7 +1375,7 @@ html[data-theme="light"] { --todo: #ECECE6; --todo-ink: #8A8A83; }
       <div class="panel-title" id="panel-title">All cases</div>
       <div class="tools">
         <input type="search" id="q" placeholder="Search order ID, customer, waybill, product…">
-        <span class="log-refresh cc-upd" title="Updates by itself while this tab is open"></span><span class="log-refresh" id="rs-btn" title="Print 4×6 repair slips for the Repair cases with us" hidden>&#128424; Print Repair Slip</span><span class="log-refresh" id="refresh-btn">&#8635; Refresh</span>
+        <span class="log-refresh cc-upd" title="Updates by itself while this tab is open"></span><span class="log-refresh" id="rs-btn" title="Print 4×6 repair slips for the Repair cases with us" hidden>&#128424; Print Repair Slip</span><span class="log-refresh" id="refresh-btn">&#8635; Refresh</span><span id="cc-cache-note" class="muted" hidden style="font-size:12px;margin-left:8px"></span>
       </div>
     </div>
     <div class="table-wrap">
@@ -5091,6 +5091,7 @@ window.TMSku = (function () {
   // purchase date, city + photos/videos to the Customer care group; never name/phone) and "Add to factory claims"
   // (goes to the FOC claims portal). A click only logs it; Care's server does the posting within ~1 minute.
   function drawShare(claimId) {
+    window.ccShareClaim = claimId || '';
     var el = document.getElementById('cc-share');
     if (!el) return;
     if (!claimId || !canEditOrder()) { el.innerHTML = ''; return; }
@@ -5133,7 +5134,8 @@ window.TMSku = (function () {
       .concat(ctx.legacy.filter(function (e) { return e.kind === 'note' && e.by !== 'system' && e.note; }))
       .sort(function (a, b) { return String(b.at).localeCompare(String(a.at)); });   // newest first
     var items = all.map(function (n) {
-      return '<div class="nt-item"><div class="nt-meta">' + esc([n.by, fmtWhen(n.at)].filter(Boolean).join(' · ')) + '</div><div class="nt-text">' + esc(n.note) + '</div></div>';
+      return '<div class="nt-item"><div class="nt-meta">' + esc([n.by, fmtWhen(n.at)].filter(Boolean).join(' · ')) + '</div><div class="nt-text">' + esc(n.note) + (n.note === 'Added to factory claims' && window.ccShareClaim
+        ? ' \u00b7 <a href="https://team.tomahawk.tools/approvals/foc/#case=' + encodeURIComponent(window.ccShareClaim) + '" target="_blank" rel="noopener">Open in factory claims</a>' : '') + '</div></div>';   // SK 23 Dec: "should show the link"
     }).join('');
     var loading = ctx.list === null;
     var body = (loading ? '<div class="cm-muted">Loading…</div>' : '') +
@@ -7886,7 +7888,40 @@ window.TMSku = (function () {
     });
   })();
 
+  // Fast open (SK 23 Dec: "it just takes time, see if we could make faster"): the page first paints the
+  // last list saved on this computer (if under 12 h old), then swaps in the fresh list when it arrives.
+  var CC_CACHE_KEY = 'cc_dash_cache_v1', ccFirstPaint = true;
+  function ccCacheRead() {
+    try {
+      var c = JSON.parse(localStorage.getItem(CC_CACHE_KEY) || 'null');
+      if (c && c.at && Date.now() - c.at < 12 * 3600 * 1000 && Array.isArray(c.orders)) return c;
+    } catch (e) {}
+    return null;
+  }
+  function ccCacheSave() {
+    try { localStorage.setItem(CC_CACHE_KEY, JSON.stringify({ at: Date.now(), orders: ordersRaw, requests: requests, grievances: grievances })); }
+    catch (e) { try { localStorage.removeItem(CC_CACHE_KEY); } catch (e2) {} }
+  }
+  function ccPaint() {
+    cases = buildCases(ordersRaw);
+    if (!tileChosen) { tileFilter = 'verify'; tileChosen = true; }
+    renderTiles();
+    if (tileFilter === 'grievance') { showView('grievance'); renderGrievances(); } else
+    if (tileFilter === 'requests') { showView('requests'); renderRequests(); } else if (tileFilter === 'queries') { showView('queries'); renderQueries(); } else { showView('cases'); renderTable(); }
+  }
   async function load(force) {
+    if (ccFirstPaint) {
+      ccFirstPaint = false;
+      var cached = ccCacheRead();
+      if (cached) {
+        try {
+          ordersRaw = cached.orders; requests = cached.requests || []; grievances = cached.grievances || [];
+          ccPaint();
+          var note = document.getElementById('cc-cache-note');
+          if (note) { note.textContent = 'Showing the list from ' + new Date(cached.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) + ' \u2014 updating\u2026'; note.hidden = false; }
+        } catch (e) { /* bad cache: ignore, the fresh load below paints */ }
+      }
+    }
     try {
       var reqP = Promise.all([loadRequests(), loadQueries(), loadGrievances()]);
       var res = await api('delhiveryListOrders&limit=500' + (force ? '&refresh=1' : ''));
@@ -7894,6 +7929,8 @@ window.TMSku = (function () {
       if (!res || !res.ok) throw new Error((res && res.error) || 'failed');
       ordersRaw = res.orders || [];
       cases = buildCases(ordersRaw);
+      ccCacheSave();
+      var cn = document.getElementById('cc-cache-note'); if (cn) cn.hidden = true;
       // On opening the page: always land on "Needs attention" (the main work
       // queue). A Refresh keeps whatever tile is selected.
       if (!tileChosen) {
@@ -7914,6 +7951,8 @@ window.TMSku = (function () {
         }
       }
     } catch (e) {
+      var cn2 = document.getElementById('cc-cache-note');
+      if (cn2 && !cn2.hidden) { cn2.textContent = "Couldn't update \u2014 showing the saved list. Press Refresh to try again."; return; }
       skClear();
       document.getElementById('case-body').innerHTML = '<tr><td colspan="5" class="muted">Couldn\'t load cases: ' + esc(e.message) + '</td></tr>';
     }
