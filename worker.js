@@ -5259,10 +5259,10 @@ export default {
         // ── BLINKIT INVOICE — get next sequence number ────────
         if (action === 'blinkitGetInvSeq') {
           await ensureBlinkitTables(env.DB);
-          const row = await env.DB.prepare(
-            "SELECT value FROM blinkit_meta WHERE key = 'inv_seq' LIMIT 1"
-          ).first();
-          const seq = row ? parseInt(row.value || '0') : 0;
+          // Highest number used anywhere (counter, Blinkit rows, Instamart rows),
+          // so a stale counter can't hand out a used number.
+          await ensureInstamartTables(env.DB);
+          const seq = await imMaxSharedSeq(env.DB);
           return json({ ok: true, seq });
         }
 
@@ -5291,9 +5291,10 @@ export default {
           await ensureBlinkitTables(env.DB);
           const inv = url.searchParams.get('inv');
           if (!inv) return json({ error: 'missing inv' }, 400);
+          const ro = url.searchParams.get('ro') || ''; // RO decides which invoice, if the number was ever used twice
           const row = await env.DB.prepare(
-            'SELECT inv_html FROM blinkit_invoices WHERE inv_number = ? LIMIT 1'
-          ).bind(inv).first();
+            "SELECT inv_html FROM blinkit_invoices WHERE inv_number = ?1 AND (?2 = '' OR ro_number = ?2) LIMIT 1"
+          ).bind(inv, ro).first();
           return json({ inv_html: row ? (row.inv_html || '') : '' });
         }
 
@@ -5302,9 +5303,10 @@ export default {
           await ensureBlinkitTables(env.DB);
           const inv = url.searchParams.get('inv');
           if (!inv) return json({ error: 'missing inv' }, 400);
+          const ro = url.searchParams.get('ro') || '';
           const row = await env.DB.prepare(
-            'SELECT items_json, sku_count, total_qty FROM blinkit_invoices WHERE inv_number = ? LIMIT 1'
-          ).bind(inv).first();
+            "SELECT items_json, sku_count, total_qty FROM blinkit_invoices WHERE inv_number = ?1 AND (?2 = '' OR ro_number = ?2) LIMIT 1"
+          ).bind(inv, ro).first();
           return json({
             items_json: row ? (row.items_json || '[]') : '[]',
             sku_count:  row ? (row.sku_count  || 0)  : 0,
@@ -6978,9 +6980,18 @@ export default {
         if (act === 'blinkitSaveInv') {
           await ensureBlinkitTables(env.DB);
           const { ro_number, inv_number, seq, warehouse, inv_date, inv_html, sku_count, total_qty, items_json } = body;
-          await env.DB.prepare(`
+          if (!ro_number || !inv_number) return json({ ok: false, error: 'ro_number and inv_number required' }, 400);
+          await ensureInstamartTables(env.DB);
+          // One number = one RO, across Blinkit and Instamart (ITH/2526/035 went
+          // to two ROs in Oct-2026). Checked inside the INSERT itself, so two
+          // people saving together can't both get the number. Saving the same
+          // RO + number again is fine (retry).
+          const saved = await env.DB.prepare(`
             INSERT INTO blinkit_invoices (ro_number, inv_number, seq, warehouse, inv_date, inv_html, sku_count, total_qty, items_json, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
+            SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, datetime('now')
+            WHERE NOT EXISTS (SELECT 1 FROM blinkit_invoices WHERE inv_number = ?2 AND ro_number <> ?1)
+              AND NOT EXISTS (SELECT 1 FROM blinkit_invoices WHERE ro_number = ?1 AND inv_number <> ?2)
+              AND NOT EXISTS (SELECT 1 FROM instamart_invoices WHERE inv_number = ?2)
             ON CONFLICT(ro_number) DO UPDATE SET
               inv_number = excluded.inv_number,
               seq        = excluded.seq,
@@ -6996,6 +7007,12 @@ export default {
             warehouse || '', inv_date || '', inv_html || '',
             sku_count || 0, total_qty || 0, items_json || '[]'
           ).run();
+          if (!saved.meta.changes) {
+            const own = await env.DB.prepare('SELECT inv_number FROM blinkit_invoices WHERE ro_number = ? LIMIT 1').bind(ro_number).first();
+            return json({ ok: false, clash: true, inv_number: own ? own.inv_number : null, error: own
+              ? 'RO ' + ro_number + ' already has invoice ' + own.inv_number
+              : 'Invoice number ' + inv_number + ' is already used on another order' });
+          }
           // Shared ITH/2526 series with Instamart: only ever move the
           // counter forward, so an older Blinkit seq can't rewind past an
           // Instamart invoice saved in between.
@@ -7029,6 +7046,9 @@ export default {
           await ensureBlinkitTables(env.DB);
           const { cn_number, inv_number, ro_number, reason, items_json, total_qty, amount, cn_html, sent_qty, dn_id } = body;
           if (!cn_number || !inv_number) return json({ ok: false, error: 'cn_number and inv_number required' }, 400);
+          // Never overwrite another RO's credit note.
+          const other = await env.DB.prepare("SELECT ro_number FROM blinkit_credit_notes WHERE cn_number = ? AND ro_number <> '' AND ro_number <> ?").bind(cn_number, ro_number || '').first();
+          if (other) return json({ ok: false, error: 'Credit Note ' + cn_number + ' already belongs to RO ' + other.ro_number });
           await env.DB.prepare(`
             INSERT INTO blinkit_credit_notes (cn_number, inv_number, ro_number, reason, items_json, total_qty, amount, cn_html, dn_id, created_at)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
@@ -7048,8 +7068,8 @@ export default {
           ).run();
           if (sent_qty && (total_qty || 0) >= sent_qty) {
             await env.DB.prepare(`
-              UPDATE blinkit_invoices SET received_qty = 0, received_at = datetime('now') WHERE inv_number = ?
-            `).bind(inv_number).run();
+              UPDATE blinkit_invoices SET received_qty = 0, received_at = datetime('now') WHERE inv_number = ?1 AND (?2 = '' OR ro_number = ?2)
+            `).bind(inv_number, ro_number || '').run();
           }
           if (dn_id) {
             await env.DB.prepare(`UPDATE blinkit_dn SET cn_number = ? WHERE dn_id = ?`).bind(cn_number, dn_id).run();

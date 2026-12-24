@@ -1015,7 +1015,7 @@ html .site-header { background: var(--tmh-bg); }
           <div style="display:grid;grid-template-columns:1fr 1fr;gap:.5rem">
             <div class="field" style="margin:0">
               <label class="field-lbl">Invoice No. <span style="color:#e05555">*</span></label>
-              <input type="text" id="inv-number" placeholder="ITH/2526/001">
+              <input type="text" id="inv-number" placeholder="ITH/2526/001" readonly title="Given by the server, so a number is never used twice">
             </div>
             <div class="field" style="margin:0">
               <label class="field-lbl">Invoice Date</label>
@@ -3481,12 +3481,14 @@ function invGetNextNumber(cb) {
   fetch(WORKER_URL + '?action=blinkitGetInvSeq')
     .then(function(r){ return r.json(); })
     .then(function(d){
+      if (!d.ok) throw new Error(d.error || 'No number');
       var n = (d.seq||0) + 1;
       cb('ITH/' + FY + '/' + String(n).padStart(3,'0'));
     })
     .catch(function(){
-      var n = parseInt(localStorage.getItem('blinkit_inv_seq') || '0') + 1;
-      cb('ITH/' + FY + '/' + String(n).padStart(3,'0'));
+      // Never guess from this browser's own old count: that can repeat a used number.
+      toast('Could not get the invoice number from the server. Press Preview to try again.', 'err', 8000);
+      cb('');
     });
 }
 
@@ -3513,7 +3515,6 @@ function invSaveRecord(roNum, invNum, seq) {
   var now         = new Date().toISOString();
   var sku_count   = d.items.length;
   var total_qty   = d.items.reduce(function(s,it){ return s+it.qty; },0);
-  var items_json  = JSON.stringify(d.items);
   // localStorage: store full record object
   var saved = JSON.parse(localStorage.getItem('blinkit_inv_records') || '{}');
   saved[roNum] = { inv_number: invNum, warehouse: warehouse, inv_date: inv_date, created_at: now, sku_count: sku_count, total_qty: total_qty };
@@ -3524,19 +3525,22 @@ function invSaveRecord(roNum, invNum, seq) {
   // depends on the D1 round-trip or on re-parsing HTML. Same data whether testing locally or live.
   var invSnapshot = { items: d.items, warehouse: warehouse, addr1: d.addr1, addr2: d.addr2, gstin: d.gstin, ro_number: roNum, inv_date: inv_date, expiry: d.expiry };
   try { localStorage.setItem('blinkit_inv_items_' + invNum, JSON.stringify(invSnapshot)); } catch(e) {}
-  if (!IS_LIVE) return;
-  // Get the saved HTML from localStorage to persist in D1
-  var invHtml = '';
-  try { invHtml = localStorage.getItem('blinkit_inv_html_' + invNum) || ''; } catch(e) {}
-  var payload = {ro_number: roNum, inv_number: invNum, seq: seq, warehouse: warehouse, inv_date: inv_date, inv_html: invHtml, sku_count: sku_count, total_qty: total_qty, items_json: items_json};
-  blinkitSaveInvWithRetry(payload, 0);
+}
+
+// Saves the invoice on the server first. The PDF is only made after the
+// server accepts the number (it refuses one already used on another order).
+function invSaveToServer(d, seq, html) {
+  if (!IS_LIVE) return Promise.resolve({ ok: true });
+  return fetch(WORKER_URL + '?action=blinkitSaveInv', {
+    method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({ro_number: d.ro_number, inv_number: d.inv_number, seq: seq, warehouse: d.warehouse || '', inv_date: d.inv_date || '', inv_html: html,
+      sku_count: d.items.length, total_qty: d.items.reduce(function(s,it){ return s+it.qty; },0), items_json: JSON.stringify(d.items)})
+  }).then(function(r){ return r.json(); });
 }
 
 // ── Reliable D1 save for invoices ──────────────────────────────
-// invSaveRecord used to fire-and-forget this POST (empty .catch) — if it failed once,
-// nothing retried and nothing told anyone. That's how a ledger row can exist with no
-// stored PDF behind it. This retries with backoff, and if it still fails after 3 tries,
-// queues the payload so it auto-resyncs the next time this same browser opens the app.
+// New invoices go through invSaveToServer. This only resends invoices that an
+// older version of this page queued in this browser.
 var INV_SYNC_QUEUE_KEY = 'blinkit_pending_inv_sync';
 function blinkitSaveInvWithRetry(payload, attempt) {
   fetch(WORKER_URL + '?action=blinkitSaveInv', {
@@ -3546,6 +3550,7 @@ function blinkitSaveInvWithRetry(payload, attempt) {
     if (!res.ok) throw new Error('HTTP ' + res.status);
     return res.json();
   }).then(function(d){
+    if (d && d.clash) { toast('Old unsaved invoice ' + payload.inv_number + ' was not sent: ' + d.error, 'err', 10000); return; }
     if (d && d.ok === false) throw new Error(d.error || 'Save rejected');
     removeFromInvSyncQueue(payload.inv_number);
   }).catch(function(err){
@@ -3824,7 +3829,13 @@ function invBuildHTML(d) {
 }
 function invGeneratePreview() {
   var d = invCollectData();
-  if (!d.inv_number) { toast('Invoice number is required','err'); return; }
+  if (!d.inv_number) {
+    invGetNextNumber(function(n) {
+      document.getElementById('inv-number').value = n;
+      if (n) invGeneratePreview();
+    });
+    return;
+  }
   if (!d.items.length) { toast('No items found — check RO PDF parsing','err'); return; }
 
   invCheckDuplicate(d.ro_number, function(existing) {
@@ -3875,6 +3886,15 @@ function invConfirmAndDownload() {
     var seq = m ? parseInt(m[1]) : 1;
     // Save full HTML first so invSaveRecord can pick it up for the D1 write
     var html = invBuildHTML(d);
+    invSaveToServer(d, seq, html).then(function(res) {
+    if (!res.ok) {
+      btn.style.display = 'none';
+      statusEl.textContent = '\u26a0 Not saved: ' + (res.error || 'server refused');
+      statusEl.style.color = '#e05555';
+      toast((res.error || 'Not saved') + (res.clash && !res.inv_number ? '. Taking a new number, press Preview again.' : ''), 'err', 8000);
+      if (res.clash && !res.inv_number) invGetNextNumber(function(n){ document.getElementById('inv-number').value = n; });
+      return;
+    }
     try { localStorage.setItem('blinkit_inv_html_' + d.inv_number, html); } catch(e) {}
     invSaveRecord(d.ro_number, d.inv_number, seq);
     btn.textContent = '\u2713 Saved';
@@ -3911,6 +3931,13 @@ function invConfirmAndDownload() {
         toast('PDF generation failed: ' + err.message, 'err');
       });
     }, 800);
+    }).catch(function() {
+      btn.disabled = false;
+      btn.innerHTML = '&#10003; Confirm &amp; Download';
+      statusEl.textContent = '\u26a0 Not saved, no connection. Press Confirm again.';
+      statusEl.style.color = '#e05555';
+      toast('Invoice not saved, no connection. Press Confirm again.', 'err', 8000);
+    });
   });
 }
 
@@ -4637,7 +4664,7 @@ function roLedgerDownloadLabel(roNumber) {
   }
 
   toast('Preparing labels\u2026', 'info');
-  _cnResolveInvoiceItemsAsync(inv.inv_number).then(function(res) {
+  _cnResolveInvoiceItemsAsync(inv.inv_number, roNumber).then(function(res) {
     var items = res.items || [];
     if (!items.length) { toast('No item data found for invoice ' + inv.inv_number, 'err'); return; }
     var skuQtyMap = toSkuQtyMap(items);
@@ -5106,7 +5133,7 @@ function roLedgerAutoGenerateCN(invNumber, roNumber, sentQty, dnItems, dnId) {
       return;
     }
 
-    _cnResolveInvoiceItemsAsync(invNumber).then(function(res) {
+    _cnResolveInvoiceItemsAsync(invNumber, roNumber).then(function(res) {
       var invItems = res.items || [];
       var party = res.party;
       var byUpc = {};
@@ -5231,7 +5258,7 @@ function roLedgerRenderItems() {
 
   var cachedItems = null;
   try {
-    var snap = JSON.parse(localStorage.getItem('blinkit_inv_items_' + invNumber) || 'null');
+    var snap = invCachedSnapshot(invNumber, g.ro_number);
     cachedItems = Array.isArray(snap) ? snap : (snap && snap.items);
   } catch(e) {}
 
@@ -5249,7 +5276,7 @@ function roLedgerRenderItems() {
   document.getElementById('roDetailItems').innerHTML =
     '<div style="color:var(--muted)">Loading item data from the invoice…</div>';
 
-  fetch(WORKER_URL + '?action=blinkitGetInvItems&inv=' + encodeURIComponent(invNumber))
+  fetch(WORKER_URL + '?action=blinkitGetInvItems&inv=' + invQuery(invNumber, g.ro_number))
     .then(function(r){ return r.json(); })
     .then(function(d){
       if (_roDetailCurrent !== g) return; // modal moved on to a different RO while this was in flight
@@ -5560,18 +5587,30 @@ function ledgerSaveReceived(invNumber, value, sentQty) {
     }).catch(function(){ toast('Network error saving received qty', 'err'); });
 }
 
+// Browser copies are kept by invoice number, so use one only if it is for this RO.
+function invCachedHtml(invNumber, ro) {
+  var html = null;
+  try { html = localStorage.getItem('blinkit_inv_html_' + invNumber); } catch(e) {}
+  return html && (!ro || html.indexOf('>' + ro + '<') !== -1) ? html : null;
+}
+function invCachedSnapshot(invNumber, ro) {
+  var s = null;
+  try { s = JSON.parse(localStorage.getItem('blinkit_inv_items_' + invNumber) || 'null'); } catch(e) {}
+  return s && (!ro || s.ro_number === ro) ? s : null;
+}
+function invQuery(invNumber, ro) { return encodeURIComponent(invNumber) + '&ro=' + encodeURIComponent(ro || ''); }
+
 function ledgerDownload(r) {
   if (!r.inv_number) { toast('No invoice data to download', 'err'); return; }
   // Try localStorage first (same browser), fallback to D1 (any device)
-  var html = null;
-  try { html = localStorage.getItem('blinkit_inv_html_' + r.inv_number); } catch(e) {}
+  var html = invCachedHtml(r.inv_number, r.ro_number);
   if (html) {
     _docRenderPDF(r.inv_number, html, 'Invoice');
     return;
   }
   // Not in localStorage — fetch from D1
   toast('Fetching invoice from cloud…', 'info');
-  fetch(WORKER_URL + '?action=blinkitGetInvHtml&inv=' + encodeURIComponent(r.inv_number))
+  fetch(WORKER_URL + '?action=blinkitGetInvHtml&inv=' + invQuery(r.inv_number, r.ro_number))
     .then(function(res){ return res.json(); })
     .then(function(d) {
       if (!d.inv_html) {
@@ -5645,51 +5684,48 @@ var _cnCurrentInv = null; // { inv_number, ro_number, sentQty, items }
 // below (local snapshot -> D1 items_json -> stored invoice HTML fallback) --
 // used by the automatic DN -> Credit Note pipeline, which has no modal UI to
 // thread callbacks through.
-function _cnResolveInvoiceItemsAsync(invNumber) {
+function _cnResolveInvoiceItemsAsync(invNumber, ro) {
   return new Promise(function(resolve) {
-    var snapshot = null;
-    try { snapshot = JSON.parse(localStorage.getItem('blinkit_inv_items_' + invNumber) || 'null'); } catch(e) {}
+    var snapshot = invCachedSnapshot(invNumber, ro);
     if (snapshot) {
       var items = Array.isArray(snapshot) ? snapshot : (snapshot.items || []);
       if (items.length) {
         var party = Array.isArray(snapshot) ? null : { warehouse: snapshot.warehouse, addr1: snapshot.addr1, addr2: snapshot.addr2, gstin: snapshot.gstin };
         if (party) { resolve({ items: items, party: party }); return; }
-        _cnResolvePartyAsync(invNumber, items).then(resolve);
+        _cnResolvePartyAsync(invNumber, items, ro).then(resolve);
         return;
       }
     }
-    if (!IS_LIVE) { _cnLoadItemsFromHtmlFallbackAsync(invNumber).then(resolve); return; }
-    fetch(WORKER_URL + '?action=blinkitGetInvItems&inv=' + encodeURIComponent(invNumber))
+    if (!IS_LIVE) { _cnLoadItemsFromHtmlFallbackAsync(invNumber, ro).then(resolve); return; }
+    fetch(WORKER_URL + '?action=blinkitGetInvItems&inv=' + invQuery(invNumber, ro))
       .then(function(r){ return r.json(); })
       .then(function(d){
         var items = [];
         try { items = JSON.parse(d.items_json || '[]'); } catch(e) { items = []; }
-        if (items.length) { _cnResolvePartyAsync(invNumber, items).then(resolve); return; }
-        _cnLoadItemsFromHtmlFallbackAsync(invNumber).then(resolve);
+        if (items.length) { _cnResolvePartyAsync(invNumber, items, ro).then(resolve); return; }
+        _cnLoadItemsFromHtmlFallbackAsync(invNumber, ro).then(resolve);
       })
-      .catch(function(){ _cnLoadItemsFromHtmlFallbackAsync(invNumber).then(resolve); });
+      .catch(function(){ _cnLoadItemsFromHtmlFallbackAsync(invNumber, ro).then(resolve); });
   });
 }
 
-function _cnResolvePartyAsync(invNumber, items) {
+function _cnResolvePartyAsync(invNumber, items, ro) {
   return new Promise(function(resolve) {
-    var cachedHtml = null;
-    try { cachedHtml = localStorage.getItem('blinkit_inv_html_' + invNumber); } catch(e) {}
+    var cachedHtml = invCachedHtml(invNumber, ro);
     if (cachedHtml) { resolve({ items: items, party: _parsePartyFromInvoiceHtml(cachedHtml) }); return; }
     if (!IS_LIVE) { resolve({ items: items, party: null }); return; }
-    fetch(WORKER_URL + '?action=blinkitGetInvHtml&inv=' + encodeURIComponent(invNumber))
+    fetch(WORKER_URL + '?action=blinkitGetInvHtml&inv=' + invQuery(invNumber, ro))
       .then(function(r){ return r.json(); })
       .then(function(d){ resolve({ items: items, party: _parsePartyFromInvoiceHtml(d.inv_html || '') }); })
       .catch(function(){ resolve({ items: items, party: null }); });
   });
 }
 
-function _cnLoadItemsFromHtmlFallbackAsync(invNumber) {
+function _cnLoadItemsFromHtmlFallbackAsync(invNumber, ro) {
   return new Promise(function(resolve) {
-    var cachedHtml = null;
-    try { cachedHtml = localStorage.getItem('blinkit_inv_html_' + invNumber); } catch(e) {}
+    var cachedHtml = invCachedHtml(invNumber, ro);
     if (cachedHtml) { resolve({ items: _parseItemsFromInvoiceHtml(cachedHtml), party: _parsePartyFromInvoiceHtml(cachedHtml) }); return; }
-    fetch(WORKER_URL + '?action=blinkitGetInvHtml&inv=' + encodeURIComponent(invNumber))
+    fetch(WORKER_URL + '?action=blinkitGetInvHtml&inv=' + invQuery(invNumber, ro))
       .then(function(r){ return r.json(); })
       .then(function(d){ resolve({ items: _parseItemsFromInvoiceHtml(d.inv_html || ''), party: _parsePartyFromInvoiceHtml(d.inv_html || '') }); })
       .catch(function(){ resolve({ items: [], party: null }); });
@@ -5761,8 +5797,7 @@ function openCnModal(invNumber, roNumber, sentQty) {
 
   // Tier 1: exact invoice snapshot (items + party/address) cached locally at generation
   // time — fastest, most reliable, works identically local or live, no network round-trip.
-  var snapshot = null;
-  try { snapshot = JSON.parse(localStorage.getItem('blinkit_inv_items_' + invNumber) || 'null'); } catch(e) {}
+  var snapshot = invCachedSnapshot(invNumber, _cnCurrentInv.ro_number);
   if (snapshot) {
     var items = Array.isArray(snapshot) ? snapshot : (snapshot.items || []); // back-compat with older plain-array cache
     if (items.length) {
@@ -5779,7 +5814,7 @@ function openCnModal(invNumber, roNumber, sentQty) {
 
   // Tier 2: D1 items_json (covers other devices / other browsers, live only)
   if (!IS_LIVE) { _cnLoadItemsFromHtmlFallback(invNumber); return; }
-  fetch(WORKER_URL + '?action=blinkitGetInvItems&inv=' + encodeURIComponent(invNumber))
+  fetch(WORKER_URL + '?action=blinkitGetInvItems&inv=' + invQuery(invNumber, _cnCurrentInv.ro_number))
     .then(function(r){ return r.json(); })
     .then(function(d){
       var items = [];
@@ -5801,15 +5836,14 @@ function openCnModal(invNumber, roNumber, sentQty) {
 // parsing the invoice's own stored HTML, then renders. Used whenever items came from a
 // source that didn't also carry party info (D1 items_json, or an old-format local cache).
 function _cnResolvePartyThenRender(invNumber, items) {
-  var cachedHtml = null;
-  try { cachedHtml = localStorage.getItem('blinkit_inv_html_' + invNumber); } catch(e) {}
+  var cachedHtml = invCachedHtml(invNumber, _cnCurrentInv.ro_number);
   if (cachedHtml) {
     _cnCurrentInv.party = _parsePartyFromInvoiceHtml(cachedHtml);
     cnRenderItems(items);
     return;
   }
   if (!IS_LIVE) { cnRenderItems(items); return; } // no party info available locally — render without it
-  fetch(WORKER_URL + '?action=blinkitGetInvHtml&inv=' + encodeURIComponent(invNumber))
+  fetch(WORKER_URL + '?action=blinkitGetInvHtml&inv=' + invQuery(invNumber, _cnCurrentInv.ro_number))
     .then(function(r){ return r.json(); })
     .then(function(d){
       _cnCurrentInv.party = _parsePartyFromInvoiceHtml(d.inv_html || '');
@@ -5821,13 +5855,12 @@ function _cnResolvePartyThenRender(invNumber, items) {
 // Fallback item source: parse the item rows straight out of the invoice's saved HTML
 // (used when items_json wasn't stored for an invoice, e.g. older invoices)
 function _cnLoadItemsFromHtmlFallback(invNumber) {
-  var cachedHtml = null;
-  try { cachedHtml = localStorage.getItem('blinkit_inv_html_' + invNumber); } catch(e) {}
+  var cachedHtml = invCachedHtml(invNumber, _cnCurrentInv.ro_number);
   if (cachedHtml) {
     _cnApplyHtmlFallback(cachedHtml);
     return;
   }
-  fetch(WORKER_URL + '?action=blinkitGetInvHtml&inv=' + encodeURIComponent(invNumber))
+  fetch(WORKER_URL + '?action=blinkitGetInvHtml&inv=' + invQuery(invNumber, _cnCurrentInv.ro_number))
     .then(function(r){ return r.json(); })
     .then(function(d){ _cnApplyHtmlFallback(d.inv_html || ''); })
     .catch(function(){
