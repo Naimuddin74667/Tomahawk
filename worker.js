@@ -21561,8 +21561,9 @@ function fbrBuildBoxes(rows) {
   const boxes = new Map();
   uniq.forEach(r => {
     const raw = r.raw || {};
-    // "A, B" = one consignment in two boxes: one record, found by either number
-    const nums = [...new Set(String(r.tracking_number || '').split(',').map(fbrClean).filter(Boolean))].sort();
+    // "A, B" = one consignment in two boxes: one record, found by either number. Since 24-Dec-2026
+    // the mirror has one row per box (total qty on the first, 0 on the other); raw keeps both numbers.
+    const nums = [...new Set(String(raw['tracking-number'] || r.tracking_number || '').split(',').map(fbrClean).filter(Boolean))].sort();
     if (!nums.length) return;
     const t = nums.join('-');
     let b = boxes.get(t);
