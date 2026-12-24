@@ -2047,6 +2047,9 @@ const ACTION_TIERS = {
   g4gpLoad: 'viewer_read', g4gpGet: 'viewer_read', g4gpUcRecent: 'viewer_read', g4gpUcGet: 'viewer_read', g4gpUcLive: 'viewer_read',
   g4gpSave: 'manager_up', g4gpDiscard: 'manager_up', g4gpPush: 'manager_up',
   g4gpLinkList: 'viewer_read', g4gpLinkSave: 'manager_up',
+  // — FBA Returns (/FBA-Returns/, 24-Dec-2026): stock Amazon sends back to us —
+  fbrLoad: 'viewer_read', fbrGet: 'viewer_read', fbrArrive: 'manager_up', fbrReceive: 'manager_up', fbrClose: 'manager_up',
+  fbrReopen: 'manager_up', fbrTask: 'manager_up', fbrPhotoAdd: 'manager_up', fbrPhotoDel: 'manager_up',
   sa_saveQtyOverride: 'manager_up', sa_deleteQtyOverride: 'manager_up',
   sa_bulkImportQtyOverrides: 'manager_up', sa_archiveSku: 'manager_up',
   sa_unarchiveSku: 'manager_up', sa_saveRecQtyOverride: 'manager_up',
@@ -2335,7 +2338,7 @@ const ACTION_TIERS = {
 
 // Actions that need a valid session + role even when enforce_auth = '0'.
 // Only add actions whose frontend already sends X-Tomahawk-Session.
-const ALWAYS_GATED = new Set(['ccDeliveredDate', 'mailBotList', 'mailBotZohoOpen', 'mailBotThread', 'mailBotRefine', 'mailBotRedraft', 'mailBotLearn', 'mailBotLessons', 'mailBotLessonDelete', 'mailBotRate', 'mailBotTest', 'mailBotSend', 'mailBotTemplates', 'ccNotesList', 'ccNoteAdd', 'ccCallTry', 'ccCallStart', 'ccCallList', 'ccApprovalPending', 'ccApprovalCreate', 'ccApprovalList', 'ccApprovalGet', 'ccApprovalDraftGet', 'ccApprovalDraftSave', 'ccApprovalDraftDelete', 'ccResolutionGet', 'ccResolutionSave', 'ccSlipPrints', 'ccSlipPrinted', 'otherCourierCreate', 'otherCourierUpdate', 'ccDrnToWrn', 'ccClaimsList', 'ccClaimGet', 'ccClaimFiles', 'ccCaseInterpret', 'ccInvoiceRead', 'ccClaimAction', 'ccInvoiceRequest', 'ccMediaRequest', 'ccCloseRequest', 'ccAnalyticsData',
+const ALWAYS_GATED = new Set(['fbrLoad', 'fbrGet', 'fbrArrive', 'fbrReceive', 'fbrClose', 'fbrReopen', 'fbrTask', 'fbrPhotoAdd', 'fbrPhotoDel', 'ccDeliveredDate', 'mailBotList', 'mailBotZohoOpen', 'mailBotThread', 'mailBotRefine', 'mailBotRedraft', 'mailBotLearn', 'mailBotLessons', 'mailBotLessonDelete', 'mailBotRate', 'mailBotTest', 'mailBotSend', 'mailBotTemplates', 'ccNotesList', 'ccNoteAdd', 'ccCallTry', 'ccCallStart', 'ccCallList', 'ccApprovalPending', 'ccApprovalCreate', 'ccApprovalList', 'ccApprovalGet', 'ccApprovalDraftGet', 'ccApprovalDraftSave', 'ccApprovalDraftDelete', 'ccResolutionGet', 'ccResolutionSave', 'ccSlipPrints', 'ccSlipPrinted', 'otherCourierCreate', 'otherCourierUpdate', 'ccDrnToWrn', 'ccClaimsList', 'ccClaimGet', 'ccClaimFiles', 'ccCaseInterpret', 'ccInvoiceRead', 'ccClaimAction', 'ccInvoiceRequest', 'ccMediaRequest', 'ccCloseRequest', 'ccAnalyticsData',
   'ccPaymentInfo', 'ccPaymentCreate', 'ccPaymentGet', 'ccPaymentVoid', 'ccPaymentFinal', 'ccPaymentSkipRepair', 'ccPaymentWaive', 'ccCouponGet', 'ccCouponSend', 'ccCouponCancel', 'ccLogisticsQuote', 'ccVersion',
   'shopShipList', 'shopShipRefresh', 'shopShipReceived', 'amzClaimList', 'amzClaimSet',
   'dsProducts', 'dsList', 'dsCreate', 'dsCancel', 'dsHandover',
@@ -3464,6 +3467,10 @@ export default {
       // ── G4 STOCK — own gatepass module (g4gp* actions) ──
       const g4gpResp = await handleG4Gatepass(act, body, url, env, authResult.user);
       if (g4gpResp) return g4gpResp;
+
+      // ── FBA RETURNS — boxes Amazon sends back to us (fbr* actions) ──
+      const fbrResp = await handleFbaReturns(act, body, url, env, authResult.user);
+      if (fbrResp) return fbrResp;
 
       // ── FBA TRACKER — auto gatepass (fbaGp* actions) ──
       const fbaGpResp = await handleFbaGatepass(act, body, url, env, authResult.user);
@@ -21480,4 +21487,311 @@ async function handleListingControl(act, body, url, env, user) {
   }
 
   return null;
+}
+
+// ══════════════════════════════════════════════════════════════════
+// FBA RETURNS — stock Amazon sends back to us (/FBA-Returns/, 24-Dec-2026)
+//
+// Read side: Supabase mirror only (amz_removal_shipments). No uploads.
+// Our side (D1): fbr_boxes (box arrived / received / closed + the count),
+// fbr_tasks (what happens to each piece next), fbr_photos.
+// Nothing here writes to Unicommerce or Amazon: "putaway", "repair" and
+// "claim" are our own tracking only.
+// ══════════════════════════════════════════════════════════════════
+const FBR_START = '2026-12-01';  // boxes delivered before this were handled before the app existed
+const FBR_DAYS = 90;             // how far back we read Amazon's data
+const FBR_LATE_DAYS = 14;        // not delivered after this many days = Late
+let FBR_CACHE = null;            // { at, data } — per isolate, 2 minutes
+
+const ensureFbrTables = onceEnsure('fbr', async function (DB) {
+  await DB.batch([
+    // state: arrived (at our gate, not counted) | received (counted) | closed (closed without counting)
+    DB.prepare(`CREATE TABLE IF NOT EXISTS fbr_boxes (
+      tracking TEXT PRIMARY KEY, order_id TEXT, carrier TEXT, ship_date TEXT, state TEXT NOT NULL,
+      lines_json TEXT, expected INTEGER DEFAULT 0, good INTEGER DEFAULT 0, damaged INTEGER DEFAULT 0,
+      wrong INTEGER DEFAULT 0, missing INTEGER DEFAULT 0, extra INTEGER DEFAULT 0, note TEXT DEFAULT '',
+      save_token TEXT, arrived_by TEXT, arrived_at TEXT, done_by TEXT, done_at TEXT)`),
+    // kind: good | damaged | wrong | missing · status: todo | putaway | repair | claim | scrap | closed
+    DB.prepare(`CREATE TABLE IF NOT EXISTS fbr_tasks (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, tracking TEXT NOT NULL, sku TEXT, uc_sku TEXT, img TEXT,
+      kind TEXT NOT NULL, qty INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'todo', note TEXT DEFAULT '',
+      decided_by TEXT, decided_at TEXT, created_at TEXT DEFAULT (datetime('now')))`),
+    DB.prepare('CREATE INDEX IF NOT EXISTS idx_fbr_tasks_t ON fbr_tasks (tracking)'),
+    DB.prepare('CREATE INDEX IF NOT EXISTS idx_fbr_tasks_s ON fbr_tasks (status)'),
+    DB.prepare(`CREATE TABLE IF NOT EXISTS fbr_photos (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, tracking TEXT NOT NULL, sku TEXT, data TEXT NOT NULL,
+      added_by TEXT, added_at TEXT DEFAULT (datetime('now')))`),
+    DB.prepare('CREATE INDEX IF NOT EXISTS idx_fbr_photos_t ON fbr_photos (tracking)')
+  ]);
+});
+
+// All pages of a Supabase list, 4 at a time (order=… must be in the path).
+async function fbrGetAll(env, path) {
+  const base = env.SUPABASE_URL.replace(/\/$/, '') + '/rest/v1/' + path;
+  const page = async n => {
+    const r = await fetch(base + '&limit=1000&offset=' + n * 1000, { headers: supabaseHeaders(env) });
+    if (!r.ok) { const e = new Error('Supabase ' + path.split('?')[0] + ' ' + r.status); e.status = r.status; throw e; }
+    return r.json();
+  };
+  const out = [];
+  for (let n = 0; n < 40; n += 4) {
+    const got = await Promise.all([page(n), page(n + 1), page(n + 2), page(n + 3)]);
+    got.forEach(g => out.push(...g));
+    if (got[3].length < 1000) break;
+  }
+  return out;
+}
+
+const fbrClean = t => String(t || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+
+// Raw Amazon rows → one record per box. The mirror can hold the same line many
+// times (Amazon sends the date in changing time zones), so keep the newest copy.
+function fbrBuildBoxes(rows) {
+  const uniq = new Map();
+  rows.forEach(r => {
+    const raw = r.raw || {};
+    const disp = raw.disposition || '';
+    const k = [r.removal_order_id, r.sku, r.fnsku, r.tracking_number, disp, r.shipped_quantity, Date.parse(r.shipment_date)].join('|');
+    const p = uniq.get(k);
+    if (!p || String(r.synced_at) > String(p.synced_at)) uniq.set(k, r);
+  });
+  const boxes = new Map();
+  uniq.forEach(r => {
+    const raw = r.raw || {};
+    // "A, B" = one consignment in two boxes: one record, found by either number
+    const nums = [...new Set(String(r.tracking_number || '').split(',').map(fbrClean).filter(Boolean))].sort();
+    if (!nums.length) return;
+    const t = nums.join('-');
+    let b = boxes.get(t);
+    if (!b) boxes.set(t, b = { t, nums, order: r.removal_order_id || '', carrier: '', date: r.shipment_date, sts: [], lines: [] });
+    const c = String(r.carrier || '').toUpperCase();
+    b.carrier = c.startsWith('BLUEDART') ? 'Blue Dart' : c.startsWith('DLV') ? 'Delhivery' : c.split('_')[0];
+    if (r.shipment_date < b.date) b.date = r.shipment_date;
+    String(raw['shipment-status'] || '').split(',').map(s => s.trim()).filter(Boolean).forEach(s => b.sts.push(s));
+    const disp = raw.disposition || '';
+    const l = b.lines.find(x => x.sku === r.sku && x.fnsku === r.fnsku && x.disp === disp);
+    if (l) l.qty += Number(r.shipped_quantity) || 0;
+    else b.lines.push({ sku: r.sku || '', fnsku: r.fnsku || '', disp, qty: Number(r.shipped_quantity) || 0 });
+  });
+  boxes.forEach(b => {
+    const s = b.sts; delete b.sts;
+    b.status = s.length && s.every(x => x === 'Delivered') ? 'Delivered' : s.find(x => x !== 'Delivered') || '';
+    b.pcs = b.lines.reduce((a, l) => a + l.qty, 0);
+  });
+  return boxes;
+}
+
+async function fbrAmazon(env) {
+  if (FBR_CACHE && Date.now() - FBR_CACHE.at < 120000) return FBR_CACHE.data;
+  if (!env.SUPABASE_URL || !env.SUPABASE_SECRET_KEY) throw new Error('Supabase not configured on Worker');
+  const since = new Date(Date.now() - FBR_DAYS * 86400000).toISOString().slice(0, 10);
+  const [rows, map, inv, cat, run] = await Promise.all([
+    fbrGetAll(env, 'amz_removal_shipments?select=removal_order_id,sku,fnsku,carrier,tracking_number,shipped_quantity,shipment_date,synced_at,raw&shipment_date=gte.' + since + '&order=id'),
+    supabaseGetAll(env, 'rpc/amz_uc_sku_map?select=seller_sku,uniware_sku'),
+    supabaseGetAll(env, 'amz_inventory_current?select=sku,asin&order=sku'),
+    supabaseGetAll(env, 'amz_catalog?select=asin,main_image_url&order=asin'),
+    fetch(env.SUPABASE_URL.replace(/\/$/, '') + '/rest/v1/sync_runs?select=finished_at&source=eq.amz_removal_shipments&status=eq.ok&order=id.desc&limit=1',
+      { headers: supabaseHeaders(env) }).then(r => r.ok ? r.json() : []).catch(() => [])
+  ]);
+  const boxes = fbrBuildBoxes(rows);
+  const uc = new Map(map.map(m => [m.seller_sku, m.uniware_sku]));
+  const asin = new Map(inv.map(i => [i.sku, i.asin]));
+  const img = new Map(cat.map(c => [c.asin, c.main_image_url]));
+  const products = {};
+  boxes.forEach(b => b.lines.forEach(l => {
+    if (products[l.sku]) return;
+    const u = uc.get(l.sku) || '';
+    products[l.sku] = {
+      uc: /^(block|unlinked|reco-dummy)/i.test(u) ? '' : u,   // placeholders are not a real SKU
+      img: String(img.get(asin.get(l.sku)) || '').replace(/\.jpg$/i, '._SL160_.jpg')
+    };
+  }));
+  const data = { boxes, products, syncedAt: (run[0] && run[0].finished_at) || null };
+  FBR_CACHE = { at: Date.now(), data };
+  return data;
+}
+
+// way | count | prob | old, for a box nobody has touched here yet
+function fbrPlace(b, now) {
+  if (b.status === 'Delivered') return String(b.date).slice(0, 10) >= FBR_START ? 'count' : 'old';
+  if (/return/i.test(b.status)) return 'prob';
+  return now - Date.parse(b.date) > FBR_LATE_DAYS * 86400000 ? 'prob' : 'way';
+}
+
+const FBR_NEXT = {   // kind → decisions allowed from "todo"
+  good: ['putaway'], damaged: ['repair', 'scrap', 'claim'],
+  missing: ['claim', 'found'], wrong: ['putaway', 'claim', 'scrap']
+};
+
+async function handleFbaReturns(act, body, url, env, user) {
+  if (!act || !/^fbr[A-Z]/.test(act)) return null;
+  const DB = env.DB, b = body || {};
+  await ensureFbrTables(DB);
+  const who = (user && (user.display_name || user.username)) || 'unknown';
+  const bad = (error, code = 400) => json({ ok: false, error }, code);
+
+  if (act === 'fbrLoad') {
+    const [amz, mine, tasks] = await Promise.all([
+      fbrAmazon(env),
+      DB.prepare('SELECT tracking, order_id, carrier, ship_date, state, expected, good, damaged, wrong, missing, extra, note, arrived_by, arrived_at, done_by, done_at FROM fbr_boxes ORDER BY COALESCE(done_at, arrived_at) DESC LIMIT 5000').all(),
+      DB.prepare("SELECT * FROM fbr_tasks WHERE status != 'closed' ORDER BY id DESC LIMIT 2000").all()
+    ]);
+    const my = new Map((mine.results || []).map(r => [r.tracking, r]));
+    const now = Date.now(), boxes = [];
+    amz.boxes.forEach(x => {
+      const m = my.get(x.t) || x.nums.map(n => my.get(n)).find(Boolean);
+      if (m && m.state !== 'arrived') return;
+      boxes.push({ ...x, place: m ? 'count' : fbrPlace(x, now), arrived: m ? { by: m.arrived_by, at: m.arrived_at } : null });
+    });
+    boxes.sort((p, q) => String(q.date).localeCompare(String(p.date)));
+    const known = new Set(); amz.boxes.forEach(x => { known.add(x.t); x.nums.forEach(n => known.add(n)); });
+    return json({
+      ok: true, boxes, products: amz.products, syncedAt: amz.syncedAt, start: FBR_START, lateDays: FBR_LATE_DAYS,
+      waiting: (mine.results || []).filter(r => r.state === 'arrived' && !known.has(r.tracking)),
+      done: (mine.results || []).filter(r => r.state !== 'arrived'), tasks: tasks.results || []
+    });
+  }
+
+  if (act === 'fbrGet') {
+    const t = String(url.searchParams.get('t') || '');
+    const [box, photos] = await Promise.all([
+      DB.prepare('SELECT * FROM fbr_boxes WHERE tracking = ?').bind(t).first(),
+      DB.prepare('SELECT id, sku, data, added_by, added_at FROM fbr_photos WHERE tracking = ? ORDER BY id').bind(t).all()
+    ]);
+    if (box) { box.lines = JSON.parse(box.lines_json || '[]'); delete box.lines_json; delete box.save_token; }
+    return json({ ok: true, box: box || null, photos: photos.results || [] });
+  }
+
+  // Everything below changes something
+  if (!user) return bad('Please log in again', 401);
+
+  // Box is at our gate but not counted yet (also used when Amazon's data has not come yet)
+  if (act === 'fbrArrive') {
+    const t = String(b.t || '').toUpperCase().replace(/[^A-Z0-9-]/g, '');
+    if (t.length < 8 || t.length > 80) return bad('That does not look like a tracking number');
+    const r = await DB.prepare(`INSERT INTO fbr_boxes (tracking, state, arrived_by, arrived_at) VALUES (?, 'arrived', ?, datetime('now'))
+      ON CONFLICT(tracking) DO NOTHING`).bind(t, who).run();
+    return json({ ok: true, already: !r.meta.changes });
+  }
+
+  // Count of one box: { t, lines: [{ i, good, damaged, wrong }], note } — i = line number in Amazon's list
+  if (act === 'fbrReceive') {
+    const amz = await fbrAmazon(env);
+    const box = amz.boxes.get(String(b.t || ''));
+    if (!box) return bad('This box is not in Amazon data yet');
+    const sent = Array.isArray(b.lines) ? b.lines : [];
+    const num = v => { const n = Number(v || 0); return Number.isInteger(n) && n >= 0 && n <= 9999 ? n : null; };
+    const lines = [], tasks = [], sum = { expected: 0, good: 0, damaged: 0, wrong: 0, missing: 0, extra: 0 };
+    for (const l of box.lines) {
+      const s = sent.find(x => x && x.sku === l.sku && x.fnsku === l.fnsku && x.disp === l.disp);
+      if (!s) return bad('Count every product first. The box changed in Amazon data, so please open it again.');
+      const good = num(s.good), damaged = num(s.damaged), wrong = num(s.wrong);
+      if (good === null || damaged === null || wrong === null) return bad('Please enter whole numbers only');
+      const got = good + damaged + wrong, p = amz.products[l.sku] || {};
+      const x = { ...l, uc: p.uc || '', img: p.img || '', good, damaged, wrong, missing: Math.max(0, l.qty - got), extra: Math.max(0, got - l.qty) };
+      lines.push(x);
+      sum.expected += l.qty;
+      ['good', 'damaged', 'wrong', 'missing', 'extra'].forEach(k => { sum[k] += x[k]; });
+      ['good', 'damaged', 'wrong', 'missing'].forEach(k => { if (x[k]) tasks.push([l.sku, x.uc, x.img, k, x[k]]); });
+    }
+    // One batch = one transaction. Tasks are added only if THIS save won the box.
+    const token = randomHex(12);
+    const res = await DB.batch([
+      DB.prepare(`INSERT INTO fbr_boxes (tracking, order_id, carrier, ship_date, state, lines_json, expected, good, damaged, wrong, missing, extra, note, save_token, arrived_by, arrived_at, done_by, done_at)
+        VALUES (?1, ?2, ?3, ?4, 'received', ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, datetime('now'), ?14, datetime('now'))
+        ON CONFLICT(tracking) DO UPDATE SET order_id = excluded.order_id, carrier = excluded.carrier, ship_date = excluded.ship_date, state = 'received',
+          lines_json = excluded.lines_json, expected = excluded.expected, good = excluded.good, damaged = excluded.damaged, wrong = excluded.wrong,
+          missing = excluded.missing, extra = excluded.extra, note = excluded.note, save_token = excluded.save_token, done_by = excluded.done_by, done_at = excluded.done_at
+        WHERE fbr_boxes.state = 'arrived'`)
+        .bind(box.t, box.order, box.carrier, box.date, JSON.stringify(lines), sum.expected, sum.good, sum.damaged, sum.wrong, sum.missing, sum.extra,
+          String(b.note || '').slice(0, 500), token, who),
+      ...tasks.map(k => DB.prepare(`INSERT INTO fbr_tasks (tracking, sku, uc_sku, img, kind, qty)
+        SELECT ?1, ?2, ?3, ?4, ?5, ?6 WHERE EXISTS (SELECT 1 FROM fbr_boxes WHERE tracking = ?1 AND save_token = ?7)`).bind(box.t, ...k, token))
+    ]);
+    if (!res[0].meta.changes) return bad('This box is already received or closed', 409);
+    // A number scanned alone earlier (before Amazon's data came) belongs to this box now
+    if (box.nums.length > 1) await DB.batch(box.nums.map(n => DB.prepare("DELETE FROM fbr_boxes WHERE tracking = ? AND state = 'arrived'").bind(n)));
+    return json({ ok: true, ...sum });
+  }
+
+  // Close without counting (handled before the app, lost, went back to Amazon)
+  if (act === 'fbrClose') {
+    const ts = [...new Set((Array.isArray(b.ts) ? b.ts : []).map(String))].slice(0, 300);
+    const note = String(b.note || '').trim().slice(0, 300);
+    if (!ts.length) return bad('No box selected');
+    if (!note) return bad('Please give a reason');
+    const amz = await fbrAmazon(env);
+    const list = ts.map(t => amz.boxes.get(t)).filter(Boolean);
+    if (!list.length) return bad('Box not found in Amazon data');
+    const res = await DB.batch(list.map(x => DB.prepare(`INSERT INTO fbr_boxes (tracking, order_id, carrier, ship_date, state, expected, note, done_by, done_at)
+      VALUES (?, ?, ?, ?, 'closed', ?, ?, ?, datetime('now'))
+      ON CONFLICT(tracking) DO UPDATE SET order_id = excluded.order_id, carrier = excluded.carrier, ship_date = excluded.ship_date, state = 'closed',
+        expected = excluded.expected, note = excluded.note, done_by = excluded.done_by, done_at = excluded.done_at
+      WHERE fbr_boxes.state = 'arrived'`).bind(x.t, x.order, x.carrier, x.date, x.pcs, note, who)));
+    return json({ ok: true, closed: res.reduce((a, r) => a + (r.meta.changes ? 1 : 0), 0) });
+  }
+
+  // Undo: box goes back to its list. Refused once any piece has a decision.
+  if (act === 'fbrReopen') {
+    const t = String(b.t || '');
+    const free = 'NOT EXISTS (SELECT 1 FROM fbr_tasks WHERE tracking = ?1 AND decided_at IS NOT NULL)';
+    const res = await DB.batch([
+      DB.prepare('DELETE FROM fbr_boxes WHERE tracking = ?1 AND ' + free).bind(t),
+      DB.prepare('DELETE FROM fbr_tasks WHERE tracking = ?1 AND NOT EXISTS (SELECT 1 FROM fbr_boxes WHERE tracking = ?1)').bind(t)
+    ]);
+    if (!res[0].meta.changes) return bad('A next step is already chosen for this box, so it cannot be opened again', 409);
+    return json({ ok: true });
+  }
+
+  // Next step for pieces: { id, to, qty?, uc_sku? }
+  if (act === 'fbrTask') {
+    const id = Number(b.id), to = String(b.to || '');
+    const k = await DB.prepare('SELECT * FROM fbr_tasks WHERE id = ?').bind(id).first();
+    if (!k) return bad('Not found', 404);
+    const qty = b.qty == null || b.qty === '' ? k.qty : Number(b.qty);
+    if (!Number.isInteger(qty) || qty < 1 || qty > k.qty) return bad('Pieces must be between 1 and ' + k.qty);
+    let kind = k.kind, status = to, uc = k.uc_sku || '', note = k.note || '';
+    if (k.status === 'todo') {
+      if (!(FBR_NEXT[k.kind] || []).includes(to)) return bad('Not allowed for these pieces');
+      if (to === 'found') { kind = 'good'; status = 'todo'; note = 'Found later'; }
+      if (k.kind === 'wrong' && to === 'putaway') {
+        uc = String(b.uc_sku || '').trim();
+        if (!uc) return bad('Choose the correct UC SKU');
+        const row = await ucEnabledSkusLive(env, false);
+        if (!row.skus.some(s => (typeof s === 'string' ? s : s.sku) === uc)) return bad('This UC SKU is not in the enabled list');
+      }
+    } else if (to === 'undo') {
+      if (k.status === 'closed') return bad('Already finished');
+      status = 'todo';
+    } else if (k.status === 'repair' && to === 'repaired') { kind = 'good'; status = 'todo'; note = 'Repaired'; }
+    else if (k.status === 'repair' && to === 'scrap') status = 'scrap';
+    else if (['putaway', 'claim', 'scrap'].includes(k.status) && to === 'done') { status = 'closed'; note = (note ? note + ' · ' : '') + k.status + ' done'; }
+    else return bad('Not allowed for these pieces');
+    // Same "from" check in both statements, so a double click cannot split twice
+    const from = 'id = ?1 AND status = ?2 AND kind = ?3 AND qty = ?4';
+    const res = await DB.batch([
+      DB.prepare(`INSERT INTO fbr_tasks (tracking, sku, uc_sku, img, kind, qty, status, note, decided_by, decided_at, created_at)
+        SELECT tracking, sku, uc_sku, img, kind, qty - ?5, status, note, decided_by, decided_at, created_at FROM fbr_tasks WHERE ${from} AND qty > ?5`)
+        .bind(id, k.status, k.kind, k.qty, qty),
+      DB.prepare(`UPDATE fbr_tasks SET kind = ?5, status = ?6, uc_sku = ?7, note = ?8, qty = ?9, decided_by = ?10, decided_at = datetime('now') WHERE ${from}`)
+        .bind(id, k.status, k.kind, k.qty, kind, status, uc, note, qty, who)
+    ]);
+    if (!res[1].meta.changes) return bad('Someone else just changed this. Please refresh.', 409);
+    return json({ ok: true });
+  }
+
+  if (act === 'fbrPhotoAdd') {
+    const t = String(b.t || ''), sku = String(b.sku || ''), data = String(b.data || '');
+    if (!t || !/^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/.test(data)) return bad('Photo could not be read');
+    if (data.length > 900000) return bad('Photo is too big');
+    const n = await DB.prepare('SELECT COUNT(*) AS n FROM fbr_photos WHERE tracking = ?').bind(t).first();
+    if (n.n >= 30) return bad('This box already has 30 photos');
+    const r = await DB.prepare('INSERT INTO fbr_photos (tracking, sku, data, added_by) VALUES (?, ?, ?, ?)').bind(t, sku, data, who).run();
+    return json({ ok: true, id: r.meta.last_row_id });
+  }
+  if (act === 'fbrPhotoDel') {
+    await DB.prepare('DELETE FROM fbr_photos WHERE id = ?').bind(Number(b.id) || 0).run();
+    return json({ ok: true });
+  }
+  return bad('Unknown action', 404);
 }
