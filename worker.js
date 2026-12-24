@@ -3114,7 +3114,7 @@ export default {
           let bad = null;
           if (unit && unit.uc_bad_json) { try { bad = (JSON.parse(unit.uc_bad_json) || []).find(x => x.sku === unit.uc_sku) || null; } catch (e) {} }
           let outs = (await env.DB.prepare(
-            "SELECT id, order_id, job_type, created_at, track_stage, cancelled_at, gatepass_no, approval_no, prev_order_id FROM delhivery_orders " +
+            "SELECT id, order_id, job_type, created_at, track_stage, cancelled_at, gatepass_no, approval_no, prev_order_id, payload_json FROM delhivery_orders " +
             "WHERE COALESCE(direction, 'forward') <> 'reverse' AND delhivery_ok = 1 AND ((? IS NOT NULL AND claim_id = ?) OR order_id = ? OR linked_order_id = ?) ORDER BY created_at"
           ).bind(rv.claim_id, rv.claim_id, rv.linked_order_id || '', oid).all()).results || [];
           await ensureCcGpTables(env.DB);
@@ -3124,7 +3124,8 @@ export default {
             ((await env.DB.prepare('SELECT g.row_id, g.gp_no, g.uc_sku, g.inv_type, b.uc_status, b.uc_gp_code FROM cc_gp_items g JOIN cc_gp_batches b ON b.gp_no = g.gp_no WHERE g.row_id IN (' +
               ids.map(() => '?').join(',') + ')').bind(...ids).all()).results || []).forEach(g => { gps[g.row_id] = g; });
           }
-          outs = outs.map(o => Object.assign({}, o, { gp: gps[o.id] || null }));
+          const own = new Set((await ccDropRtoSame(env.DB, outs)).map(o => o.id));   // the rest = same item sent again after an RTO
+          outs = outs.map(o => { const x = Object.assign({}, o, { gp: gps[o.id] || null, rto_same: !own.has(o.id) }); delete x.payload_json; return x; });
           return json({ ok: true, claim_id: rv.claim_id, unit: unit || null, bad, outwards: outs });
         }
 
@@ -4387,15 +4388,15 @@ export default {
             o.cc_inward_po = po[r.claim_id] || po[r.linked_order_id] || po[r.order_id] || po[r.prev_order_id] || null; return o; });
         };
         if (request.method === 'GET' && action === 'ccApprovalPending') {
-          const rows = (await env.DB.prepare(PENDING_SQL + ' ORDER BY out_at ASC').all()).results || [];
+          const rows = await ccDropRtoSame(env.DB, (await env.DB.prepare(PENDING_SQL + ' ORDER BY out_at ASC').all()).results || []);
           return json({ ok: true, orders: await withRes(rows), cutoff });
         }
         // Analysis page (04-Dec-2026): every approval sheet, every outward since 02-Dec
         // (approved or still pending), and every refund with its approval trail.
         if (request.method === 'GET' && action === 'ccApprovalList') {
           const approvals = (await env.DB.prepare('SELECT * FROM cc_approvals ORDER BY created_at').all()).results || [];
-          const out = (await env.DB.prepare("SELECT id, order_id, claim_id, job_type, direction, handed_over_at, refund_approved_at, refunded_at, refund_approved_amount, " + OUT_AT + " AS out_at, approval_no, gatepass_no, putaway_no, payload_json, remark FROM delhivery_orders " +
-            "WHERE " + OUT_ROWS + " AND (approval_no IS NOT NULL OR " + OUT_AT + " >= '2026-11-30 18:30:00') ORDER BY out_at").all()).results || [];
+          const out = await ccDropRtoSame(env.DB, (await env.DB.prepare("SELECT id, order_id, prev_order_id, claim_id, job_type, direction, handed_over_at, refund_approved_at, refunded_at, refund_approved_amount, " + OUT_AT + " AS out_at, approval_no, gatepass_no, putaway_no, payload_json, remark FROM delhivery_orders " +
+            "WHERE " + OUT_ROWS + " AND (approval_no IS NOT NULL OR " + OUT_AT + " >= '2026-11-30 18:30:00') ORDER BY out_at").all()).results || []);
           const gpList = await ccFocGpItems(env, out.filter(r => r.approval_no), () => '');
           const outwards = out.map(r => {
             let sh = {}; try { sh = (JSON.parse(r.payload_json || '{}').shipments || [])[0] || {}; } catch (e) {}
@@ -8130,7 +8131,7 @@ export default {
           const required = ['name', 'add', 'pin', 'city', 'state', 'phone', 'order', 'payment_mode', 'products_desc', 'quantity', 'total_amount'];
           const missing = required.filter(f => o[f] === undefined || o[f] === null || o[f] === '');
           if (missing.length) return json({ ok: false, error: 'Missing required field(s): ' + missing.join(', ') }, 400);
-          const pdc = await ccCleanProductsDesc(env, o.products_desc, o.job_type);   // enabled single UC SKU only (16-Dec-2026)
+          const pdc = await ccCleanProductsDesc(env, o.products_desc, o.job_type, o.direction === 'reverse' ? '' : o.resend_of);   // enabled single UC SKU only (16-Dec-2026)
           if (!pdc.ok) return json({ ok: false, error: pdc.error }, 400);
           o.products_desc = pdc.products_desc;
           const second = await ccSecondOutward(env.DB, o, await resolveSession(request, env.DB));   // one free outward per order (21-Dec-2026)
@@ -8174,7 +8175,7 @@ export default {
           const required = ['name', 'add', 'pin', 'phone', 'order', 'products_desc', 'job_type', 'self_courier'];
           const missing = required.filter(f => o[f] === undefined || o[f] === null || String(o[f]).trim() === '');
           if (missing.length) return json({ ok: false, error: 'Missing required field(s): ' + missing.join(', ') }, 400);
-          const pdc = await ccCleanProductsDesc(env, o.products_desc, o.job_type);   // enabled single UC SKU only (16-Dec-2026)
+          const pdc = await ccCleanProductsDesc(env, o.products_desc, o.job_type, o.direction === 'reverse' ? '' : o.resend_of);   // enabled single UC SKU only (16-Dec-2026)
           if (!pdc.ok) return json({ ok: false, error: pdc.error }, 400);
           o.products_desc = pdc.products_desc;
           const dup = await env.DB.prepare('SELECT 1 FROM delhivery_orders WHERE order_id = ? AND delhivery_ok = 1 LIMIT 1').bind(o.order).first();
@@ -8248,7 +8249,7 @@ export default {
           const required = ['name', 'add', 'pin', 'phone', 'order', 'products_desc', 'job_type'];
           const missing = required.filter(f => o[f] === undefined || o[f] === null || String(o[f]).trim() === '');
           if (missing.length) return json({ ok: false, error: 'Missing required field(s): ' + missing.join(', ') }, 400);
-          const pdc = await ccCleanProductsDesc(env, o.products_desc, o.job_type);   // enabled single UC SKU only (16-Dec-2026)
+          const pdc = await ccCleanProductsDesc(env, o.products_desc, o.job_type, o.direction === 'reverse' ? '' : o.resend_of);   // enabled single UC SKU only (16-Dec-2026)
           if (!pdc.ok) return json({ ok: false, error: pdc.error }, 400);
           o.products_desc = pdc.products_desc;
           const second = await ccSecondOutward(env.DB, o, await resolveSession(request, env.DB));   // one free outward per order (21-Dec-2026)
@@ -8357,7 +8358,7 @@ export default {
           const required = ['name', 'add', 'pin', 'phone', 'order', 'payment_mode', 'products_desc', 'hsn_code', 'quantity', 'total_amount'];
           const missing = required.filter(f => o[f] === undefined || o[f] === null || o[f] === '');
           if (missing.length) return json({ ok: false, error: 'Missing required field(s): ' + missing.join(', ') }, 400);
-          const pdc = await ccCleanProductsDesc(env, o.products_desc, o.job_type);   // enabled single UC SKU only (16-Dec-2026)
+          const pdc = await ccCleanProductsDesc(env, o.products_desc, o.job_type, o.direction === 'reverse' ? '' : o.resend_of);   // enabled single UC SKU only (16-Dec-2026)
           if (!pdc.ok) return json({ ok: false, error: pdc.error }, 400);
           o.products_desc = pdc.products_desc;
           const second = await ccSecondOutward(env.DB, o, await resolveSession(request, env.DB));   // one free outward per order (21-Dec-2026)
@@ -17660,16 +17661,36 @@ function ccGpType(r) {
   return 'Other';
 }
 
+// ── RTO sent again (24-Dec-2026) ──
+// A parcel that came back RTO is never inwarded, so sending the SAME item again is not a new outward:
+// no new gatepass and no new approval. A different item is a normal outward.
+const CC_RTO_BACK = "COALESCE(direction, 'forward') = 'forward' AND delhivery_ok = 1 AND track_stage IN ('RTO', 'RTO Delivered')";
+// "Repaired - SKU - note" → "SKU - note"
+function ccRowItem(r) {
+  let sh = {}; try { sh = (JSON.parse(r.payload_json || '{}').shipments || [])[0] || {}; } catch (e) {}
+  return String(sh.products_desc || '').replace(/^[A-Za-z ]+\s-\s/, '');
+}
+function ccDescKey(item) { return ccSkuKey(String(item || '').split(' - ')[0]); }
+async function ccDropRtoSame(DB, rows) {
+  const ids = [...new Set(rows.map(r => r.prev_order_id).filter(Boolean))], prev = {};
+  for (let i = 0; i < ids.length; i += 90) {
+    const part = ids.slice(i, i + 90);
+    ((await DB.prepare('SELECT order_id, payload_json FROM delhivery_orders WHERE order_id IN (' + part.map(() => '?').join(',') + ') AND ' + CC_RTO_BACK).bind(...part).all()).results || [])
+      .forEach(p => { prev[p.order_id] = ccDescKey(ccRowItem(p)); });
+  }
+  return rows.filter(r => r.approval_no || !(r.prev_order_id && prev[r.prev_order_id] && prev[r.prev_order_id] === ccDescKey(ccRowItem(r))));
+}
+
 // Outwards (from 01-Dec-2026) with no gatepass yet and not on a portal GP — refunds never need one.
 // Each comes with its suggested UC SKU / Good-Bad and whether it can go on a GP now.
 async function ccGpPendingRows(DB) {
-  const rows = (await DB.prepare(
+  const rows = await ccDropRtoSame(DB, (await DB.prepare(
     "SELECT * FROM delhivery_orders WHERE delhivery_ok = 1 AND cancelled_at IS NULL AND COALESCE(track_stage, '') <> 'Cancelled' " +
     "AND (COALESCE(direction, 'forward') = 'forward' OR (direction = 'reverse' AND handed_over_at IS NOT NULL)) " +
     "AND COALESCE(TRIM(gatepass_no), '') = '' " +
     "AND (CASE WHEN direction = 'reverse' THEN datetime(handed_over_at) ELSE created_at END) >= '2026-11-30 18:30:00' " +
     "AND id NOT IN (SELECT row_id FROM cc_gp_items) ORDER BY created_at"
-  ).all()).results || [];
+  ).all()).results || []);
   // The returned unit of each request (its CC inward + PO status) — matched like the approval sheet
   const keys = [...new Set(rows.flatMap(r => [r.claim_id, r.linked_order_id, r.order_id, r.prev_order_id]).filter(Boolean))];
   const inw = {};
@@ -17867,10 +17888,15 @@ function ccSkuClean(cat, raw) {
 
 // "<Type> - <SKU>[ - note]" on a booking → checked and rewritten with the exact SKU.
 // FOC / spare part may be "<Type> - Other: <part name>".
-async function ccCleanProductsDesc(env, desc, jobType) {
+async function ccCleanProductsDesc(env, desc, jobType, resendOf) {
   const m = /^([A-Za-z ]+)\s-\s([\s\S]*)$/.exec(String(desc || '').trim());
   const type = m ? m[1].trim() : String(jobType || '').trim(), rest = (m ? m[2] : String(desc || '')).trim();
   const spare = /^(foc|free of cost|spare ?part)$/i.test(String(jobType || type).trim());
+  // Same item going out again after an RTO: it was checked the first time, so a SKU since disabled in UC still goes
+  if (resendOf) {
+    const p = await env.DB.prepare("SELECT payload_json FROM delhivery_orders WHERE order_id = ? AND " + CC_RTO_BACK + " ORDER BY id DESC LIMIT 1").bind(String(resendOf)).first();
+    if (p && ccDescKey(rest) && ccDescKey(rest) === ccDescKey(ccRowItem(p))) return { ok: true, products_desc: type + ' - ' + rest };
+  }
   const oth = /^other:\s*([\s\S]*)$/i.exec(rest);
   if (oth) {
     if (!spare) return { ok: false, error: '"Other" is only for a FOC / spare part that is not in UC — pick the UC SKU' };

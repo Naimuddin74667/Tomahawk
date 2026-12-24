@@ -1096,6 +1096,8 @@ table, .tile-n, .pay-total, .money { font-variant-numeric: tabular-nums; }
 /* ── Pills / badges — website status colours; no blue (yellow is the only accent) ── */
 .badge, .tat-pill, .req-chip, .sb-chip, .cc-chip, .rq-chip { border-radius: 999px; }
 .badge { letter-spacing: .02em; }
+.sb-diff { background: none; border: 0; padding: 4px 0; margin-left: 8px; font: inherit; color: var(--accent); text-decoration: underline; cursor: pointer; }
+@media (max-width: 640px) { #cm-confirm .cm-summary { grid-template-columns: minmax(0, 1fr); } #cm-confirm .cm-summary > div { grid-column: 1 / -1 !important; min-width: 0; } .sb-diff { display: block; margin-left: 0; } }
 /* ↻2 — send-back re-sent after an RTO (attempt no.) */
 .att-chip { display: inline-block; margin-left: 4px; padding: 0 6px; border-radius: 999px; font-size: 10px; font-weight: 700; line-height: 16px; vertical-align: 1px; background: color-mix(in srgb, var(--red) 14%, transparent); color: var(--red); }
 .b-green, .badge.created { background: var(--ok-soft); color: var(--green); }
@@ -3680,7 +3682,8 @@ window.TMSku = (function () {
       length: sh.shipment_length || sh.length || 30, width: sh.shipment_width || sh.width || 20, height: sh.shipment_height || sh.height || 15,
       courier: f.courier === 'Ekart' ? 'Ekart' : 'Delhivery',
       market_order_id: f.market_order_id || (c.reverse && c.reverse.market_order_id) || undefined,
-      _sku: sku, _pkgSrc: (sh.weight && (sh.shipment_length || sh.length)) ? 'last' : 'default',
+      _same: isRtoLeg(f) && !!sku,   // RTO parcel: same item goes straight out again, no SKU check / gatepass
+      _sku: isRtoLeg(f) ? sku.split(' - ')[0].trim() : sku, _pkgSrc: (sh.weight && (sh.shipment_length || sh.length)) ? 'last' : 'default',
       _root: (c.prev && c.prev[0] || f).order_id, _attempt: (c.attempt || 1) + 1
     };
   }
@@ -4108,8 +4111,10 @@ window.TMSku = (function () {
           '<input class="sb-input" id="sb-address" value="' + esc(o.add) + '" autocomplete="off">' +
           '<div class="cm-muted">' + esc(cityState()) + '</div></div>' +
         '<div><div class="cm-k">PIN</div><input class="sb-input" id="sb-pin" inputmode="numeric" maxlength="6" value="' + esc(o.pin) + '"></div>' +
+        (o._same ? '<div class="span2"><div class="cm-k">Product</div><div><b>' + esc(o._sku) + '</b> <button type="button" class="sb-diff" id="sb-diff">Send a different item</button></div>' +
+          '<div class="cm-muted">Same item going back. No inward or gatepass needed.</div></div>' :
         '<div class="span2"><div class="cm-k">' + (pk ? 'Product being picked up' : spare || foc ? 'Part being sent — pick the UC SKU, or Other if it isn\u2019t in UC' : 'Product (change if sending a different item)') + '</div>' +
-          '<input class="sb-input" id="sb-product"></div>' +
+          '<input class="sb-input" id="sb-product"></div>') +
         '<div><div class="cm-k">Value (₹)</div><input class="sb-input" id="sb-value" type="number" min="1" value="' + esc(o.total_amount) + '"' + (foc ? ' placeholder="Part value"' : '') + '></div>' +
         // Package (04-Nov-2026): exactly what gets booked — check before confirming.
         // Booking for (23-Nov-2026): pickup only — Repair / Replace / Refund decides the case type
@@ -4171,7 +4176,8 @@ window.TMSku = (function () {
       }, 600);
     }
     var partJob = foc || /^(foc|spare part)$/i.test(o.job_type || '');   // also an RTO'd FOC / spare part being re-sent
-    TMSku.attach(document.getElementById('sb-product'), {
+    if (o._same) document.getElementById('sb-diff').addEventListener('click', function () { readInputs(); o._same = false; renderSendBack(); document.getElementById('sb-product').focus(); });
+    else TMSku.attach(document.getElementById('sb-product'), {
       value: /^Other:/.test(o._sku || '') ? o._sku : String(o._sku || '').split(' - ')[0], other: partJob,
       inv: pk || sb.mode === 'resend' ? '' : o.job_type === 'Repaired' ? 'BAD' : 'GOOD',
       onPick: function (x) { if (x.sku) changed({ target: { id: 'sb-product' } }); else readInputs(); },
@@ -4234,7 +4240,7 @@ window.TMSku = (function () {
 
   async function bookSendBack(yesBtn) {
     var c = sb.c, o = sb.o;
-    if (!pickedSku('sb-product')) return;
+    if (!o._same && !pickedSku('sb-product')) return;
     if (!otherCourierOk(o)) return;
     yesBtn.disabled = true; yesBtn.textContent = 'Booking…';
     try {
@@ -4247,7 +4253,7 @@ window.TMSku = (function () {
       if (!o.resend_of && rv && rv.claim_id && !(idRes && idRes.ok)) idRes = await api('delhiveryNextOrderId&prefix=' + o._prefix);
       if (!idRes || !idRes.ok || !idRes.orderId) throw new Error("Couldn't get the next Order ID — try again.");
       var order = Object.assign({}, o, { order: idRes.orderId });
-      delete order._prefix; delete order._sku; delete order._root; delete order._attempt;
+      delete order._prefix; delete order._sku; delete order._root; delete order._attempt; delete order._same;
       // City/State exactly as the chosen courier's PIN lookup returned them
       // (same as Create Parcel Pickup); fall back to the pickup's values.
       var cs = sb.sv[order.courier] || {};
@@ -4774,7 +4780,8 @@ window.TMSku = (function () {
       if (old && c.st && c.st.tone === 'closed') return;
       html = row('UC inward', old ? '<span class="cm-muted">Not on a purchase order (received before 5 Dec)</span>'
                                   : '<span style="color:#dc2626">Not on a purchase order yet</span>');
-      if (edit) acts = '<button class="case-act" id="iw-add">Add to PO</button>';
+      // Send-back came back RTO: the parcel is not inwarded, so an old case doesn't ask for it
+      if (edit && !(old && (isRtoLeg(c.forward) || c.attempt > 1))) acts = '<button class="case-act" id="iw-add">Add to PO</button>';
     } else {
       var cond = it.inv_type === 'BAD' ? 'Bad' : 'Good';
       html = row('UC inward', esc(it.uc_sku) + ' &#215; ' + esc(it.qty) + ' &#183; ' + cond);
@@ -4844,9 +4851,9 @@ window.TMSku = (function () {
       steps.push(['Outward' + tag, '<b>' + esc(o.order_id) + '</b> \u00b7 ' + esc(o.job_type || '') + ' \u00b7 ' + esc(dt(o.created_at))]);
       var g = o.gp, gp = g ? '<b>' + esc(g.gp_no) + '</b>' + (g.uc_gp_code ? ' \u00b7 UC ' + esc(g.uc_gp_code) : '') + ' \u00b7 ' + (g.uc_status === 'pushed' ? ok('Done in UC') : wait(esc(g.uc_status || 'queued'))) +
         (g.inv_type ? ' \u00b7 from ' + (g.inv_type === 'BAD' ? 'BAD' : 'GOOD') : '')
-        : o.gatepass_no ? '<b>' + esc(o.gatepass_no) + '</b>' : wait('Not created yet');
+        : o.gatepass_no ? '<b>' + esc(o.gatepass_no) + '</b>' : o.rto_same ? no('Not needed (same item after RTO)') : wait('Not created yet');
       steps.push(['Gatepass' + tag, gp]);
-      steps.push(['Approval' + tag, o.approval_no ? '<b>' + esc(o.approval_no) + '</b>' : wait('Pending')]);
+      steps.push(['Approval' + tag, o.approval_no ? '<b>' + esc(o.approval_no) + '</b>' : o.rto_same ? no('Not needed (same item after RTO)') : wait('Pending')]);
     });
     el.innerHTML = steps.map(function (s) { return '<div><div class="cm-k">' + s[0] + '</div><div>' + s[1] + '</div></div>'; }).join('');
   }
