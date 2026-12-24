@@ -2965,6 +2965,70 @@ function customerCareOpenStatus(now) {
 // Paused 26 Nov 2026 to save D1 free-tier quota. Flip to false to resume.
 const MAIL_BOT_PAUSED = true;
 
+// ── One-time clean-up (24-Dec-2026, Naimuddin, desk OK x_tomahawk_portal_full) ──
+// Deletes the TEST request WRN-261221-07 (customer "Shikhar", order 2841, its
+// send-back FWRN-261221-07 / AWB 44787410022433 cancelled, never picked up).
+// Backup first: every row goes as JSON into deleted_rows_backup (ref = the claim
+// id), the 2 files are MOVED to _deleted_backup/WRN-261221-07/ in the same bucket.
+// Undo = re-insert row_json rows + move the files back. Runs ONCE ever
+// (worker_migrations marker); it refuses (report row 'skipped') if the rows no
+// longer look exactly like the checked test request. Safe to remove later.
+let testReqCleanupDone = false;
+async function cleanupTestRequestWRN26122107(env) {
+  if (testReqCleanupDone) return;
+  testReqCleanupDone = true;
+  const DB = env.DB, REF = 'WRN-261221-07', FWD = 'FWRN-261221-07', AWB = '44787410022433';
+  const FILES = ['1_Golden_Bullet_WhatsApp_DP.jpg', '2_4_1000166060.mp4'];
+  await DB.prepare("CREATE TABLE IF NOT EXISTS worker_migrations (name TEXT PRIMARY KEY, ran_at TEXT DEFAULT (datetime('now')))").run();
+  await DB.prepare("CREATE TABLE IF NOT EXISTS deleted_rows_backup (id INTEGER PRIMARY KEY AUTOINCREMENT, ref TEXT, tbl TEXT, row_json TEXT, deleted_at TEXT DEFAULT (datetime('now')))").run();
+  const m = await DB.prepare("INSERT OR IGNORE INTO worker_migrations (name) VALUES ('delete_test_request_WRN-261221-07_v1')").run();
+  if (!(m.meta && m.meta.changes)) return;   // already ran (or another instance is running it)
+  const report = { started: new Date().toISOString() };
+  const save = (o) => DB.prepare("INSERT INTO deleted_rows_backup (ref, tbl, row_json) VALUES (?, '_report', ?)").bind(REF, JSON.stringify(o)).run();
+  try {
+    const wc = (await DB.prepare("SELECT * FROM warranty_claims WHERE claim_id = ?").bind(REF).all()).results || [];
+    const dl = (await DB.prepare("SELECT * FROM delhivery_orders WHERE id = 484 AND order_id = ?").bind(FWD).all()).results || [];
+    const dlAll = (await DB.prepare("SELECT id FROM delhivery_orders WHERE order_id = ? OR waybill = ?").bind(FWD, AWB).all()).results || [];
+    const wa = (await DB.prepare("SELECT * FROM sr_wa_log WHERE claim_id = ?").bind(REF).all()).results || [];
+    const ai = (await DB.prepare("SELECT * FROM cc_ai_read WHERE case_id = ?").bind(REF).all()).results || [];
+    report.before = { warranty_claims: wc.length, delhivery_orders: dl.length, delhivery_any: dlAll.length, sr_wa_log: wa.length, cc_ai_read: ai.length };
+    const d = dl[0] || {};
+    const cancelled = /cancel/i.test(String(d.track_stage || '')) || !!d.cancelled_at;
+    if (wc.length !== 1 || dl.length !== 1 || dlAll.length !== 1 || wa.length > 1 || ai.length > 1 || String(d.waybill || '') !== AWB || !cancelled) {
+      report.skipped = 'rows do not match the checked test request - nothing deleted';
+      await save(report); return;
+    }
+    // 1) backup rows
+    const bk = [];
+    for (const [t, rows] of [['warranty_claims', wc], ['delhivery_orders', dl], ['sr_wa_log', wa], ['cc_ai_read', ai]])
+      for (const r of rows) bk.push(DB.prepare("INSERT INTO deleted_rows_backup (ref, tbl, row_json) VALUES (?, ?, ?)").bind(REF, t, JSON.stringify(r)));
+    await DB.batch(bk);
+    // 2) files -> backup folder (moved, so they leave the request folder)
+    report.files = {};
+    for (const f of FILES) report.files[f] = await srMoveFile(env, REF + '/' + f, '_deleted_backup/' + REF + '/' + f);
+    // 3) delete the rows
+    await DB.batch([
+      DB.prepare("DELETE FROM warranty_claims WHERE claim_id = ?").bind(REF),
+      DB.prepare("DELETE FROM delhivery_orders WHERE id = 484 AND order_id = ?").bind(FWD),
+      DB.prepare("DELETE FROM sr_wa_log WHERE claim_id = ?").bind(REF),
+      DB.prepare("DELETE FROM cc_ai_read WHERE case_id = ?").bind(REF)
+    ]);
+    const c = async (sql, ...b) => (await DB.prepare(sql).bind(...b).first('n'));
+    report.after = {
+      warranty_claims: await c("SELECT COUNT(*) n FROM warranty_claims WHERE claim_id = ?", REF),
+      delhivery_orders: await c("SELECT COUNT(*) n FROM delhivery_orders WHERE order_id = ? OR waybill = ?", FWD, AWB),
+      sr_wa_log: await c("SELECT COUNT(*) n FROM sr_wa_log WHERE claim_id = ?", REF),
+      cc_ai_read: await c("SELECT COUNT(*) n FROM cc_ai_read WHERE case_id = ?", REF)
+    };
+    report.left_in_request_folder = (await srListFolder(env, REF).catch(e => ['list failed: ' + e.message])).map(x => x.name || x);
+    report.done = new Date().toISOString();
+    await save(report);
+  } catch (e) {
+    report.error = e.message;
+    await save(report).catch(() => {});
+  }
+}
+
 export default {
   async fetch(request, env, ctx) {
     if (request.method === 'OPTIONS') {
@@ -8414,6 +8478,7 @@ export default {
   // every 15 minutes). Runs checkNewRoEmails() automatically with no
   // page load, no manual trigger, no Claude involvement needed.
   async scheduled(event, env, ctx) {
+    ctx.waitUntil(cleanupTestRequestWRN26122107(env).catch(err => console.error('test request clean-up:', err.message)));   // one-time, 24-Dec-2026
     // Daily Flipkart image refresh — the separate '0 13 * * *' cron
     // (13:00 UTC = 6:30pm IST, see wrangler.toml). That tick runs ONLY this
     // job and returns, so its subrequest budget isn't shared with the
