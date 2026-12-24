@@ -21542,6 +21542,8 @@ async function fbrGetAll(env, path) {
   return out;
 }
 
+// Amazon's report writes some SKUs HTML-escaped ("W&amp;D", "4&quot;")
+const fbrSku = s => String(s || '').replace(/&quot;/g, '"').replace(/&#0?39;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
 const fbrClean = t => String(t || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
 
 // Raw Amazon rows → one record per box. The mirror can hold the same line many
@@ -21549,6 +21551,7 @@ const fbrClean = t => String(t || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
 function fbrBuildBoxes(rows) {
   const uniq = new Map();
   rows.forEach(r => {
+    r.sku = fbrSku(r.sku);
     const raw = r.raw || {};
     const disp = raw.disposition || '';
     const k = [r.removal_order_id, r.sku, r.fnsku, r.tracking_number, disp, r.shipped_quantity, Date.parse(r.shipment_date)].join('|');
@@ -21594,8 +21597,8 @@ async function fbrAmazon(env) {
       { headers: supabaseHeaders(env) }).then(r => r.ok ? r.json() : []).catch(() => [])
   ]);
   const boxes = fbrBuildBoxes(rows);
-  const uc = new Map(map.map(m => [m.seller_sku, m.uniware_sku]));
-  const asin = new Map(inv.map(i => [i.sku, i.asin]));
+  const uc = new Map(map.map(m => [fbrSku(m.seller_sku), m.uniware_sku]));
+  const asin = new Map(inv.map(i => [fbrSku(i.sku), i.asin]));
   const img = new Map(cat.map(c => [c.asin, c.main_image_url]));
   const products = {};
   boxes.forEach(b => b.lines.forEach(l => {
