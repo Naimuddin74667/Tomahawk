@@ -1951,6 +1951,7 @@ let factoryItems = [];
 let generatedLabels = [];
 let ucCache      = {}; // legacy external-source lookup cache — vestigial fallback only, never populated or persisted
 let ucItemMasterSkus   = []; // full list of enabled UC SKUs — live from Supabase (uc_item_types) via Worker ucsku_getList
+let ucListLoading = false; // true while the live UC list is downloading
 let ucItemMasterSyncedAt = null;
 let ucPiecesPerCarton = {}; // { skuCode: qty } — live "Pieces Per Carton" UC custom field, same source
 let ucCategories     = {}; // { skuCode: categoryCode } — live UC category, same source
@@ -2062,6 +2063,7 @@ async function loadBoxCountersFromD1() {
 // D1 copy if Supabase is down). This is the authoritative UC SKU list used
 // for the Warehouse Label "UC SKU" search, not just SKUs already mapped here.
 async function loadUcItemMasterFromD1() {
+  ucListLoading = true;
   try {
     const res = await fetchWithTimeout(`${WORKER}?action=ucsku_getList`, 45000);
     const data = await res.json();
@@ -2072,6 +2074,8 @@ async function loadUcItemMasterFromD1() {
     ucItemMasterSyncedAt = data.updatedAt || null;
   } catch(e) {
     showToast('⚠ Could not load UC Item Master SKU list — ' + e.message, true);
+  } finally {
+    ucListLoading = false;
   }
 }
 
@@ -2097,7 +2101,7 @@ window.onload = async () => {
     // The full UC SKU list (Supabase-backed, slow on a cache miss) loads in
     // the background; the Warehouse Label SKU search refreshes when it lands.
     loadUcItemMasterFromD1().then(function() {
-      try { whPopulateSkuDropdown(); } catch(e) {}
+      try { whPopulateSkuDropdown(); facRefreshOpenLists(); } catch(e) {}
     });
     // If SKU master was still downloading when the overlay cleared, redraw
     // the Mapped SKUs table + SKU search as soon as it arrives.
@@ -2375,12 +2379,12 @@ function renderItemsTable(ctx) {
     const W = 'width:100%;';
     const isFactory = ctx === 'factory';
 
-    // Factory: dropdown of mapped internal SKUs
+    // Factory: searchable list of enabled UC SKUs
     let internalCell;
     if (isFactory) {
       if (it.manualEntry) {
         internalCell = `
-          <input type="text" value="${it.internalSku}" placeholder="Enter internal SKU…"
+          <input type="text" id="fac-manual-${i}" value="${it.internalSku}" placeholder="Enter internal SKU…"
             oninput="factoryItems[${i}].internalSku=this.value;factoryItems[${i}].qty=factoryItems[${i}].boxes*factoryItems[${i}].qtyPerBox||0"
             style="${W}">
           <div style="font-size:13.2px;color:var(--text2);margin-top:2px;">
@@ -2400,7 +2404,7 @@ function renderItemsTable(ctx) {
               onchange="factorySkuSelected(${i},this.value)"
               onkeydown="if(event.key==='Enter'){event.preventDefault();factorySkuSelected(${i},this.value);}else if(event.key==='Escape'){this.style.display='none';}"
               onblur="facHideListSoon(${i})"
-              style="width:100%;margin-top:4px;background:var(--surface2);border:1px solid var(--accent);border-radius:6px;color:var(--text);font-family:var(--mono);font-size:14px;padding:4px;display:none;">
+              style="position:relative;z-index:20;width:max-content;min-width:100%;max-width:min(560px,82vw);margin-top:4px;background:var(--surface2);border:1px solid var(--accent);border-radius:6px;color:var(--text);font-family:var(--mono);font-size:14px;padding:4px;display:none;">
             </select>
           </div>
           ${!it.internalSku?`<div style="font-size:13.2px;color:var(--accent2);margin-top:2px;">⚠ select or add manually</div>`:''}`;
@@ -2435,7 +2439,7 @@ function renderItemsTable(ctx) {
 
     return `<tr>
       ${!isFactory ? `<td style="color:var(--text2);text-align:center;">${i+1}</td>` : ''}
-      <td>${internalCell}</td>
+      <td${isFactory ? ' style="overflow:visible;"' : ''}>${internalCell}</td>
       <td><input type="text" value="${it.ucSku}" ${isFactory?`oninput="getItems('${ctx}')[${i}].ucSku=this.value"`:
         `readonly style="${W}background:var(--surface);cursor:default;color:var(--text2);" title="UC SKU from gate pass — not editable"`} style="${W}"></td>
       <td>${categoryCell}</td>
@@ -2456,22 +2460,29 @@ function renderItemsTable(ctx) {
 
 // ── ITEM FIELD INTERACTIONS ────────────────────────────────────────────
 // ── Factory row SKU search (type-to-filter list under the input) ──
+// Source: enabled UC SKUs (live, ucItemMasterSkus). Mapped ones show their
+// internal SKU and come first; the rest are marked "not mapped". Until the live
+// list lands (or if it fails) only the mapped SKUs are shown.
 function facSkuMatches(query) {
   const q = (query || '').trim().toLowerCase();
-  const seen = new Set(), all = [];
-  skuMap.forEach(function(m) {
-    if (!m.internalSku || seen.has(m.internalSku)) return;
-    seen.add(m.internalSku);
-    all.push({ val: m.internalSku, label: m.internalSku + (m.category ? '  ·  ' + m.category : '') });
+  const byUc = new Map(skuMap.map(function(m) { return [m.ucSku, m]; }));
+  const ucList = ucItemMasterSkus.length ? ucItemMasterSkus : skuMap.map(function(m) { return m.ucSku; });
+  const mapped = [], rest = [];
+  ucList.forEach(function(uc) {
+    if (!uc) return;
+    const m = byUc.get(uc);
+    const internal = (m && m.internalSku) || '';
+    const cat = (m && m.category) || ucCategories[uc] || '';
+    const label = (internal ? internal + (internal !== uc ? '  ·  ' + uc : '') : uc + '  (not mapped)') + (cat ? '  ·  ' + cat : '');
+    (internal ? mapped : rest).push({ val: uc, internal: internal.toLowerCase(), uc: uc.toLowerCase(), label: label });
   });
-  // Keep skuMap order when not searching (same order as the old dropdown)
+  const all = mapped.concat(rest);
   if (!q) return all;
   // Starts-with matches first, then "contains" matches
   const starts = [], contains = [];
   all.forEach(function(x) {
-    const v = x.val.toLowerCase();
-    if (v.startsWith(q)) starts.push(x);
-    else if (v.includes(q) || x.label.toLowerCase().includes(q)) contains.push(x);
+    if (x.internal.startsWith(q) || x.uc.startsWith(q)) starts.push(x);
+    else if (x.label.toLowerCase().includes(q)) contains.push(x);
   });
   return starts.concat(contains);
 }
@@ -2480,9 +2491,17 @@ function facFilterSkuList(i, query) {
   if (!sel) return;
   const matches = facSkuMatches(query);
   sel.innerHTML = matches.map(function(x) {
-    return '<option value="' + x.val.replace(/"/g, '&quot;') + '">' + x.label.replace(/</g, '&lt;') + '</option>';
-  }).join('') + '<option value="__manual__">+ Add manually…</option>';
+    return '<option value="' + x.val.replace(/&/g, '&amp;').replace(/"/g, '&quot;') + '">' + x.label.replace(/&/g, '&amp;').replace(/</g, '&lt;') + '</option>';
+  }).join('') + (ucListLoading ? '<option value="" disabled>Loading UC SKUs…</option>' : '') + '<option value="__manual__">+ Add manually…</option>';
   sel.style.display = 'block';
+}
+// The live UC list landed — refresh any search list that is open right now
+function facRefreshOpenLists() {
+  factoryItems.forEach(function(it, i) {
+    const sel = document.getElementById('fac-sku-list-' + i);
+    const inp = document.getElementById('fac-sku-search-' + i);
+    if (sel && inp && sel.style.display !== 'none') facFilterSkuList(i, inp.value === it.internalSku ? '' : inp.value);
+  });
 }
 function facSkuSearchKey(e, i) {
   const sel = document.getElementById('fac-sku-list-' + i);
@@ -2503,28 +2522,31 @@ function facHideListSoon(i) {
   }, 150);
 }
 
-function factorySkuSelected(i, internalSku) {
+// val = UC SKU picked from the list, or '__manual__'
+function factorySkuSelected(i, val) {
+  if (!val) return;   // the "Loading…" line
   const it = factoryItems[i];
-  if (internalSku === '__manual__') {
+  if (val === '__manual__') {
     // Manual entry — clear auto-filled fields, keep editable
     it.internalSku = ''; it.ucSku = ''; it.category = '';
     it.qtyPerBox = 0; it.pcsPerCarton = 0; it.imageUrl = '';
     it.manualEntry = true;
   } else {
-    it.manualEntry = false;
-    it.internalSku = internalSku;
-    const map = skuMap.find(m => m.internalSku === internalSku);
-    if (map) {
-      it.ucSku = map.ucSku;
-      it.category = map.category || '';
-      it.qtyPerBox = map.pcsPerCarton || 0;
-      it.pcsPerCarton = map.pcsPerCarton || 0;
-      it.imageUrl = (map.imageUrl && map.imageUrl.length > 5) ? map.imageUrl : (ucCache[map.ucSku]?.imageUrl || UC_IMAGE_MAP[map.ucSku] || '');
-    }
+    const map = skuMap.find(m => m.ucSku === val);
+    const ppc = map ? map.pcsPerCarton : ucPiecesPerCarton[val];
+    it.ucSku = val;
+    it.internalSku = map?.internalSku || '';
+    it.manualEntry = !it.internalSku;   // not mapped yet — internal SKU is typed by hand
+    it.category = map?.category || ucCategories[val] || '';
+    addCategoryIfNew(it.category);
+    it.qtyPerBox = ppc || 0;
+    it.pcsPerCarton = ppc || 0;
+    it.imageUrl = (map?.imageUrl && map.imageUrl.length > 5) ? map.imageUrl : (ucCache[val]?.imageUrl || UC_IMAGE_MAP[val] || '');
   }
   // Recalc total qty
-  if (it.boxes && it.qtyPerBox) it.qty = it.boxes * it.qtyPerBox;
+  it.qty = (it.boxes || 0) * (it.qtyPerBox || 0);
   renderItemsTable('factory');
+  if (it.manualEntry) document.getElementById('fac-manual-' + i)?.focus();
 }
 
 function itemFieldChanged(ctx, i, field, val) {
