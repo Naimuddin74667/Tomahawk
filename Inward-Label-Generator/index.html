@@ -2019,23 +2019,42 @@ async function loadSkuMasterFromD1() {
       if (r.image_url) gpImageCache[r.uc_sku] = r.image_url;
       if (r.category && r.category !== 'Default' && !categories.includes(r.category)) categories.push(r.category);
     });
-    if (light) bwLoadPromise = loadBwImagesFromD1();
+    if (light) bwLoadPromise = loadBwImagesFromD1(rows.filter(function(r) { return r.has_bw; }).map(function(r) { return r.uc_sku; }));
   } catch(e) {
     showToast('⚠ Could not load SKU data from server — ' + e.message, true);
   }
 }
 
 // Step 2 — fills bwStore with the real B&W images, then redraws the table.
-async function loadBwImagesFromD1() {
-  try {
-    const res = await fetchWithTimeout(`${WORKER}?action=sm_getBw`, 180000);
+// Loaded in parts of BW_PART images, 2 parts at a time: all together they are
+// over the database's 50 MB answer limit. `skus` = every SKU that has a B&W
+// image, in the server's uc_sku order (each part starts after the one before it).
+const BW_PART = 8;
+async function loadBwImagesFromD1(skus) {
+  const starts = [];
+  for (let i = 0; i < skus.length; i += BW_PART) starts.push(i ? skus[i - 1] : '');
+  async function loadPart(after) {
+    const res = await fetchWithTimeout(`${WORKER}?action=sm_getBw&limit=${BW_PART}&after=${encodeURIComponent(after)}`, 60000);
     const data = await res.json();
     if (!data.ok) throw new Error(data.error || 'Load failed');
     (data.rows || []).forEach(function(r) {
-      bwStore[r.uc_sku] = { bwImageUrl: r.bw_image_url, bwSourceUrl: r.bw_source_url || '' };
+      // Only fill what is still waiting — never undo an image changed or removed meanwhile
+      if ((bwStore[r.uc_sku] || {}).pending) bwStore[r.uc_sku] = { bwImageUrl: r.bw_image_url, bwSourceUrl: r.bw_source_url || '' };
     });
+  }
+  let lastErr = null;
+  async function runParts() {
+    while (starts.length) {
+      const after = starts.shift();
+      try { await loadPart(after); }
+      catch(e) { try { await loadPart(after); } catch(e2) { lastErr = e2; } }   // one retry
+    }
+  }
+  try {
+    await Promise.all([runParts(), runParts()]);
+    if (lastErr) throw lastErr;
   } catch(e) {
-    showToast('⚠ Could not load B&W images — ' + e.message, true);
+    showToast('⚠ Could not load some B&W images — ' + e.message, true);
   } finally {
     // Anything still pending failed to load — drop the flag so it behaves as before
     Object.keys(bwStore).forEach(function(k) { if (bwStore[k].pending) delete bwStore[k]; });

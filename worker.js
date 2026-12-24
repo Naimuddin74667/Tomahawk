@@ -5144,8 +5144,15 @@ export default {
         // ── SKU MASTER B&W images only — loaded in the background ──────
         if (action === 'sm_getBw') {
           await ensureSkuMasterTable(env.DB);
-          const rows = await env.DB.prepare(`SELECT uc_sku, bw_image_url, bw_source_url FROM sku_master
-            WHERE bw_image_url IS NOT NULL AND bw_image_url <> ''`).all();
+          // Read in parts: ?after=<uc_sku>&limit=<n>. All images together are over
+          // D1's 50 MB answer limit (24-Dec-2026). One image is up to ~1 MB; keep parts small (Worker memory).
+          const bwQs = new URL(request.url).searchParams;
+          const bwLimit = parseInt(bwQs.get('limit'), 10);
+          const bwSql = `SELECT uc_sku, bw_image_url, bw_source_url FROM sku_master
+            WHERE bw_image_url IS NOT NULL AND bw_image_url <> ''`;
+          const rows = bwLimit > 0
+            ? await env.DB.prepare(bwSql + ' AND uc_sku > ? ORDER BY uc_sku ASC LIMIT ?').bind(bwQs.get('after') || '', Math.min(bwLimit, 10)).all()
+            : await env.DB.prepare(bwSql).all();
           return json({ ok: true, rows: rows.results || [] });
         }
 
