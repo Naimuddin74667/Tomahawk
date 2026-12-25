@@ -326,6 +326,11 @@ main{padding:12px 16px 32px}.cards{grid-template-columns:1fr 1fr}.scan input,.sc
 @media(min-width:1201px) and (max-width:1600px){.r.dn>:nth-child(3){display:none}.r.dn{grid-template-columns:123px 90px 1fr .8fr 56px 126px minmax(300px,3fr) 146px 96px}}
 @media(min-width:901px) and (max-width:1200px){.r.dn>:nth-child(3),.r.dn>:nth-child(5){display:none}.r.dn{grid-template-columns:123px .9fr .9fr 50px 122px minmax(200px,3fr) 140px 74px}}
 @media(min-width:901px) and (max-width:1000px){.r.dn>:nth-child(4){display:none}.r.dn{grid-template-columns:123px 80px 50px 122px minmax(180px,1fr) 140px 74px}}
+.bins.two{grid-template-columns:repeat(2,minmax(0,1fr))}.bins.two .c{display:flex;flex-direction:row;justify-content:flex-start;align-items:center;height:auto;gap:10px;padding:6px 14px;min-height:0}.bins.two .c>.i{position:static;width:24px;height:24px}.bins.two [data-h=ok]>.i{color:var(--ok-t)}.bins.two [data-h=hold]>.i{color:var(--bad-t)}.bins.two .c b{font-size:19px;margin:0;line-height:1.2;order:0}.bins.two .c span{font-size:14px;margin:0;order:0}
+@media(min-width:901px){.r.dn.hd{grid-template-columns:1.2fr .85fr .7fr 1fr .8fr .5fr minmax(126px,.9fr) minmax(230px,2.1fr) minmax(150px,1fr) 214px}}
+@media(min-width:1201px) and (max-width:1600px){.r.dn.hd{grid-template-columns:123px 90px 1fr .8fr 56px 126px minmax(250px,3fr) 160px 200px}}
+@media(min-width:901px) and (max-width:1200px){.r.dn.hd>:nth-child(4){display:none}.r.dn.hd{grid-template-columns:123px 80px 50px 122px minmax(170px,1fr) 150px 156px}.r.dn.hd .btn .i{display:none}}
+@media(min-width:901px) and (max-width:1000px){.r.dn.hd>:nth-child(2){display:none}.r.dn.hd{grid-template-columns:123px 50px 122px minmax(150px,1fr) 150px 156px}}
 @media(max-width:900px){#bx .it .res:has(div){grid-column:1/-1!important}}
 /* Small PC and laptop screens: the same page, tighter, so nothing important needs a scroll */
 @media(min-width:901px) and (max-height:760px){
@@ -398,7 +403,7 @@ const $ = i => document.getElementById(i);
 const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const sess = () => { try { return JSON.parse(localStorage.getItem(SK) || 'null'); } catch (e) { return null; } };
 const hub = () => { location.href = '../index.html'; };
-let D = null, tab = 'scan', bin = 'wrong', find = '', kind = '', page = 0, open = null, canEdit = false, busy = false, ucLoaded = false, tt, pt;
+let D = null, tab = 'scan', bin = 'wrong', grp = 'ok', find = '', kind = '', page = 0, open = null, canEdit = false, busy = false, ucLoaded = false, tt, pt;
 
 const ic = (k, c) => `<svg class="i ${c || ''}" aria-hidden="true"><use href="#i-${k}"/></svg>`;
 // Result tag with its symbol
@@ -446,7 +451,7 @@ async function load(first) {
 }
 // Short pieces: found extra in another box (D.found), still waiting for more boxes (D.wait), or to claim (stay in D.tasks)
 function pairUp() {
-  D.match = D.match || { short: {}, extra: [] }; D.found = []; D.wait = [];
+  D.match = D.match || { short: {}, extra: [] }; D.match.hold = D.match.hold || []; D.found = []; D.wait = [];
   D.tasks = D.tasks.flatMap(t => {
     const s = t.kind === 'missing' && t.status === 'todo' && D.match.short[t.id]; if (!s) return [t];
     s.found.forEach(f => D.found.push({ ...t, box: f[0], qty: f[1] }));
@@ -482,13 +487,14 @@ const isRet = b => b.place === 'prob' && /return/i.test(b.status), isLate = b =>
 const inBin = t => t.kind !== 'good' && t.status !== 'putaway' && t.status !== 'po';
 const done = t => D.done.filter(b => (b.state === 'received' && D.left.has(b.tracking)) === (t === 'insp'));
 const qty = l => l.reduce((a, t) => a + t.qty, 0);
-const toShelf = t => (D.left.get(t) || []).filter(k => k.status !== 'po');   // ready for a PO
+const held = t => D.match.hold.includes(t);   // something is still open and nobody approved it
+const toShelf = t => held(t) ? [] : (D.left.get(t) || []).filter(k => k.status !== 'po');   // ready for a PO
 function cards() {
   const w = at('way'), c = at('count'), i = done('insp'), d = done('done').filter(b => b.state === 'received'), tr = D.tasks.filter(inBin), bad = w.filter(b => b.place === 'prob').length;
   const x = [
     ['way', 'Upcoming', w.length, n(pcs(w)) + ' pcs' + (bad ? ', ' + n(bad) + ' late or returned' : ''), 'truck'],
     ['count', 'Delivered', c.length + D.waiting.length, 'Not checked yet, ' + n(pcs(c)) + ' pcs', 'gate'],
-    ['insp', 'Inspection Done', i.length, i.length ? n(i.reduce((a, b) => a + qty(toShelf(b.tracking)), 0)) + ' pcs ready for PO' : 'Checked boxes come here', 'find'],
+    ['insp', 'Inspection Done', i.length, i.length ? n(i.reduce((a, b) => a + qty(toShelf(b.tracking)), 0)) + ' pcs ready for PO' + (i.some(b => held(b.tracking)) ? ', ' + n(i.filter(b => held(b.tracking)).length) + ' on hold' : '') : 'Checked boxes come here', 'find'],
     ['done', 'Putaway Done', d.length, 'Finished boxes', 'put'],
     ['trash', 'Claim Needed', qty(tr), 'pcs, wrong, damaged, missing', 'rupee']];
   $('cards').innerHTML = `<button class="c" data-t="scan" aria-pressed="${tab === 'scan'}"><span>Scan</span><svg viewBox="0 0 32 28" fill="currentColor" aria-hidden="true"><path d="M1 4h3v20H1zM6 4h2v20H6zM11 4h4v20h-4zM17 4h2v20h-2zM21 4h3v20h-3zM26 4h1.5v20H26zM29 4h2v20h-2z"/></svg><small>Scan returns</small></button>` + x.map(k => `<button class="c" data-t="${k[0]}" aria-pressed="${tab === k[0]}"><span>${k[1]}</span><b>${n(k[2])}</b><small>${k[3]}</small>${ic(k[4])}</button>`).join('');
@@ -499,14 +505,20 @@ function row(b) {
   const prob = b.place === 'prob', st = b.arrived ? 'At our gate' : prob && !/return/i.test(b.status) ? (b.status || 'No update') + ', late' : b.status || 'Shipped';
   return `<div class="r"><b>${esc(num(b))}</b><span>${esc(b.order)}</span><span>${esc(b.carrier)}</span><span>${tab === 'count' ? '<i class="l">Delivered </i>' + (b.dlv ? day(b.dlv) : b.arrived ? when(b.arrived.at) : '') : '<i class="l">Shipped </i>' + day(b.date)}</span><span>${new Set(b.lines.map(l => l.sku)).size}<i class="l"> SKU</i></span><span>${n(b.pcs)}<i class="l"> pcs</i></span><span>${boxType(b)}</span><span><span class="p ${prob ? 'b' : b.status === 'Delivered' || b.arrived ? 'g' : ''}">${esc(st)}</span></span><div class="acts">${canEdit && b.place !== 'way' ? `<button class="btn" data-x="close" data-b="${esc(b.t)}">${ic('boxx')}Close</button>` : ''}<button class="btn" data-x="open" data-b="${esc(b.t)}">${canEdit ? ic('boxok') + 'Receive' : ic('eye') + 'View'}</button></div></div>`;
 }
+// Why a box is on hold, the first thing to do about it
+function why(t) {
+  const k = D.tasks.filter(x => x.tracking === t && x.status === 'todo' && x.kind !== 'good'), q = x => qty(k.filter(y => y.kind === x));
+  return q('damaged') ? n(q('damaged')) + ' damaged, decide' : q('wrong') ? n(q('wrong')) + ' wrong item, decide' : q('missing') ? n(q('missing')) + ' short, claim it' : D.extra.some(e => e.t === t && !e.wait) ? 'Extra, check it' : 'Wait for other box';
+}
 function doneRow(b) {
   const bits = [], left = tab === 'insp' && D.left.get(b.tracking), up = left ? qty(toShelf(b.tracking)) : 0;
   if (b.state === 'closed') bits.push('<span class="p">Closed: ' + esc(b.note) + '</span>');
   else if (left) {   // only the next step; short, extra and matched pieces have their own column
     if (up) bits.push(`<span class="p">${ic('shelf')}Create PO, ${n(up)} pcs</span>`);
+    if (held(b.tracking)) { const y = why(b.tracking); bits.push(`<span class="p ${y[0] === 'W' ? '' : 'b'}">${ic('hold')}${y}</span>`); }
     [...new Set(left.filter(k => k.status === 'po').map(k => k.po_no))].forEach(k => bits.push(`<span class="p g">${ic('clock')}On PO ${esc(k)}</span>`));
   } else { if (b.damaged) bits.push(tag('b', b.damaged + ' damaged')); if (b.wrong) bits.push(tag('b', b.wrong + ' wrong')); if (!bits.length) bits.push(tag('g', b.missing || b.extra ? 'Finished' : 'All good')); }
-  return `<div class="r dn"><b>${esc(b.tracking.replace(/-/g, ', '))}</b><span>${esc(b.order_id)}</span><span>${esc(b.carrier)}</span><span>${when(b.done_at)}</span><span>${esc(b.done_by)}</span><span>${b.state === 'closed' ? '' : n(b.good + b.damaged + b.wrong) + '/'}${n(b.expected)}<i class="l"> pcs</i></span><span>${boxType(b)}</span><span>${bits.join(' ')}</span><div class="se">${b.state === 'closed' ? '' : pairs(b.tracking, b.missing, b.extra)}</div><div class="acts"><button class="btn" data-x="saved" data-b="${esc(b.tracking)}">${ic('eye')}View</button></div></div>`;
+  return `<div class="r dn${tab === 'insp' && (grp === 'hold' || find) ? ' hd' : ''}"><b>${esc(b.tracking.replace(/-/g, ', '))}</b><span>${esc(b.order_id)}</span><span>${esc(b.carrier)}</span><span>${when(b.done_at)}</span><span>${esc(b.done_by)}</span><span>${b.state === 'closed' ? '' : n(b.good + b.damaged + b.wrong) + '/'}${n(b.expected)}<i class="l"> pcs</i></span><span>${boxType(b)}</span><span>${bits.join(' ')}</span><div class="se">${b.state === 'closed' ? '' : pairs(b.tracking, b.missing, b.extra)}</div><div class="acts"><button class="btn" data-x="saved" data-b="${esc(b.tracking)}">${ic('eye')}View</button>${canEdit && left && held(b.tracking) ? `<button class="btn y" data-x="okay" data-b="${esc(b.tracking)}">${ic('ok')}Approve</button>` : ''}</div></div>`;
 }
 // One E3 PO made here, until its putaway is found in Unicommerce
 function poRow(p) {
@@ -535,14 +547,15 @@ function list() {
   if (tab === 'trash') return trash();
   const mine = tab === 'done' || tab === 'insp';
   const up = tab === 'insp' ? qty(D.tasks.filter(t => toShelf(t.tracking).includes(t))) : 0;
-  const T = { way: ['Upcoming', 'coming to us. Late = not delivered after ' + D.lateDays + ' days'], count: ['Delivered', 'reached us from ' + day(D.start) + ', not checked yet'], insp: ['Inspection Done', up ? canEdit ? '<b>Next step: press Create PO.</b> It takes all ' + n(up) + ' good pieces, you can untick any.' : n(up) + ' good pieces are waiting for Create PO' : 'good pieces wait here until their PO is put away'], done: ['Putaway Done', 'finished or closed boxes'] }[tab];
-  const found = (mine ? done(tab) : at(tab).sort((a, b) => !!b.arrived - !!a.arrived || (tab === 'count' ? String(b.dlv).localeCompare(String(a.dlv)) : 0))).filter(b => mine ? !find || (b.tracking + ' ' + b.order_id).toLowerCase().includes(find.toLowerCase()) : hit(b, find));
+  const T = { way: ['Upcoming', 'coming to us. Late = not delivered after ' + D.lateDays + ' days'], count: ['Delivered', 'reached us from ' + day(D.start) + ', not checked yet'], insp: ['Inspection Done', grp === 'hold' && !find ? '<b>Something is not matched yet.</b> A box goes to Clear when it is solved, or press Approve.' : up ? canEdit ? '<b>Next step: press Create PO.</b> It takes all ' + n(up) + ' good pieces, you can untick any.' : n(up) + ' good pieces are waiting for Create PO' : 'good pieces wait here until their PO is put away'], done: ['Putaway Done', 'finished or closed boxes'] }[tab];
+  const found = (mine ? done(tab) : at(tab).sort((a, b) => !!b.arrived - !!a.arrived || (tab === 'count' ? String(b.dlv).localeCompare(String(a.dlv)) : 0))).filter(b => mine ? !find || (b.tracking + ' ' + b.order_id).toLowerCase().includes(find.toLowerCase()) : hit(b, find)).filter(b => tab !== 'insp' || find || held(b.tracking) === (grp === 'hold'));
   const all = found.filter(b => isKind(b, kind));
   const wait = tab === 'count' && !kind ? D.waiting.filter(w => !find || w.tracking.includes(find.toUpperCase())) : [];
   const F = `<div class="chips">${[['', 'All'], ['g', 'Sellable', 'cart'], ['b', 'Non sellable', 'nocart']].concat(tab === 'way' ? [['late', 'Late', 'clock'], ['ret', 'Returned', 'undo']] : []).map(k => `<button class="chip" data-k="${k[0]}" aria-pressed="${kind === k[0]}">${k[2] ? ic(k[2], k[0] === 'g' ? 'ig' : 'id') : ''}${k[1]} (${n(found.filter(b => isKind(b, k[0])).length + (k[0] ? 0 : tab === 'count' ? D.waiting.filter(w => !find || w.tracking.includes(find.toUpperCase())).length : 0))})</button>`).join('')}</div>`;
-  $('v').innerHTML = `<div class="ph1 ls"><h2>${T[0]}</h2><small>${find ? 'search: ' + esc(find) + ', ' + n(all.length + wait.length) + ' found' : T[1]}</small>${F}<div class="sp">${find ? '<button class="btn" data-x="clear">Clear search</button>' : ''}${canEdit && up ? `<button class="btn y" data-x="plan">${ic('shelf')}Create PO (${n(up)} pcs)</button>` : ''}${canEdit && all.length > 1 && (tab === 'count' || kind === 'late' || kind === 'ret') ? `<button class="btn" data-x="closeall">${ic('boxx')}Close all ${n(Math.min(300, all.length))}</button>` : ''}</div></div>`
+  $('v').innerHTML = `<div class="ph1 ls"><h2>${T[0]}</h2><small>${find ? 'search: ' + esc(find) + ', ' + n(all.length + wait.length) + ' found' : T[1]}</small>${F}<div class="sp">${find ? '<button class="btn" data-x="clear">Clear search</button>' : ''}${canEdit && up && (grp === 'ok' || find) ? `<button class="btn y" data-x="plan">${ic('shelf')}Create PO (${n(up)} pcs)</button>` : ''}${canEdit && all.length > 1 && (tab === 'count' || kind === 'late' || kind === 'ret') ? `<button class="btn" data-x="closeall">${ic('boxx')}Close all ${n(Math.min(300, all.length))}</button>` : ''}</div></div>`
+    + (tab === 'insp' && !find ? '<div class="bins two">' + [['ok', 'Clear, ready for PO', 'ok'], ['hold', 'On hold', 'hold']].map(k => `<button class="c" data-h="${k[0]}" aria-pressed="${grp === k[0]}">${ic(k[2])}<b>${n(done('insp').filter(b => held(b.tracking) === (k[0] === 'hold')).length)}</b><span>${k[1]}</span></button>`).join('') + '</div>' : '')
     + (tab === 'insp' && D.pos.length ? '<div class="pos">' + D.pos.map(poRow).join('') + '</div>' : '')
-    + (all.length || wait.length ? rows(wait.map(w => `<div class="r"><b>${esc(w.tracking)}</b><span>No data yet</span><span></span><span>${when(w.arrived_at)}</span><span></span><span></span><span></span><span><span class="p">${ic('hold')}Keep aside</span></span><div class="acts">${canEdit ? `<button class="btn" data-x="undo" data-b="${esc(w.tracking)}">${ic('bin')}Remove</button>` : ''}</div></div>`).concat(all.map(mine ? doneRow : row)), mine ? HEAD.replace('r h', 'r h dn').replace('Shipped', 'Checked').replace('SKUs', 'By').replace('Status', (tab === 'insp' ? 'Next step' : 'Result') + '</span><span class="se">Short / Extra') : tab === 'count' ? HEAD.replace('Shipped', 'Delivered') : HEAD) : '<div class="empty">' + (tab === 'insp' ? 'Nothing waiting. Scan and check a box, it comes here.' : 'No boxes here.') + '</div>');
+    + (all.length || wait.length ? rows(wait.map(w => `<div class="r"><b>${esc(w.tracking)}</b><span>No data yet</span><span></span><span>${when(w.arrived_at)}</span><span></span><span></span><span></span><span><span class="p">${ic('hold')}Keep aside</span></span><div class="acts">${canEdit ? `<button class="btn" data-x="undo" data-b="${esc(w.tracking)}">${ic('bin')}Remove</button>` : ''}</div></div>`).concat(all.map(mine ? doneRow : row)), mine ? HEAD.replace('r h', 'r h dn' + (tab === 'insp' && (grp === 'hold' || find) ? ' hd' : '')).replace('Shipped', 'Checked').replace('SKUs', 'By').replace('Status', (tab === 'insp' ? 'Next step' : 'Result') + '</span><span class="se">Short / Extra') : tab === 'count' ? HEAD.replace('Shipped', 'Delivered') : HEAD) : '<div class="empty">' + (tab === 'insp' ? (grp === 'hold' ? 'No box is on hold.' : 'No clear box waiting. Scan and check a box, it comes here.') : 'No boxes here.') + '</div>');
 }
 const pic = u => u ? `<img class="pic" alt="" loading="lazy" src="${esc(u)}">` : '<div class="pic">No photo</div>';
 
@@ -558,7 +571,7 @@ const ACT = {
 const amz = (uc, sku) => uc && uc !== sku ? 'Amazon SKU ' + esc(sku) : '';
 const ord = t => { const b = D.done.find(x => x.tracking === t); return b && b.order_id ? ', order ' + esc(b.order_id) : ''; };   // needed for the claim
 function piece(t) {
-  const a = t.wait ? [['found', 'Found it']] : t.status === 'todo' ? ACT.todo[t.kind] : ACT[t.status], uc = t.kind === 'wrong' && t.status === 'todo', name = (uc && (D.products[t.sku] || {}).uc) || t.uc_sku;
+  const a = t.kind === 'good' && held(t.tracking) ? [] : t.wait ? [['found', 'Found it']] : t.status === 'todo' ? ACT.todo[t.kind] : ACT[t.status], uc = t.kind === 'wrong' && t.status === 'todo', name = (uc && (D.products[t.sku] || {}).uc) || t.uc_sku;
   return `<div class="it n" data-id="${t.id}">${pic(t.img)}<div class="nm"><div class="sku">${esc(name || t.sku)}</div><div class="sub">${uc ? 'Expected this SKU, another item came. ' : name || t.kind === 'wrong' ? '' : '<span class="p b">No UC SKU linked</span> '}Box ${esc(t.tracking.replace(/-/g, ', '))}${ord(t.tracking)}${amz(name, t.sku) ? '. ' + amz(name, t.sku) : ''}</div></div><div class="st${t.wait ? ' w' : ''}">${t.wait ? `<span class="p">${ic('clock')}${n(t.qty)} short, waiting</span>` : tag(t.kind === 'good' ? 'g' : 'b', n(t.qty) + ' ' + LAB[t.kind])} <span class="sub">${t.wait ? waits(t.wait) + ', till ' + day(t.wait.until) + '. ' : ''}${esc([t.status === 'po' ? 'On PO ' + t.po_no : t.kind === 'good' || t.status === 'todo' ? '' : STEP[t.status], t.note, t.decided_by && t.status !== 'todo' ? t.decided_by + ', ' + when(t.decided_at) : ''].filter(Boolean).join('. '))}</span></div>${canEdit ? `<div class="act">${uc ? '<input class="q uc" list="ucs" placeholder="Correct UC SKU" aria-label="Correct UC SKU">' : ''}${t.qty > 1 && a.length ? `<label class="sub">Pieces <input class="q k" inputmode="numeric" value="${t.qty}" aria-label="Pieces"></label>` : ''}${a.map((x, i) => `<button class="btn ${i || t.wait || t.kind === 'good' ? '' : 'y'}" data-to="${x[0]}">${ic(TO[x[0]])}${x[1]}</button>`).join('')}</div>` : ''}</div>`;
 }
 const waits = w => n(w.boxes) + (w.boxes > 1 ? ' boxes' : ' box') + ' of this order not checked yet';
@@ -668,10 +681,10 @@ async function saved(t) {
   $('bv').innerHTML = '<div class="ph1"><h2>Box ' + esc(t.replace(/-/g, ', ')) + '</h2></div><div class="empty"><div class="sk"></div></div>'; pop();
   try {
     const d = await api('fbrGet', null, '&t=' + encodeURIComponent(t)), b = d.box, left = D.left.get(t) || []; if (!open || open.t !== t) return;
-    $('bv').innerHTML = `<div class="ph1"><h2>Box ${esc(t.replace(/-/g, ', '))}</h2><small>Order ${esc(b.order_id)}, ${esc(b.carrier)}, ${b.state === 'closed' ? 'closed' : 'counted'} by ${esc(b.done_by)}, ${when(b.done_at)}${b.note ? '. ' + (b.state === 'closed' ? 'Reason: ' : 'Note: ') + esc(b.note) : ''}</small>${type(b.lines)}${X}</div>`
+    $('bv').innerHTML = `<div class="ph1"><h2>Box ${esc(t.replace(/-/g, ', '))}</h2><small>Order ${esc(b.order_id)}, ${esc(b.carrier)}, ${b.state === 'closed' ? 'closed' : 'counted'} by ${esc(b.done_by)}, ${when(b.done_at)}${m && m.ok_by ? '. Approved by ' + esc(m.ok_by) + ', ' + when(m.ok_at) : ''}${b.note ? '. ' + (b.state === 'closed' ? 'Reason: ' : 'Note: ') + esc(b.note) : ''}</small>${type(b.lines)}${X}</div>`
       + (b.lines.length ? HD + groups(b.lines, l => `<div class="it">${pic(l.img)}<div class="nm"><div class="sku">${esc(l.uc || l.sku)}</div>${l.uc ? amz(l.uc, l.sku) && `<div class="sub">${amz(l.uc, l.sku)}</div>` : '<div class="sub">No UC SKU linked</div>'}<div class="sub">FNSKU ${esc(l.fnsku)}${l.disp ? ', Amazon: ' + esc(l.disp) : ''}</div></div><div class="ex"><i class="l">Expected</i><span class="exp">${l.qty}</span></div>${[l.good, l.damaged, l.wrong, l.missing].map((x, j) => `<div><i class="l">${COL[j][0]}</i><span class="exp">${ic(COL[j][1], COL[j][2])} ${x}</span></div>`).join('')}<div class="res">${pairs(t, l.missing, l.extra, l.sku) || tag('g', 'Qty matches')}</div><span></span></div>`) : '<div class="empty">Closed without counting.</div>')
-      + (left.length ? `<div class="grp">${toShelf(t).length ? 'Next step: Create PO' : 'On PO, put it away in Uniware'}<small>${n(qty(left))} pcs</small></div>` + left.map(piece).join('') : '')
-      + `<div id="ph">${photosHtml(d.photos)}</div><div class="foot bar"><p></p><button class="btn" data-x="back">${ic('back')}Back</button>${canEdit && m ? `<button class="btn" data-x="undo" data-b="${esc(t)}">${ic('undo')}${b.state === 'closed' ? 'Open again' : 'Count again'}</button>` : ''}${canEdit && b.state === 'received' && b.hand ? `<button class="btn" data-x="unput" data-b="${esc(t)}">${ic('undo')}Undo putaway</button>` : ''}${canEdit && toShelf(t).length ? `<button class="btn y" data-x="plan">${ic('shelf')}Go to Create PO</button>` : ''}</div>`;
+      + (left.length ? `<div class="grp">${held(t) ? 'On hold: ' + why(t) + '. Or press Approve' : toShelf(t).length ? 'Next step: Create PO' : 'On PO, put it away in Uniware'}<small>${n(qty(left))} pcs</small></div>` + left.map(piece).join('') : '')
+      + `<div id="ph">${photosHtml(d.photos)}</div><div class="foot bar"><p></p><button class="btn" data-x="back">${ic('back')}Back</button>${canEdit && m ? `<button class="btn" data-x="undo" data-b="${esc(t)}">${ic('undo')}${b.state === 'closed' ? 'Open again' : 'Count again'}</button>` : ''}${canEdit && b.state === 'received' && b.hand ? `<button class="btn" data-x="unput" data-b="${esc(t)}">${ic('undo')}Undo putaway</button>` : ''}${canEdit && m && m.ok_by && toShelf(t).length ? `<button class="btn" data-x="unokay" data-b="${esc(t)}">${ic('undo')}Undo approval</button>` : ''}${canEdit && left.length && held(t) ? `<button class="btn y" data-x="okay" data-b="${esc(t)}">${ic('ok')}Approve</button>` : ''}${canEdit && toShelf(t).length ? `<button class="btn y" data-x="plan">${ic('shelf')}Go to Create PO</button>` : ''}</div>`;
   } catch (e) { shut(); say(e.message); }
 }
 
@@ -721,7 +734,7 @@ async function closeBoxes(ts, title) {
 async function run(fn, el) { if (busy) return; busy = true; if (el) el.disabled = true; try { await fn(); } catch (e) { say(e.message); } finally { busy = false; if (el && el.isConnected) el.disabled = false; } }
 
 $('f').onsubmit = e => { e.preventDefault(); const v = $('s').value; $('s').value = ''; if (v.trim()) run(() => scan(v)); };
-$('cards').onclick = e => { const c = e.target.closest('[data-t]'); if (c && D) { $('wt').innerHTML = ''; tab = c.dataset.t; if (tab === 'trash') { const has = k => D.tasks.concat(D.wait, D.extra).some(t => inBin(t) && t.kind === k); if (!has(bin)) bin = ['wrong', 'damaged', 'missing', 'extra'].find(has) || 'wrong'; } find = kind = ''; page = 0; list(); if (tab === 'scan') $('s').focus({ preventScroll: true }); } };
+$('cards').onclick = e => { const c = e.target.closest('[data-t]'); if (c && D) { $('wt').innerHTML = ''; tab = c.dataset.t; if (tab === 'insp') grp = done('insp').some(b => !held(b.tracking)) || !done('insp').length ? 'ok' : 'hold'; if (tab === 'trash') { const has = k => D.tasks.concat(D.wait, D.extra).some(t => inBin(t) && t.kind === k); if (!has(bin)) bin = ['wrong', 'damaged', 'missing', 'extra'].find(has) || 'wrong'; } find = kind = ''; page = 0; list(); if (tab === 'scan') $('s').focus({ preventScroll: true }); } };
 $('bv').addEventListener('change', e => {
   const { p, g, all } = e.target.dataset; if (!p && !g && !all) return;
   const ids = all ? P.filter(l => !l.err).map(l => l.id) : p ? [+p] : planGroups().find(x => x[0] === g)[1].map(l => l.id);
@@ -735,6 +748,7 @@ const click = e => {
   const line = e.target.closest('.r'), go = line && !e.target.closest('button,a,input') && !String(getSelection()) && line.querySelector('[data-x=open],[data-x=saved]');
   if (go) return go.click();   // the whole line opens the box
   const pl = e.target.closest('.pg .pl'); if (pl && !e.target.closest('button,a,input,label')) return pl.querySelector('.bn').click();
+  const gh = e.target.closest('[data-h]'); if (gh) { grp = gh.dataset.h; page = 0; return list(); }
   const c = e.target.closest('[data-c]'); if (c) { bin = c.dataset.c; page = 0; return list(); }
   const kd = e.target.closest('[data-k]'); if (kd) { kind = kd.dataset.k; page = 0; return list(); }
   const to = e.target.closest('[data-to]');
@@ -758,7 +772,9 @@ const click = e => {
     poagain: () => run(async () => { await api('rsv_requestUcPush', { id: +b }); await load(); list(); say('Sent again'); }, x),
     pocancel: () => run(async () => { await api('fbrPoCancel', { po: b }); await load(); list(); say('PO cancelled. The pieces are ready for a new PO.'); }, x),
     unput: () => run(async () => { await api('fbrPutaway', { t: b, undo: true }); await fresh(); say('Box is back in Inspection Done'); }, x),
-    save: () => run(async () => { const k = calc(); if (k.blank) return say('Count every product first. If none came, enter it in Missing.'); if (k.off) return say('Good, damaged, wrong and missing together must match the expected pieces.'); await api('fbrReceive', { t: open.t, lines: k.out, note: $('nt').value }); const t = open.t; shut(); await load(); say('Box ' + t.replace(/-/g, ', ') + ' saved in ' + (D.left.has(t) ? 'Inspection Done' : 'Putaway Done')); }, x),
+    save: () => run(async () => { const k = calc(); if (k.blank) return say('Count every product first. If none came, enter it in Missing.'); if (k.off) return say('Good, damaged, wrong and missing together must match the expected pieces.'); await api('fbrReceive', { t: open.t, lines: k.out, note: $('nt').value }); const t = open.t; shut(); await load(); say('Box ' + t.replace(/-/g, ', ') + ' saved in ' + (D.left.has(t) ? 'Inspection Done' + (held(t) ? ', on hold' : '') : 'Putaway Done')); }, x),
+    okay: () => run(async () => { await api('fbrApprove', { t: b }); await fresh(); say('Approved. Box ' + b.replace(/-/g, ', ') + ' is in Clear now.'); }, x),
+    unokay: () => run(async () => { await api('fbrApprove', { t: b, undo: true }); await fresh(); say('Box is on hold again'); }, x),
     keep: () => run(async () => { await api('fbrExtraOk', { t: b, sku: x.dataset.s, qty: +x.dataset.q }); await fresh(); say('Saved'); }, x),
     good: () => allGood([x.closest('.it')]),
     allgood: () => { const all = [...$('bv').querySelectorAll('.it[data-i]')], l = all.filter(r => [...r.querySelectorAll('.q')].every(q => !q.value)); allGood(l); say(!l.length ? 'All products are already counted' : l.length < all.length ? 'The other ' + (l.length === 1 ? 'product is' : l.length + ' products are') + ' marked good. Your counts are kept.' : 'All pieces marked good. Press Save box.'); }
