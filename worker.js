@@ -2045,7 +2045,7 @@ const ACTION_TIERS = {
   // — FBA Returns (/FBA-Returns/, 24-Dec-2026): stock Amazon sends back to us —
   fbrLoad: 'viewer_read', fbrGet: 'viewer_read', fbrArrive: 'manager_up', fbrReceive: 'manager_up', fbrClose: 'manager_up',
   fbrReopen: 'manager_up', fbrTask: 'manager_up', fbrPutaway: 'manager_up',
-  fbrPoPlan: 'viewer_read', fbrPoCreate: 'manager_up', fbrPoCancel: 'manager_up', fbrSkuSet: 'manager_up', fbrPhotoAdd: 'manager_up', fbrPhotoDel: 'manager_up',
+  fbrPoPlan: 'viewer_read', fbrPoCreate: 'manager_up', fbrPoCancel: 'manager_up', fbrSkuSet: 'manager_up', fbrExtraOk: 'manager_up', fbrPhotoAdd: 'manager_up', fbrPhotoDel: 'manager_up',
   sa_saveQtyOverride: 'manager_up', sa_deleteQtyOverride: 'manager_up',
   sa_bulkImportQtyOverrides: 'manager_up', sa_archiveSku: 'manager_up',
   sa_unarchiveSku: 'manager_up', sa_saveRecQtyOverride: 'manager_up',
@@ -2334,7 +2334,7 @@ const ACTION_TIERS = {
 
 // Actions that need a valid session + role even when enforce_auth = '0'.
 // Only add actions whose frontend already sends X-Tomahawk-Session.
-const ALWAYS_GATED = new Set(['fbrLoad', 'fbrGet', 'fbrArrive', 'fbrReceive', 'fbrClose', 'fbrReopen', 'fbrTask', 'fbrPutaway', 'fbrPoPlan', 'fbrPoCreate', 'fbrPoCancel', 'fbrSkuSet', 'fbrPhotoAdd', 'fbrPhotoDel', 'ccDeliveredDate', 'mailBotList', 'mailBotZohoOpen', 'mailBotThread', 'mailBotRefine', 'mailBotRedraft', 'mailBotLearn', 'mailBotLessons', 'mailBotLessonDelete', 'mailBotRate', 'mailBotTest', 'mailBotSend', 'mailBotTemplates', 'ccNotesList', 'ccNoteAdd', 'ccCallTry', 'ccCallStart', 'ccCallList', 'ccApprovalPending', 'ccApprovalCreate', 'ccApprovalList', 'ccApprovalGet', 'ccApprovalDraftGet', 'ccApprovalDraftSave', 'ccApprovalDraftDelete', 'ccResolutionGet', 'ccResolutionSave', 'ccSlipPrints', 'ccSlipPrinted', 'otherCourierCreate', 'otherCourierUpdate', 'ccDrnToWrn', 'ccClaimsList', 'ccClaimGet', 'ccClaimFiles', 'ccCaseInterpret', 'ccInvoiceRead', 'ccClaimAction', 'ccInvoiceRequest', 'ccMediaRequest', 'ccCloseRequest', 'ccAnalyticsData',
+const ALWAYS_GATED = new Set(['fbrLoad', 'fbrGet', 'fbrArrive', 'fbrReceive', 'fbrClose', 'fbrReopen', 'fbrTask', 'fbrPutaway', 'fbrPoPlan', 'fbrPoCreate', 'fbrPoCancel', 'fbrSkuSet', 'fbrExtraOk', 'fbrPhotoAdd', 'fbrPhotoDel', 'ccDeliveredDate', 'mailBotList', 'mailBotZohoOpen', 'mailBotThread', 'mailBotRefine', 'mailBotRedraft', 'mailBotLearn', 'mailBotLessons', 'mailBotLessonDelete', 'mailBotRate', 'mailBotTest', 'mailBotSend', 'mailBotTemplates', 'ccNotesList', 'ccNoteAdd', 'ccCallTry', 'ccCallStart', 'ccCallList', 'ccApprovalPending', 'ccApprovalCreate', 'ccApprovalList', 'ccApprovalGet', 'ccApprovalDraftGet', 'ccApprovalDraftSave', 'ccApprovalDraftDelete', 'ccResolutionGet', 'ccResolutionSave', 'ccSlipPrints', 'ccSlipPrinted', 'otherCourierCreate', 'otherCourierUpdate', 'ccDrnToWrn', 'ccClaimsList', 'ccClaimGet', 'ccClaimFiles', 'ccCaseInterpret', 'ccInvoiceRead', 'ccClaimAction', 'ccInvoiceRequest', 'ccMediaRequest', 'ccCloseRequest', 'ccAnalyticsData',
   'ccPaymentInfo', 'ccPaymentCreate', 'ccPaymentGet', 'ccPaymentVoid', 'ccPaymentFinal', 'ccPaymentSkipRepair', 'ccPaymentWaive', 'ccCouponGet', 'ccCouponSend', 'ccCouponCancel', 'ccLogisticsQuote', 'ccVersion',
   'shopShipList', 'shopShipRefresh', 'shopShipReceived', 'amzClaimList', 'amzClaimSet',
   'dsProducts', 'dsList', 'dsCreate', 'dsCancel', 'dsHandover',
@@ -21604,6 +21604,7 @@ async function handleListingControl(act, body, url, env, user) {
 const FBR_START = '2026-12-24';  // boxes delivered before this day (IST) stay off the Delivered list; a scan still opens them
 const FBR_DAYS = 90;             // how far back we read Amazon's data
 const FBR_LATE_DAYS = 14;        // not delivered after this many days = Late
+const FBR_WAIT_DAYS = 20;        // a short piece waits this long for an extra one in another box, then it must be claimed
 let FBR_CACHE = null;            // { at, data } — per isolate, 2 minutes
 
 const ensureFbrTables = onceEnsure('fbr', async function (DB) {
@@ -21745,6 +21746,44 @@ const FBR_NEXT = {   // kind → decisions allowed from "todo"
   missing: ['claim', 'found'], wrong: ['putaway', 'claim', 'scrap']
 };
 
+// Short in one box, extra in another: same Amazon SKU in the same removal order cancels out. Worked out
+// from the counts every time, nothing is stored, so a recount or a late box always gives the right answer.
+// kind 'extra' rows = extra pieces somebody accepted. amz is needed only for the waiting part.
+async function fbrMatch(DB, amz) {
+  const [bx, tk] = await Promise.all([
+    DB.prepare("SELECT tracking, order_id, state, lines_json, done_at FROM fbr_boxes WHERE state != 'arrived' ORDER BY done_at, tracking").all(),
+    DB.prepare("SELECT id, tracking, sku, kind, qty, status FROM fbr_tasks WHERE (kind = 'missing' AND status IN ('todo', 'claim')) OR kind = 'extra' ORDER BY id").all()
+  ]);
+  const boxes = bx.results || [], tasks = tk.results || [], now = Date.now(), my = new Map(boxes.map(b => [b.tracking, b]));
+  const open = new Map(), dlv = new Map();   // order → boxes still to be checked · box → when Amazon said Delivered
+  if (amz) amz.boxes.forEach(x => {
+    const m = my.get(x.t) || x.nums.map(n => my.get(n)).find(Boolean);
+    if (m) { if (x.dlv) dlv.set(m.tracking, x.dlv); } else if (fbrPlace(x, now) !== 'old') open.set(x.order, (open.get(x.order) || 0) + 1);
+  });
+  const until = t => { const m = my.get(t); return Math.min(Date.parse(String(m.done_at).replace(' ', 'T') + 'Z'), Date.parse(dlv.get(t)) || Infinity) + FBR_WAIT_DAYS * 86400000; };
+  const wait = t => { const n = open.get(my.get(t).order_id) || 0; return n && now < until(t) ? { boxes: n, until: new Date(until(t)).toISOString() } : null; };
+  const extra = [];
+  boxes.filter(b => b.state === 'received').forEach(b => JSON.parse(b.lines_json || '[]').forEach(l => {
+    const q = l.good + l.damaged - l.qty; if (q <= 0) return;   // a wrong item is not this product
+    const e = extra.find(x => x.t === b.tracking && x.sku === l.sku);
+    if (e) e.qty += q; else extra.push({ t: b.tracking, order: b.order_id, sku: l.sku, uc: l.uc, img: l.img, qty: q, to: [] });
+  }));
+  extra.forEach(e => { e.rest = Math.max(0, e.qty - tasks.filter(k => k.kind === 'extra' && k.tracking === e.t && k.sku === e.sku).reduce((a, k) => a + k.qty, 0)); });
+  const short = {}, claims = new Map();
+  tasks.filter(k => k.kind === 'missing' && my.has(k.tracking)).forEach(k => {
+    const o = my.get(k.tracking).order_id;
+    if (k.status === 'claim') return claims.set(o + '|' + k.sku, (claims.get(o + '|' + k.sku) || 0) + k.qty);
+    const s = short[k.id] = { left: k.qty, found: [] };
+    extra.forEach(e => {
+      const q = o && e.order === o && e.sku === k.sku ? Math.min(s.left, e.rest) : 0; if (!q) return;
+      s.left -= q; e.rest -= q; s.found.push([e.t, q]); e.to.push([k.tracking, q]);
+    });
+    if (s.left) s.wait = wait(k.tracking);
+  });
+  extra.forEach(e => { if (e.rest) { e.wait = wait(e.t); e.claim = claims.get(e.order + '|' + e.sku) || 0; } });
+  return { short, extra };
+}
+
 // Pieces that can go on an E3 PO now
 const FBR_READY = "((kind = 'good' AND status = 'todo') OR status = 'putaway')";
 
@@ -21782,8 +21821,9 @@ async function handleFbaReturns(act, body, url, env, user) {
     // Putaway found in Unicommerce (or the PO finished by hand in Returns Upload): its pieces are done
     await DB.prepare(`UPDATE fbr_tasks SET status = 'closed', note = CASE WHEN COALESCE(note, '') = '' THEN '' ELSE note || ' · ' END || 'put away on PO ' || po_no
       WHERE status = 'po' AND po_no IN (SELECT return_no FROM returns_slips WHERE source LIKE 'fba:%' AND uc_status = 'pushed')`).run();
-    const [amz, mine, tasks, pos] = await Promise.all([
-      fbrAmazon(env),
+    const amzP = fbrAmazon(env);
+    const [amz, match, mine, tasks, pos] = await Promise.all([
+      amzP, amzP.then(a => fbrMatch(DB, a)),
       DB.prepare('SELECT tracking, order_id, carrier, ship_date, state, lines_json, expected, good, damaged, wrong, missing, extra, note, arrived_by, arrived_at, done_by, done_at FROM fbr_boxes ORDER BY COALESCE(done_at, arrived_at) DESC LIMIT 5000').all(),
       DB.prepare("SELECT * FROM fbr_tasks WHERE status != 'closed' ORDER BY id DESC LIMIT 2000").all(),
       DB.prepare(`SELECT id, return_no, total_qty, uc_status, uc_message, uc_steps_json, uc_failed_json, created_by, created_at,
@@ -21806,7 +21846,7 @@ async function handleFbaReturns(act, body, url, env, user) {
     return json({
       ok: true, boxes, products: amz.products, syncedAt: amz.syncedAt, start: FBR_START, lateDays: FBR_LATE_DAYS,
       waiting: (mine.results || []).filter(r => r.state === 'arrived' && !known.has(r.tracking)),
-      done: (mine.results || []).filter(r => r.state !== 'arrived'), tasks: tasks.results || [], pos: pos.results || []
+      done: (mine.results || []).filter(r => r.state !== 'arrived'), tasks: tasks.results || [], match, pos: pos.results || []
     });
   }
 
@@ -21992,6 +22032,10 @@ async function handleFbaReturns(act, body, url, env, user) {
     let kind = k.kind, status = to, uc = k.uc_sku || '', note = k.note || '';
     if (k.status === 'todo') {
       if (!(FBR_NEXT[k.kind] || []).includes(to)) return bad('Not allowed for these pieces');
+      if (k.kind === 'missing') {
+        const m = (await fbrMatch(DB)).short[k.id];
+        if (m && qty > m.left) return bad('These pieces came extra in another box. Please refresh.', 409);
+      }
       if (to === 'done') { status = 'closed'; note = (note ? note + ' · ' : '') + 'putaway done'; }
       if (to === 'found') { kind = 'good'; status = 'todo'; note = 'Found later'; }
       if (k.kind === 'wrong' && to === 'putaway') {
@@ -22017,6 +22061,20 @@ async function handleFbaReturns(act, body, url, env, user) {
         .bind(id, k.status, k.kind, k.qty, kind, status, uc, note, qty, who)
     ]);
     if (!res[1].meta.changes) return bad('Someone else just changed this. Please refresh.', 409);
+    return json({ ok: true });
+  }
+
+  // Extra pieces nobody is short of: accepted, so they leave the list. { t, sku, qty }
+  if (act === 'fbrExtraOk') {
+    const t = String(b.t || ''), sku = String(b.sku || '');
+    const e = (await fbrMatch(DB)).extra.find(x => x.t === t && x.sku === sku);
+    if (!e || !e.rest || e.rest !== Number(b.qty)) return bad('Someone else just changed this. Please refresh.', 409);
+    // decided_at stays empty: the box can still be counted again, which removes this row too
+    const had = e.qty - e.rest - e.to.reduce((a, x) => a + x[1], 0);
+    const r = await DB.prepare(`INSERT INTO fbr_tasks (tracking, sku, uc_sku, img, kind, qty, status, note, decided_by)
+      SELECT ?1, ?2, ?3, ?4, 'extra', ?5, 'closed', 'extra pieces kept', ?6
+      WHERE (SELECT COALESCE(SUM(qty), 0) FROM fbr_tasks WHERE kind = 'extra' AND tracking = ?1 AND sku = ?2) = ?7`).bind(t, sku, e.uc || '', e.img || '', e.rest, who, had).run();
+    if (!r.meta.changes) return bad('Someone else just changed this. Please refresh.', 409);
     return json({ ok: true });
   }
 
