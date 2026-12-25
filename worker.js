@@ -2022,7 +2022,7 @@ const ACTION_TIERS = {
   warrantyRegister: 'public', // public product-registration form (tomahawk.tools) — rate-limited
 
   // — Admin only: portal user management + "wipe everything" dev actions —
-  adminListUsers: 'admin_only', adminCreateUser: 'admin_only', adminUpdateUser: 'admin_only',
+  muList: 'admin_only', muSave: 'admin_only', muOff: 'admin_only', // Manage Users (25-Dec-2026)
   adminResetPassword: 'admin_only', adminDeleteUser: 'admin_only', adminSetEnforcement: 'admin_only',
   wipeAllReturns: 'admin_only', blinkitDeleteAllInvoices: 'admin_only',
   fkLedgerDeleteAll: 'admin_only', resetBoxCounters: 'admin_only', sm_migrateLegacy: 'admin_only',
@@ -2456,6 +2456,99 @@ async function ssoVerify(DB, note) {
   } catch (e) { return null; } // already used once
   await DB.prepare("DELETE FROM tm_sso_used WHERE at < ?").bind(new Date(Date.now() - 86400000).toISOString()).run();
   return claims.u.toLowerCase().trim();
+}
+
+// ── Manage Users: only people with a team site login can get rights (Naimuddin, 25-Dec-2026) ──
+// The page fetches a 60-second signed list from team.tomahawk.tools/Tomahawk/_users (SK's side, admins only)
+// and sends it along with every read and save. It is signed with its OWN key, never the _sso key, so a
+// list can never be used as a login. Only the PUBLIC half is here. null = SK's list is not connected yet.
+const TEAM_USERS_PUBLIC_JWK = null;
+const TEAM_USERS_MAX_AGE_S = 120;
+const MU_ROLES = ['admin', 'manager', 'viewer', 'picker_packer', 'custom'];
+const MU_SYSTEM = ['selfhelp=bot'];                          // system logins: never switched off here
+const MU_NOT_PEOPLE = ['admin', 'support', 'selfhelp=bot'];  // never accepted from the team list
+// Returns [{ t, n, u, active, portal }] or null (not connected, bad signature, expired, malformed).
+async function teamUsersVerify(list, jwk = TEAM_USERS_PUBLIC_JWK) {
+  const parts = String(list || '').split('.');
+  if (!jwk || parts.length !== 2 || parts[0].length > 60000) return null;
+  let c;
+  try {
+    const key = await crypto.subtle.importKey('jwk', jwk, { name: 'ECDSA', namedCurve: 'P-256' }, false, ['verify']);
+    const ok = await crypto.subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, key, ssoB64(parts[1]), new TextEncoder().encode(parts[0]));
+    if (!ok) return null;
+    c = JSON.parse(new TextDecoder().decode(ssoB64(parts[0])));
+  } catch (e) { return null; }
+  const now = Math.floor(Date.now() / 1000);
+  if (!c || c.typ !== 'users' || !Array.isArray(c.users)) return null;
+  if (!(c.exp >= now) || c.exp - now > TEAM_USERS_MAX_AGE_S) return null;
+  return c.users.filter(x => x && x.active === true && x.t).map(x => ({
+    t: String(x.t), n: String(x.n || x.t), u: String(x.u || x.t).toLowerCase().trim(), portal: x.portal === true
+  })).filter(x => x.u && !MU_NOT_PEOPLE.includes(x.u));
+}
+async function handleManageUsers(DB, act, body, me, jwk) {
+  if (act === 'muOff') {
+    const row = await DB.prepare('SELECT id, username FROM tm_users WHERE id = ?').bind(Number(body.id) || 0).first();
+    if (!row) return { ok: false, error: 'User not found' };
+    if (row.id === me.id) return { ok: false, error: 'You cannot switch off yourself' };
+    if (MU_SYSTEM.includes(row.username)) return { ok: false, error: 'This is a system login. It must stay on.' };
+    await DB.batch([
+      DB.prepare('UPDATE tm_users SET active = 0 WHERE id = ?').bind(row.id),
+      DB.prepare('DELETE FROM tm_sessions WHERE user_id = ?').bind(row.id)
+    ]);
+    return { ok: true };
+  }
+
+  const team = await teamUsersVerify(body.list, jwk);
+
+  if (act === 'muList') {
+    const rows = (await DB.prepare(
+      'SELECT id, username, role, display_name, phone, active, allowed_apps FROM tm_users ORDER BY username ASC'
+    ).all()).results || [];
+    const users = rows.map(r => {
+      const t = team && team.find(x => x.u === r.username);
+      return {
+        id: r.id, u: r.username, n: r.display_name || (t && t.n) || r.username, phone: r.phone || '',
+        role: r.allowed_apps ? 'custom' : r.role, apps: r.allowed_apps ? JSON.parse(r.allowed_apps) : [],
+        off: !r.active, me: r.id === me.id, system: MU_SYSTEM.includes(r.username),
+        login: !t ? 'none' : t.portal ? 'portal' : 'other'
+      };
+    });
+    (team || []).forEach(t => {
+      if (!rows.some(r => r.username === t.u)) {
+        users.push({ id: null, u: t.u, n: t.n, phone: '', role: null, apps: [], off: false, me: false, system: false, login: t.portal ? 'portal' : 'other' });
+      }
+    });
+    return { ok: true, teamList: !!team, users };
+  }
+
+  // muSave
+  if (!team) return { ok: false, error: 'Could not check the team site logins. Refresh and try again.' };
+  const username = String(body.username || '').toLowerCase().trim();
+  const t = team.find(x => x.u === username && x.portal);
+  if (!t) return { ok: false, error: 'This person has no team site login for the portal. SK must add it first.' };
+  const phone = String(body.phone || '').replace(/\D/g, '').slice(-10);
+  if (phone && !/^[6-9]\d{9}$/.test(phone)) return { ok: false, error: 'Phone must be a 10-digit mobile number' };
+  const row = await DB.prepare('SELECT id FROM tm_users WHERE username = ?').bind(username).first();
+  if (row && row.id === me.id) { // your own rights stay as they are; only your phone is saved
+    await DB.prepare('UPDATE tm_users SET phone = ? WHERE id = ?').bind(phone, row.id).run();
+    return { ok: true };
+  }
+  if (!MU_ROLES.includes(body.role)) return { ok: false, error: 'Choose the rights first' };
+  const apps = (Array.isArray(body.apps) ? body.apps : []).map(String).filter(a => /^[A-Za-z0-9-]{1,40}$/.test(a));
+  if (body.role === 'custom' && !apps.length) return { ok: false, error: 'Tick at least one app' };
+  // "Custom" = Manager rights plus a list of apps. Everywhere else only sees 'manager'.
+  const role = body.role === 'custom' ? 'manager' : body.role;
+  const appsJson = body.role === 'custom' ? JSON.stringify(apps) : null;
+  if (row) {
+    await DB.prepare('UPDATE tm_users SET role = ?, allowed_apps = ?, phone = ?, active = 1 WHERE id = ?')
+      .bind(role, appsJson, phone, row.id).run();
+  } else {
+    // Login happens on the team site, so the password here is random and nobody knows it.
+    const salt = genSalt();
+    await DB.prepare('INSERT INTO tm_users (username, password_hash, salt, role, display_name, allowed_apps, phone) VALUES (?, ?, ?, ?, ?, ?, ?)')
+      .bind(username, await hashPassword(genToken(), salt), salt, role, t.n, appsJson, phone).run();
+  }
+  return { ok: true };
 }
 
 async function hashPassword(password, salt) {
@@ -4829,100 +4922,9 @@ export default {
       }
 
       // ── ADMIN — user management (always gated, see checkAuth) ────
-      if (request.method === 'POST' && act === 'adminListUsers') {
-        const rows = await env.DB.prepare(
-          'SELECT id, username, role, display_name, email, phone, active, allowed_apps, created_at FROM tm_users ORDER BY username ASC'
-        ).all();
-        const users = (rows.results || []).map(u => ({
-          ...u,
-          // Surface "Custom" as the displayed role whenever an app
-          // allow-list is set, regardless of the underlying stored role
-          // (always 'manager' for custom users — see adminCreateUser).
-          displayRole: u.allowed_apps ? 'custom' : u.role,
-          allowedApps: u.allowed_apps ? JSON.parse(u.allowed_apps) : null
-        }));
-        return json({ ok: true, users });
-      }
-      if (request.method === 'POST' && act === 'adminCreateUser') {
-        const { username, password, role, display_name, allowed_apps, email } = body;
-        if (!username || !password || !role) return json({ ok: false, error: 'username, password, role required' });
-        const validRoles = ['admin', 'manager', 'viewer', 'picker_packer', 'custom'];
-        if (!validRoles.includes(role)) return json({ ok: false, error: 'Invalid role' });
-        // "Custom" isn't a real permission tier — it's a Manager-level
-        // account (full use of whatever apps it's allowed into) with an
-        // app allow-list layered on top. Everywhere else in this file
-        // (ACTION_TIERS, roleAllowed) only ever sees 'manager'.
-        const actualRole = role === 'custom' ? 'manager' : role;
-        const appsJson = role === 'custom' ? JSON.stringify(Array.isArray(allowed_apps) ? allowed_apps : []) : null;
-        const salt = genSalt();
-        const hash = await hashPassword(password, salt);
-        try {
-          await env.DB.prepare(
-            'INSERT INTO tm_users (username, password_hash, salt, role, display_name, allowed_apps, email) VALUES (?, ?, ?, ?, ?, ?, ?)'
-          ).bind(String(username).toLowerCase().trim(), hash, salt, actualRole, display_name || '', appsJson, String(email || '').trim()).run();
-          return json({ ok: true });
-        } catch (e) {
-          return json({ ok: false, error: 'Username already exists' });
-        }
-      }
-      if (request.method === 'POST' && act === 'adminUpdateUser') {
-        const { id, role, display_name, active, allowed_apps, username, email, phone } = body;
-        if (!id) return json({ ok: false, error: 'id required' });
-        // Optional phone change (21-Dec-2026) — '' clears it; undefined leaves it alone.
-        let newPhone = null;
-        if (phone != null) {
-          newPhone = String(phone).replace(/\D/g, '').slice(-10);
-          if (newPhone && !/^[6-9]\d{9}$/.test(newPhone)) return json({ ok: false, error: 'Phone must be a 10-digit mobile number' });
-        }
-
-        // Optional username change — same normalisation as adminCreateUser,
-        // and refuse if another account already has it (username is UNIQUE).
-        let newUsername = null;
-        if (username != null) {
-          newUsername = String(username).toLowerCase().trim();
-          if (!newUsername) return json({ ok: false, error: 'Username cannot be empty' });
-          const clash = await env.DB.prepare('SELECT id FROM tm_users WHERE username = ? AND id != ?').bind(newUsername, id).first();
-          if (clash) return json({ ok: false, error: 'Username already exists' });
-        }
-        // Optional email change — '' is allowed (clears it); undefined leaves it alone.
-        const newEmail = email != null ? String(email).trim() : null;
-
-        let actualRole = null;
-        let appsJsonToSet; // undefined = leave allowed_apps untouched
-        if (role) {
-          const validRoles = ['admin', 'manager', 'viewer', 'picker_packer', 'custom'];
-          if (!validRoles.includes(role)) return json({ ok: false, error: 'Invalid role' });
-          if (role === 'custom') {
-            actualRole = 'manager';
-            appsJsonToSet = JSON.stringify(Array.isArray(allowed_apps) ? allowed_apps : []);
-          } else {
-            actualRole = role;
-            appsJsonToSet = null; // switching to a standard role clears any app restriction
-          }
-        } else if (allowed_apps !== undefined) {
-          // Editing just the app list for an already-custom user.
-          appsJsonToSet = JSON.stringify(Array.isArray(allowed_apps) ? allowed_apps : []);
-        }
-
-        await env.DB.prepare(`
-          UPDATE tm_users SET
-            role = COALESCE(?, role),
-            display_name = COALESCE(?, display_name),
-            active = COALESCE(?, active),
-            username = COALESCE(?, username),
-            email = COALESCE(?, email),
-            phone = COALESCE(?, phone)
-          WHERE id = ?
-        `).bind(actualRole, display_name != null ? display_name : null, active != null ? (active ? 1 : 0) : null, newUsername, newEmail, newPhone, id).run();
-
-        if (appsJsonToSet !== undefined) {
-          await env.DB.prepare('UPDATE tm_users SET allowed_apps = ? WHERE id = ?').bind(appsJsonToSet, id).run();
-        }
-
-        if (active === false || active === 0) {
-          await env.DB.prepare('DELETE FROM tm_sessions WHERE user_id = ?').bind(id).run();
-        }
-        return json({ ok: true });
+      // Manage Users (25-Dec-2026): rights only for people with a login on SK's team site — see handleManageUsers
+      if (request.method === 'POST' && (act === 'muList' || act === 'muSave' || act === 'muOff')) {
+        return json(await handleManageUsers(env.DB, act, body || {}, authResult.user));
       }
       if (request.method === 'POST' && act === 'adminResetPassword') {
         const { id, newPassword } = body;
