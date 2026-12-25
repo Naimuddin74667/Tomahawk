@@ -668,6 +668,26 @@ async function rotpGroupSend(env) {
   return { sent: locs };
 }
 
+// One TEST message with sample numbers per ROTP_TEST_ID, on the next */15 tick
+// (9 AM–8 PM). To send another test later, change the ID and push.
+const ROTP_TEST_ID = '2026-12-25';
+async function rotpGroupTest(env) {
+  const DB = env.DB;
+  if (!env.TEAM_PASSWORD || !env.ALERT_KEY) return { skipped: 'TEAM_PASSWORD / ALERT_KEY not set' };
+  await ensureRotpTables(DB);
+  if ((await saGetSetting(DB, 'rotp_test_id')) === ROTP_TEST_ID) return { skipped: 'already sent' };
+  const sample = { VLDD: { otp: '000000', count: 1 }, XDQP: { otp: '000000', count: 15 } };
+  try {
+    await rotpGroupPost(env, 'TEST ONLY - sample numbers, do not use\n\n' + rotpGroupText(rotpDateLabel(), sample));
+  } catch (e) {
+    await rotpLog(DB, '', '', 'group-failed', 'TEST: ' + e.message);
+    return { error: e.message };
+  }
+  await saSetSetting(DB, 'rotp_test_id', ROTP_TEST_ID);
+  await rotpLog(DB, '', '', 'group-sent', 'TEST with sample numbers');
+  return { sent: true };
+}
+
 // Cron: 8:00 PM–8:59 PM IST ticks clear the day's OTPs and lists (also from the log).
 function rotpIsClearWindow(ts) {
   return new Date(ts + 5.5 * 3600 * 1000).getUTCHours() === ROTP_DAY_END_H;
@@ -8499,6 +8519,7 @@ export default {
     // Return OTP — group message through SK's bot once Amazon gives an OTP; saved OTPs cleared at 8 PM.
     if (rotpInDayHours(event.scheduledTime)) {
       ctx.waitUntil(rotpGroupSend(env).catch(err => console.error('return otp group:', err.message)));
+      ctx.waitUntil(rotpGroupTest(env).catch(err => console.error('return otp test:', err.message)));
     }
     if (rotpIsClearWindow(event.scheduledTime || Date.now())) {
       ctx.waitUntil(rotpClearDay(env).catch(err => console.error('return otp clear:', err.message)));
