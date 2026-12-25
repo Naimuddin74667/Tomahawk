@@ -411,7 +411,7 @@ async function load(first) {
 // Upcoming holds late and returned boxes too (the server calls them "prob")
 const at = p => D.boxes.filter(b => p === 'way' ? b.place === 'way' || b.place === 'prob' : b.place === p);
 const isRet = b => b.place === 'prob' && /return/i.test(b.status), isLate = b => b.place === 'prob' && !isRet(b);
-// Damaged and wrong pieces are in Trash until finished. Good and missing pieces keep the box in Inspection Done
+// Damaged and wrong pieces are in Claim Needed until finished. Good and missing pieces keep the box in Inspection Done
 const inBin = t => (t.kind === 'damaged' || t.kind === 'wrong') && t.status !== 'putaway';
 const done = t => D.done.filter(b => (b.state === 'received' && D.left.has(b.tracking)) === (t === 'insp'));
 const qty = l => l.reduce((a, t) => a + t.qty, 0);
@@ -423,7 +423,7 @@ function cards() {
     ['count', 'Delivered', c.length + D.waiting.length, 'Not checked yet, ' + n(pcs(c)) + ' pcs', 'gate'],
     ['insp', 'Inspection Done', i.length, i.length ? n(i.reduce((a, b) => a + qty(toShelf(b.tracking)), 0)) + ' pcs to put away' : 'Checked boxes come here', 'find'],
     ['done', 'Putaway Done', d.length, 'Finished boxes', 'shelf'],
-    ['trash', 'Trash', qty(tr), 'pcs, wrong and damaged', 'bin']];
+    ['trash', 'Claim Needed', qty(tr), 'pcs, wrong and damaged', 'rupee']];
   $('cards').innerHTML = `<button class="c" data-t="scan" aria-pressed="${tab === 'scan'}"><span>Scan</span><svg viewBox="0 0 32 28" fill="currentColor" aria-hidden="true"><path d="M1 4h3v20H1zM6 4h2v20H6zM11 4h4v20h-4zM17 4h2v20h-2zM21 4h3v20h-3zM26 4h1.5v20H26zM29 4h2v20h-2z"/></svg><small>Scan returns</small></button>` + x.map(k => `<button class="c" data-t="${k[0]}" aria-pressed="${tab === k[0]}"><span>${k[1]}</span><b>${n(k[2])}</b><small>${k[3]}</small>${ic(k[4])}</button>`).join('');
 }
 const hit = (b, q) => !q || [num(b), b.order || b.order_id, ...(b.lines || []).map(l => l.sku + ' ' + l.fnsku + ' ' + ((D.products[l.sku] || {}).uc || ''))].join(' ').toLowerCase().includes(q.toLowerCase());
@@ -464,12 +464,12 @@ function list() {
 }
 const pic = u => u ? `<img class="pic" alt="" loading="lazy" src="${esc(u)}">` : '<div class="pic">No photo</div>';
 
-// ── Pieces still open: good and missing in the box popup, wrong and damaged in Trash ──
+// ── Pieces still open: good and missing in the box popup, wrong and damaged in Claim Needed ──
 const TO = { putaway: 'shelf', repair: 'tool', claim: 'rupee', scrap: 'bin', found: 'find', done: 'ok', repaired: 'ok', undo: 'undo' };
 const LAB = { good: 'good', damaged: 'damaged', missing: 'missing', wrong: 'wrong item' };
 const STEP = { putaway: 'To put away', repair: 'In repair', claim: 'In claim', scrap: 'To scrap' };
 const ACT = {
-  todo: { good: [['done', 'Putaway done']], damaged: [['repair', 'Repair'], ['scrap', 'Scrap'], ['claim', 'Amazon claim']], missing: [['claim', 'Amazon claim'], ['found', 'Found it']], wrong: [['putaway', 'Putaway'], ['claim', 'Amazon claim'], ['scrap', 'Scrap']] },
+  todo: { good: [['done', 'Putaway done']], damaged: [['claim', 'Amazon claim'], ['repair', 'Repair'], ['scrap', 'Scrap']], missing: [['claim', 'Amazon claim'], ['found', 'Found it']], wrong: [['claim', 'Amazon claim'], ['putaway', 'Putaway'], ['scrap', 'Scrap']] },
   putaway: [['done', 'Putaway done'], ['undo', 'Undo']], repair: [['repaired', 'Repaired'], ['scrap', 'Scrap'], ['undo', 'Undo']], claim: [['done', 'Claim finished'], ['undo', 'Undo']], scrap: [['done', 'Scrap done'], ['undo', 'Undo']]
 };
 function piece(t) {
@@ -479,7 +479,7 @@ function piece(t) {
 function trash() {
   const all = D.tasks.filter(t => inBin(t) && (!find || (t.tracking + ' ' + t.sku + ' ' + t.uc_sku).toLowerCase().includes(find.toLowerCase())));
   const l = all.filter(t => t.kind === bin).sort((a, b) => (b.status === 'todo') - (a.status === 'todo'));
-  $('v').innerHTML = `<div class="ph1 ls"><h2>Trash</h2><small>${find ? 'search: ' + esc(find) : 'pieces that cannot go to putaway'}</small>${find ? '<div class="sp"><button class="btn" data-x="clear">Clear search</button></div>' : ''}</div><div class="bins">${[['wrong', 'Wrong', 'x', 'another item came'], ['damaged', 'Damaged', 'crack', 'broken or not sellable']].map(k => `<button class="c" data-c="${k[0]}" aria-pressed="${bin === k[0]}"><span>${k[1]}</span><b>${n(qty(all.filter(t => t.kind === k[0])))}</b><small>pcs, ${k[3]}</small>${ic(k[2])}</button>`).join('')}</div>`
+  $('v').innerHTML = `<div class="ph1 ls"><h2>Claim Needed</h2><small>${find ? 'search: ' + esc(find) : 'wrong and damaged pieces, claim them from Amazon'}</small>${find ? '<div class="sp"><button class="btn" data-x="clear">Clear search</button></div>' : ''}</div><div class="bins">${[['wrong', 'Wrong', 'x', 'another item came'], ['damaged', 'Damaged', 'crack', 'broken or not sellable']].map(k => `<button class="c" data-c="${k[0]}" aria-pressed="${bin === k[0]}"><span>${k[1]}</span><b>${n(qty(all.filter(t => t.kind === k[0])))}</b><small>pcs, ${k[3]}</small>${ic(k[2])}</button>`).join('')}</div>`
     + (l.length ? rows(l.map(piece), '') : `<div class="empty">No ${bin} pieces.</div>`);
   if (canEdit && !ucLoaded && l.some(t => t.kind === 'wrong')) { ucLoaded = true; api('ucsku_getList').then(d => { $('ucs').innerHTML = (d.skus || []).map(s => `<option value="${esc(s)}">`).join(''); }).catch(() => { ucLoaded = false; }); }
 }
