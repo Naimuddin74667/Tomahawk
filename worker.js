@@ -447,7 +447,7 @@ async function runStockAlertCheck(env, opts) {
 // portals every 15 min and POSTs it here:
 //   VLDD → sellerflex.amazon.in/api/returns/otp
 //   XDQP → smarthub.amazon.in/api/returns/otp
-// 12:00 PM IST: group message by SK's bot (rotpGroupSend). 1 PM: link to the gate
+// Group message by SK's bot as soon as Amazon gives an OTP (rotpGroupSend). 1 PM: link to the gate
 // watchman with the Meta test number (same token as Stock Alert), until retired.
 // Auth: X-Otp-Key header must equal the Worker secret ROTP_KEY.
 // Recipients: sa_settings 'rotp_wa_recipients' (default = test number below).
@@ -462,7 +462,7 @@ const ROTP_PAGE_URL = 'https://shikhar-cpu.github.io/Tomahawk/Return-OTP/?k=';
 const ROTP_DEFAULT_RECIPIENTS = '8411994164, 9373811820, 9029032385'; // WhatsApp recipients (14-Dec-2026) — each must be on the Meta test number's allowed list
 const ROTP_ERR_REPEAT_MS = 3 * 60 * 60 * 1000;   // repeat a "login expired" alert at most every 3 h
 
-// Group message (12:00 PM IST since 24-Dec-2026, was 12:30) through SK's bot (99309 85554) with
+// Group message (since 25-Dec-2026: only when Amazon has given an OTP, no fixed time) through SK's bot (99309 85554) with
 // the OTPs + return counts. Secrets: TEAM_PASSWORD (team site login), ALERT_KEY.
 const ROTP_GROUP_NAME = 'All Returns'; // every group needs Shikhar's OK on SK's side
 const ROTP_GROUP_URL = 'https://team.tomahawk.tools/approvals/portal-alerts-api/send';
@@ -601,7 +601,7 @@ async function handleReturnOtpSave(body, request, env) {
     await saSetSetting(DB, 'rotp_returns_' + loc, JSON.stringify(list));
     await saSetSetting(DB, 'rotp_returns_at_' + loc, new Date().toISOString());
   }
-  return json({ ok: true, changed, otps: cur, counts, note: rotpInDayHours() ? 'Saved — group message goes daily at 12:00 PM' : 'Checked — OTPs are kept only from 9 AM to 8 PM' });
+  return json({ ok: true, changed, otps: cur, counts, note: rotpInDayHours() ? 'Saved — goes to the group when Amazon gives an OTP' : 'Checked — OTPs are kept only from 9 AM to 8 PM' });
 }
 
 // True from 9:00 AM to 7:59 PM India time.
@@ -616,25 +616,15 @@ function rotpIsFromToday(iso) {
   return !!t && rotpInDayHours(t) && new Date(t + 5.5 * 3600 * 1000).toISOString().slice(0, 10) === rotpTodayIST();
 }
 
-// Pure: the group message. data = { VLDD: { otp, count }, … }; null = not received today.
+// Pure: the group message for the locations in data = { VLDD: { otp, count }, … }.
+// count null = the returns list was not read.
 function rotpGroupText(dateLabel, data) {
-  const lines = ROTP_LOCATIONS.map(loc => {
-    const d = data[loc] || {};
-    const returns = d.count == null ? 'returns count not received' : d.count + (d.count === 1 ? ' return today' : ' returns today');
-    return loc + (d.otp ? ': OTP ' + d.otp : ' OTP not received, please check login') + (d.otp || d.count != null ? ' | ' + returns : '');
-  });
-  const counts = ROTP_LOCATIONS.map(loc => (data[loc] || {}).count);
-  const total = counts.every(n => n != null) ? counts.reduce((a, b) => a + b, 0) : null;
-  return 'Amazon Returns - ' + dateLabel + '\n\n' + lines.join('\n') +
-    (total == null ? '' : '\n\nTotal: ' + total + (total === 1 ? ' return' : ' returns'));
-}
-
-// Cron: 12:00 PM tick; later ticks up to 2:45 PM IST (06:30–09:15 UTC) retry a
-// failed send, or send the full message once a late OTP arrives.
-function rotpIsGroupWindow(ts) {
-  const d = new Date(ts);
-  const m = d.getUTCHours() * 60 + d.getUTCMinutes();
-  return m >= 390 && m < 570;
+  const say = n => n + (n === 1 ? ' return' : ' returns');
+  const locs = ROTP_LOCATIONS.filter(loc => data[loc]);
+  const lines = locs.map(loc => loc + ': OTP ' + data[loc].otp + (data[loc].count == null ? '' : ' | ' + say(data[loc].count) + ' today'));
+  const counts = locs.map(loc => data[loc].count);
+  const total = locs.length > 1 && counts.every(n => n != null) ? '\n\nTotal: ' + say(counts.reduce((a, b) => a + b, 0)) : '';
+  return 'Amazon Returns - ' + dateLabel + '\n\n' + lines.join('\n') + total;
 }
 
 // Posts one text to the group through SK's bot. Throws if the bot refuses it.
@@ -648,54 +638,34 @@ async function rotpGroupPost(env, text) {
   if (!res.ok || out.ok !== true) throw new Error('SK bot ' + res.status + ': ' + String(out.error || out.message || 'send failed').slice(0, 200));
 }
 
-// One-time trial: OTP message, then a minute later a SAMPLE of the planned
-// "received" message (made-up numbers, says so).
-async function rotpGroupTrial(env) {
-  const first = await rotpGroupSend(env, true);
-  const key = 'rotp_test_received_all_returns';
-  if (first.error || !env.TEAM_PASSWORD || !env.ALERT_KEY || (await saGetSetting(env.DB, key))) return;
-  if (first.sent) await new Promise(r => setTimeout(r, 60000));
-  const text = 'SAMPLE ONLY - not real receipts\n\nAmazon Returns Received - ' + rotpDateLabel() +
-    '\n\nVLDD: 14 of 14 received\nXDQP: 8 of 9 received\n\nIssues:\n- XDQP 1234567890: not received\n- VLDD 9876543210: damaged';
-  try {
-    await rotpGroupPost(env, text);
-    await saSetSetting(env.DB, key, rotpTodayIST());
-    await rotpLog(env.DB, '', '', 'group-sent', 'SAMPLE received message');
-  } catch (e) { await rotpLog(env.DB, '', '', 'group-failed', 'SAMPLE received: ' + e.message); }
-}
-
-// Sends the group message, once per IST day. Only OTPs read today are used.
-// test = one-time trial in the group (23-Dec-2026): goes on the first */15 tick
-// between 9 AM and 8 PM that the bot accepts, marked TEST; the daily one still goes.
-async function rotpGroupSend(env, test) {
+// Cron (*/15, 9 AM–8 PM IST): sends each location's OTP once, as soon as it is
+// there. No OTP from Amazon = no message. Only OTPs read today are used; a
+// changed OTP is sent again. A failed send is retried on the next tick.
+async function rotpGroupSend(env) {
   const DB = env.DB;
   if (!env.TEAM_PASSWORD || !env.ALERT_KEY) return { skipped: 'TEAM_PASSWORD / ALERT_KEY not set' };
   await ensureRotpTables(DB);
-  const today = rotpTodayIST();
-  const doneKey = test ? 'rotp_test_otp_all_returns' : 'rotp_group_sent';
-  const done = await saGetSetting(DB, doneKey);
-  if (test ? done : done === today) return { skipped: 'already sent' };
   const data = {};
   for (const loc of ROTP_LOCATIONS) {
-    const d = data[loc] = { otp: null, count: null };
-    if (rotpIsFromToday(await saGetSetting(DB, 'rotp_seen_at_' + loc))) d.otp = (await saGetSetting(DB, 'rotp_last_' + loc)) || null;
+    if (!rotpIsFromToday(await saGetSetting(DB, 'rotp_seen_at_' + loc))) continue;
+    const otp = await saGetSetting(DB, 'rotp_last_' + loc);
+    if (!otp || (await saGetSetting(DB, 'rotp_group_sent_' + loc)) === rotpTodayIST() + ' ' + otp) continue;
+    data[loc] = { otp, count: null };
     if (rotpIsFromToday(await saGetSetting(DB, 'rotp_returns_at_' + loc))) {
-      try { d.count = JSON.parse(await saGetSetting(DB, 'rotp_returns_' + loc)).length; } catch (e) {}
+      try { data[loc].count = JSON.parse(await saGetSetting(DB, 'rotp_returns_' + loc)).length; } catch (e) {}
     }
   }
-  // An OTP is missing: say so once, then wait for it (see rotpIsGroupWindow).
-  const missing = !test && ROTP_LOCATIONS.some(loc => !data[loc].otp);
-  if (missing && (await saGetSetting(DB, 'rotp_group_alerted')) === today) return { waiting: 'OTP not received yet' };
-  const text = (test ? 'TEST - ' : '') + rotpGroupText(rotpDateLabel(), data);
+  const locs = Object.keys(data);
+  if (!locs.length) return { skipped: 'no new OTP' };
   try {
-    await rotpGroupPost(env, text);
+    await rotpGroupPost(env, rotpGroupText(rotpDateLabel(), data));
   } catch (e) {
-    await rotpLog(DB, '', '', 'group-failed', (test ? 'TEST: ' : '') + e.message);
+    await rotpLog(DB, '', '', 'group-failed', e.message);
     return { error: e.message };
   }
-  await saSetSetting(DB, missing ? 'rotp_group_alerted' : doneKey, today);
-  await rotpLog(DB, '', '', 'group-sent', (test ? 'TEST: ' : '') + ROTP_LOCATIONS.map(l => l + (data[l].otp ? ' OTP ok' : ' no OTP') + ', ' + (data[l].count == null ? 'no count' : data[l].count + ' returns')).join('; '));
-  return { sent: true };
+  for (const loc of locs) await saSetSetting(DB, 'rotp_group_sent_' + loc, rotpTodayIST() + ' ' + data[loc].otp);
+  await rotpLog(DB, '', '', 'group-sent', locs.map(l => l + ' OTP ok, ' + (data[l].count == null ? 'no count' : data[l].count + ' returns')).join('; '));
+  return { sent: locs };
 }
 
 // Cron: 8:00 PM–8:59 PM IST ticks clear the day's OTPs and lists (also from the log).
@@ -709,6 +679,7 @@ async function rotpClearDay(env) {
     await saSetSetting(DB, 'rotp_last_' + loc, '');
     await saSetSetting(DB, 'rotp_returns_' + loc, '[]');
     await saSetSetting(DB, 'rotp_returns_at_' + loc, '');
+    await saSetSetting(DB, 'rotp_group_sent_' + loc, '');
   }
   await DB.prepare("UPDATE return_otp_log SET otp = '', detail = CASE WHEN event = 'new' THEN 'cleared' ELSE detail END WHERE otp <> ''").run();
 }
@@ -8525,11 +8496,9 @@ export default {
     }
     // Stock Alert — WhatsApp out-of-stock alerts, only at 9 AM / 12 PM / 4 PM IST.
     // A slot key in sa_settings guards against running twice in one slot.
-    // Return OTP — group message at 12:00 PM IST through SK's bot; saved OTPs cleared at 8 PM.
-    if (rotpIsGroupWindow(event.scheduledTime || Date.now())) {
+    // Return OTP — group message through SK's bot once Amazon gives an OTP; saved OTPs cleared at 8 PM.
+    if (rotpInDayHours(event.scheduledTime)) {
       ctx.waitUntil(rotpGroupSend(env).catch(err => console.error('return otp group:', err.message)));
-    } else if (rotpInDayHours(event.scheduledTime)) {
-      ctx.waitUntil(rotpGroupTrial(env).catch(err => console.error('return otp group test:', err.message)));
     }
     if (rotpIsClearWindow(event.scheduledTime || Date.now())) {
       ctx.waitUntil(rotpClearDay(env).catch(err => console.error('return otp clear:', err.message)));
