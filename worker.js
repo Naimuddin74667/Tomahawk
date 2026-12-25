@@ -2044,7 +2044,7 @@ const ACTION_TIERS = {
   g4gpLinkList: 'viewer_read', g4gpLinkSave: 'manager_up',
   // — FBA Returns (/FBA-Returns/, 24-Dec-2026): stock Amazon sends back to us —
   fbrLoad: 'viewer_read', fbrGet: 'viewer_read', fbrArrive: 'manager_up', fbrReceive: 'manager_up', fbrClose: 'manager_up',
-  fbrReopen: 'manager_up', fbrTask: 'manager_up', fbrPhotoAdd: 'manager_up', fbrPhotoDel: 'manager_up',
+  fbrReopen: 'manager_up', fbrTask: 'manager_up', fbrPutaway: 'manager_up', fbrPhotoAdd: 'manager_up', fbrPhotoDel: 'manager_up',
   sa_saveQtyOverride: 'manager_up', sa_deleteQtyOverride: 'manager_up',
   sa_bulkImportQtyOverrides: 'manager_up', sa_archiveSku: 'manager_up',
   sa_unarchiveSku: 'manager_up', sa_saveRecQtyOverride: 'manager_up',
@@ -2333,7 +2333,7 @@ const ACTION_TIERS = {
 
 // Actions that need a valid session + role even when enforce_auth = '0'.
 // Only add actions whose frontend already sends X-Tomahawk-Session.
-const ALWAYS_GATED = new Set(['fbrLoad', 'fbrGet', 'fbrArrive', 'fbrReceive', 'fbrClose', 'fbrReopen', 'fbrTask', 'fbrPhotoAdd', 'fbrPhotoDel', 'ccDeliveredDate', 'mailBotList', 'mailBotZohoOpen', 'mailBotThread', 'mailBotRefine', 'mailBotRedraft', 'mailBotLearn', 'mailBotLessons', 'mailBotLessonDelete', 'mailBotRate', 'mailBotTest', 'mailBotSend', 'mailBotTemplates', 'ccNotesList', 'ccNoteAdd', 'ccCallTry', 'ccCallStart', 'ccCallList', 'ccApprovalPending', 'ccApprovalCreate', 'ccApprovalList', 'ccApprovalGet', 'ccApprovalDraftGet', 'ccApprovalDraftSave', 'ccApprovalDraftDelete', 'ccResolutionGet', 'ccResolutionSave', 'ccSlipPrints', 'ccSlipPrinted', 'otherCourierCreate', 'otherCourierUpdate', 'ccDrnToWrn', 'ccClaimsList', 'ccClaimGet', 'ccClaimFiles', 'ccCaseInterpret', 'ccInvoiceRead', 'ccClaimAction', 'ccInvoiceRequest', 'ccMediaRequest', 'ccCloseRequest', 'ccAnalyticsData',
+const ALWAYS_GATED = new Set(['fbrLoad', 'fbrGet', 'fbrArrive', 'fbrReceive', 'fbrClose', 'fbrReopen', 'fbrTask', 'fbrPutaway', 'fbrPhotoAdd', 'fbrPhotoDel', 'ccDeliveredDate', 'mailBotList', 'mailBotZohoOpen', 'mailBotThread', 'mailBotRefine', 'mailBotRedraft', 'mailBotLearn', 'mailBotLessons', 'mailBotLessonDelete', 'mailBotRate', 'mailBotTest', 'mailBotSend', 'mailBotTemplates', 'ccNotesList', 'ccNoteAdd', 'ccCallTry', 'ccCallStart', 'ccCallList', 'ccApprovalPending', 'ccApprovalCreate', 'ccApprovalList', 'ccApprovalGet', 'ccApprovalDraftGet', 'ccApprovalDraftSave', 'ccApprovalDraftDelete', 'ccResolutionGet', 'ccResolutionSave', 'ccSlipPrints', 'ccSlipPrinted', 'otherCourierCreate', 'otherCourierUpdate', 'ccDrnToWrn', 'ccClaimsList', 'ccClaimGet', 'ccClaimFiles', 'ccCaseInterpret', 'ccInvoiceRead', 'ccClaimAction', 'ccInvoiceRequest', 'ccMediaRequest', 'ccCloseRequest', 'ccAnalyticsData',
   'ccPaymentInfo', 'ccPaymentCreate', 'ccPaymentGet', 'ccPaymentVoid', 'ccPaymentFinal', 'ccPaymentSkipRepair', 'ccPaymentWaive', 'ccCouponGet', 'ccCouponSend', 'ccCouponCancel', 'ccLogisticsQuote', 'ccVersion',
   'shopShipList', 'shopShipRefresh', 'shopShipReceived', 'amzClaimList', 'amzClaimSet',
   'dsProducts', 'dsList', 'dsCreate', 'dsCancel', 'dsHandover',
@@ -21724,7 +21724,7 @@ function fbrPlace(b, now) {
 }
 
 const FBR_NEXT = {   // kind → decisions allowed from "todo"
-  good: ['putaway'], damaged: ['repair', 'scrap', 'claim'],
+  good: ['putaway', 'done'], damaged: ['repair', 'scrap', 'claim'],
   missing: ['claim', 'found'], wrong: ['putaway', 'claim', 'scrap']
 };
 
@@ -21738,10 +21738,14 @@ async function handleFbaReturns(act, body, url, env, user) {
   if (act === 'fbrLoad') {
     const [amz, mine, tasks] = await Promise.all([
       fbrAmazon(env),
-      DB.prepare('SELECT tracking, order_id, carrier, ship_date, state, expected, good, damaged, wrong, missing, extra, note, arrived_by, arrived_at, done_by, done_at FROM fbr_boxes ORDER BY COALESCE(done_at, arrived_at) DESC LIMIT 5000').all(),
+      DB.prepare('SELECT tracking, order_id, carrier, ship_date, state, lines_json, expected, good, damaged, wrong, missing, extra, note, arrived_by, arrived_at, done_by, done_at FROM fbr_boxes ORDER BY COALESCE(done_at, arrived_at) DESC LIMIT 5000').all(),
       DB.prepare("SELECT * FROM fbr_tasks WHERE status != 'closed' ORDER BY id DESC LIMIT 2000").all()
     ]);
     const my = new Map((mine.results || []).map(r => [r.tracking, r]));
+    my.forEach(r => {   // the lists need only Amazon's mark (sellable or not), not every product
+      const l = r.state === 'received' ? JSON.parse(r.lines_json || '[]') : []; delete r.lines_json;
+      r.lines = [...new Set(l.map(x => x.disp || ''))].map(disp => ({ disp }));
+    });
     const now = Date.now(), boxes = [];
     amz.boxes.forEach(x => {
       const m = my.get(x.t) || x.nums.map(n => my.get(n)).find(Boolean);
@@ -21844,8 +21848,24 @@ async function handleFbaReturns(act, body, url, env, user) {
       DB.prepare('DELETE FROM fbr_boxes WHERE tracking = ?1 AND ' + free).bind(t),
       DB.prepare('DELETE FROM fbr_tasks WHERE tracking = ?1 AND NOT EXISTS (SELECT 1 FROM fbr_boxes WHERE tracking = ?1)').bind(t)
     ]);
-    if (!res[0].meta.changes) return bad('A next step is already chosen for this box, so it cannot be opened again', 409);
+    if (!res[0].meta.changes) return bad('Some pieces of this box are already put away or decided, so it cannot be counted again', 409);
     return json({ ok: true });
+  }
+
+  // Whole box: every piece waiting for the shelf is put away, or that is undone. { t, undo? }
+  if (act === 'fbrPutaway') {
+    const t = String(b.t || '');
+    const r = b.undo
+      ? await DB.prepare(`UPDATE fbr_tasks SET status = CASE kind WHEN 'good' THEN 'todo' ELSE 'putaway' END,
+          decided_by = CASE WHEN note = 'putaway done' AND kind = 'good' THEN NULL ELSE decided_by END,
+          decided_at = CASE WHEN note = 'putaway done' AND kind = 'good' THEN NULL ELSE decided_at END,
+          note = rtrim(substr(note, 1, length(note) - 12), ' ·')
+          WHERE tracking = ? AND status = 'closed' AND note LIKE '%putaway done'`).bind(t).run()
+      : await DB.prepare(`UPDATE fbr_tasks SET status = 'closed', note = CASE WHEN COALESCE(note, '') = '' THEN '' ELSE note || ' · ' END || 'putaway done',
+          decided_by = ?2, decided_at = datetime('now')
+          WHERE tracking = ?1 AND ((kind = 'good' AND status = 'todo') OR status = 'putaway')`).bind(t, who).run();
+    if (!r.meta.changes) return bad(b.undo ? 'No putaway to undo for this box' : 'Nothing is waiting for putaway in this box. Please refresh.', 409);
+    return json({ ok: true, lines: r.meta.changes });
   }
 
   // Next step for pieces: { id, to, qty?, uc_sku? }
@@ -21858,6 +21878,7 @@ async function handleFbaReturns(act, body, url, env, user) {
     let kind = k.kind, status = to, uc = k.uc_sku || '', note = k.note || '';
     if (k.status === 'todo') {
       if (!(FBR_NEXT[k.kind] || []).includes(to)) return bad('Not allowed for these pieces');
+      if (to === 'done') { status = 'closed'; note = (note ? note + ' · ' : '') + 'putaway done'; }
       if (to === 'found') { kind = 'good'; status = 'todo'; note = 'Found later'; }
       if (k.kind === 'wrong' && to === 'putaway') {
         uc = String(b.uc_sku || '').trim();
