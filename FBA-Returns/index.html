@@ -238,6 +238,8 @@ main{padding:18px 36px 48px}
 .sku{font-weight:700;overflow-wrap:anywhere}.sub{color:var(--text-secondary);font-size:13px;overflow-wrap:anywhere}
 .q{width:100%;height:44px;text-align:center;border:1px solid var(--border-default);border-radius:10px;background:var(--bg-base);font-weight:700;font-size:16px}
 .exp{font-size:20px;font-weight:800}.l{display:none;font-style:normal}
+.pos{border-top:1px solid var(--border-subtle);max-height:138px;overflow:auto;flex:none}.po{display:flex;align-items:center;gap:6px 14px;flex-wrap:wrap;padding:5px 10px;background:var(--hero-soft);font-size:14px}.po+.po{border-top:1px solid var(--border-subtle)}.po span{flex:1 1 260px;color:var(--text-secondary);overflow-wrap:anywhere}.po .btn{height:32px;padding:0 12px;font-size:13px}.pk{cursor:pointer}.pk input{width:22px;height:22px;accent-color:var(--hero);flex:none}.pk .p{margin-left:auto}.pl .nm .sub{white-space:normal!important}
+@media(max-width:900px){.pos{max-height:none}.po{padding:10px}.po .btn{height:44px;flex:1}.po span{flex-basis:100%;order:2}.po .btn{order:3}}
 .note{width:100%;height:44px;border:1px solid var(--border-default);border-radius:10px;background:var(--bg-base);padding:0 14px}
 .foot{display:flex;gap:10px;align-items:center;justify-content:flex-end;padding:14px 16px;border-top:1px solid var(--border-subtle);flex-wrap:wrap}.foot p{margin:0 auto 0 0;font-weight:600}
 .n{grid-template-columns:72px minmax(0,1fr) auto}.act{display:flex;gap:8px;flex-wrap:wrap;align-items:center;justify-content:flex-end}.act .q{width:64px}.act .uc{width:260px;max-width:100%;text-align:left;padding:0 12px;font-weight:600;font-size:14px}
@@ -365,7 +367,7 @@ const $ = i => document.getElementById(i);
 const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const sess = () => { try { return JSON.parse(localStorage.getItem(SK) || 'null'); } catch (e) { return null; } };
 const hub = () => { location.href = '../index.html'; };
-let D = null, tab = 'scan', bin = 'wrong', find = '', kind = '', page = 0, open = null, canEdit = false, busy = false, ucLoaded = false, tt;
+let D = null, tab = 'scan', bin = 'wrong', find = '', kind = '', page = 0, open = null, canEdit = false, busy = false, ucLoaded = false, tt, pt;
 
 const ic = (k, c) => `<svg class="i ${c || ''}" aria-hidden="true"><use href="#i-${k}"/></svg>`;
 // Result tag with its symbol
@@ -403,6 +405,8 @@ async function load(first) {
     $('status-text').textContent = 'Amazon data: ' + (when(D.syncedAt) || 'time not known');
     D.left = new Map(); D.tasks.forEach(t => { if (!inBin(t)) D.left.set(t.tracking, (D.left.get(t.tracking) || []).concat(t)); });
     cards(); if (!open) list();
+    // A PO being made: look again soon
+    clearTimeout(pt); if (D.pos.some(p => (p.uc_status === 'queued' || p.uc_status === 'pushing') && !p.stuck)) pt = setTimeout(() => { if (!document.hidden && !open && !busy && !$('dlg').open) load(); }, 20000);
   } catch (e) {
     $('status-dot').classList.add('is-error'); $('status-text').textContent = 'Could not load';
     if (first || !D) { $('cards').innerHTML = ''; $('v').hidden = false; $('v').innerHTML = '<div class="empty">Could not load the boxes: ' + esc(e.message) + ' <button class="btn" data-x="reload">Try again</button></div>'; }
@@ -413,16 +417,16 @@ async function load(first) {
 const at = p => D.boxes.filter(b => p === 'way' ? b.place === 'way' || b.place === 'prob' : b.place === p);
 const isRet = b => b.place === 'prob' && /return/i.test(b.status), isLate = b => b.place === 'prob' && !isRet(b);
 // Damaged and wrong pieces are in Claim Needed until finished. Good and missing pieces keep the box in Inspection Done
-const inBin = t => (t.kind === 'damaged' || t.kind === 'wrong') && t.status !== 'putaway';
+const inBin = t => (t.kind === 'damaged' || t.kind === 'wrong') && t.status !== 'putaway' && t.status !== 'po';
 const done = t => D.done.filter(b => (b.state === 'received' && D.left.has(b.tracking)) === (t === 'insp'));
 const qty = l => l.reduce((a, t) => a + t.qty, 0);
-const toShelf = t => (D.left.get(t) || []).filter(k => k.kind !== 'missing');
+const toShelf = t => (D.left.get(t) || []).filter(k => k.kind !== 'missing' && k.status !== 'po');   // ready for a PO
 function cards() {
   const w = at('way'), c = at('count'), i = done('insp'), d = done('done').filter(b => b.state === 'received'), tr = D.tasks.filter(inBin), bad = w.filter(b => b.place === 'prob').length;
   const x = [
     ['way', 'Upcoming', w.length, n(pcs(w)) + ' pcs' + (bad ? ', ' + n(bad) + ' late or returned' : ''), 'truck'],
     ['count', 'Delivered', c.length + D.waiting.length, 'Not checked yet, ' + n(pcs(c)) + ' pcs', 'gate'],
-    ['insp', 'Inspection Done', i.length, i.length ? n(i.reduce((a, b) => a + qty(toShelf(b.tracking)), 0)) + ' pcs to put away' : 'Checked boxes come here', 'find'],
+    ['insp', 'Inspection Done', i.length, i.length ? n(i.reduce((a, b) => a + qty(toShelf(b.tracking)), 0)) + ' pcs ready for PO' : 'Checked boxes come here', 'find'],
     ['done', 'Putaway Done', d.length, 'Finished boxes', 'shelf'],
     ['trash', 'Claim Needed', qty(tr), 'pcs, wrong and damaged', 'rupee']];
   $('cards').innerHTML = `<button class="c" data-t="scan" aria-pressed="${tab === 'scan'}"><span>Scan</span><svg viewBox="0 0 32 28" fill="currentColor" aria-hidden="true"><path d="M1 4h3v20H1zM6 4h2v20H6zM11 4h4v20h-4zM17 4h2v20h-2zM21 4h3v20h-3zM26 4h1.5v20H26zM29 4h2v20h-2z"/></svg><small>Scan returns</small></button>` + x.map(k => `<button class="c" data-t="${k[0]}" aria-pressed="${tab === k[0]}"><span>${k[1]}</span><b>${n(k[2])}</b><small>${k[3]}</small>${ic(k[4])}</button>`).join('');
@@ -438,9 +442,22 @@ function doneRow(b) {
   if (b.state === 'closed') bits.push('<span class="p">Closed: ' + esc(b.note) + '</span>');
   else if (left) {   // what is still to do for this box
     const ms = s => qty(left.filter(k => k.kind === 'missing' && (k.status === 'claim') === s));
-    if (up) bits.push(`<span class="p">${ic('shelf')}${n(up)} to put away</span>`); if (ms(false)) bits.push(tag('b', ms(false) + ' missing')); if (ms(true)) bits.push(`<span class="p b">${ic('rupee')}${ms(true)} in claim</span>`);
+    if (up) bits.push(`<span class="p">${ic('shelf')}${n(up)} ready for PO</span>`); [...new Set(left.filter(k => k.status === 'po').map(k => k.po_no))].forEach(k => bits.push(`<span class="p g">${ic('shelf')}On PO ${esc(k)}</span>`)); if (ms(false)) bits.push(tag('b', ms(false) + ' missing')); if (ms(true)) bits.push(`<span class="p b">${ic('rupee')}${ms(true)} in claim</span>`);
   } else { if (b.missing) bits.push(tag('b', b.missing + ' missing')); if (b.damaged) bits.push(tag('b', b.damaged + ' damaged')); if (b.wrong) bits.push(tag('b', b.wrong + ' wrong')); if (b.extra) bits.push(tag('b', b.extra + ' extra')); if (!bits.length) bits.push(tag('g', 'All good')); }
-  return `<div class="r dn"><b>${esc(b.tracking.replace(/-/g, ', '))}</b><span>${esc(b.order_id)}</span><span>${esc(b.carrier)}</span><span>${when(b.done_at)}</span><span>${esc(b.done_by)}</span><span>${b.state === 'closed' ? '' : n(b.good + b.damaged + b.wrong) + '/'}${n(b.expected)}<i class="l"> pcs</i></span><span>${boxType(b)}</span><span>${bits.join(' ')}</span><div class="acts"><button class="btn" data-x="saved" data-b="${esc(b.tracking)}">${ic('eye')}View</button>${canEdit && up ? `<button class="btn ok" data-x="put" data-b="${esc(b.tracking)}">${ic('shelf')}Putaway done</button>` : ''}</div></div>`;
+  return `<div class="r dn"><b>${esc(b.tracking.replace(/-/g, ', '))}</b><span>${esc(b.order_id)}</span><span>${esc(b.carrier)}</span><span>${when(b.done_at)}</span><span>${esc(b.done_by)}</span><span>${b.state === 'closed' ? '' : n(b.good + b.damaged + b.wrong) + '/'}${n(b.expected)}<i class="l"> pcs</i></span><span>${boxType(b)}</span><span>${bits.join(' ')}</span><div class="acts"><button class="btn" data-x="saved" data-b="${esc(b.tracking)}">${ic('eye')}View</button></div></div>`;
+}
+// One E3 PO made here, until its putaway is found in Unicommerce
+function poRow(p) {
+  const j = x => { try { return JSON.parse(x || 'null'); } catch (e) { return null; } };
+  const st = j(p.uc_steps_json), f = j(p.uc_failed_json) || [], w = p.uc_status, made = st && st.po === 'done' && st.grn === 'done' && !f.length;
+  const b = (x, k, t, y) => canEdit ? `<button class="btn ${y || ''}" data-x="${x}" data-b="${x === 'pocancel' ? esc(p.return_no) : p.id}">${ic(k)}${t}</button>` : '';
+  const again = b('poagain', 'undo', 'Try again', 'y'), cancel = b('pocancel', 'x', 'Cancel PO');
+  const [text, btn] = p.stuck ? ['No answer from Unicommerce for 15 minutes', again]
+    : w === 'queued' || w === 'pushing' ? st ? ['Checking the putaway in Unicommerce'] : w === 'queued' ? ['Waiting, starts in about a minute', cancel] : ['Making the PO and GRN in Unicommerce']
+    : w === 'partial' && made ? ['PO and GRN are ready. Finish QC and putaway in Uniware, then press Putaway done.' + (p.uc_message ? ' Unicommerce: ' + p.uc_message : ''), b('podone', 'ok', 'Putaway done', 'y')]
+    : w === 'partial' ? ['Some items need work by hand. ' + (f.map(x => x.sku + ' x ' + x.qty + (x.error ? ': ' + x.error : '')).join('. ') || p.uc_message || ''), '<a class="btn" href="../Returns-Verifier/index.html">Open Returns Upload</a>']
+    : w === 'failed' ? ['PO was not made. ' + (p.uc_message || ''), again + cancel] : ['Not sent yet', again + cancel];
+  return `<div class="po"><b>PO ${esc(p.return_no)}</b>${n(p.total_qty)} units<span>${esc(text)}</span>${btn || ''}</div>`;
 }
 const PER = 10;
 function rows(l, head) {   // 10 rows a page
@@ -460,7 +477,8 @@ function list() {
   const all = found.filter(b => isKind(b, kind));
   const wait = tab === 'count' && !kind ? D.waiting.filter(w => !find || w.tracking.includes(find.toUpperCase())) : [];
   const F = `<div class="chips">${[['', 'All'], ['g', 'Sellable', 'cart'], ['b', 'Non sellable', 'nocart']].concat(tab === 'way' ? [['late', 'Late', 'clock'], ['ret', 'Returned', 'undo']] : []).map(k => `<button class="chip" data-k="${k[0]}" aria-pressed="${kind === k[0]}">${k[2] ? ic(k[2], k[0] === 'g' ? 'ig' : 'id') : ''}${k[1]} (${n(found.filter(b => isKind(b, k[0])).length + (k[0] ? 0 : tab === 'count' ? D.waiting.filter(w => !find || w.tracking.includes(find.toUpperCase())).length : 0))})</button>`).join('')}</div>`;
-  $('v').innerHTML = `<div class="ph1 ls"><h2>${T[0]}</h2><small>${find ? 'search: ' + esc(find) + ', ' + n(all.length + wait.length) + ' found' : T[1]}</small>${F}<div class="sp">${find ? '<button class="btn" data-x="clear">Clear search</button>' : ''}${canEdit && all.length > 1 && (tab === 'count' || kind === 'late' || kind === 'ret') ? `<button class="btn" data-x="closeall">${ic('boxx')}Close all ${n(Math.min(300, all.length))}</button>` : ''}</div></div>`
+  $('v').innerHTML = `<div class="ph1 ls"><h2>${T[0]}</h2><small>${find ? 'search: ' + esc(find) + ', ' + n(all.length + wait.length) + ' found' : T[1]}</small>${F}<div class="sp">${find ? '<button class="btn" data-x="clear">Clear search</button>' : ''}${canEdit && tab === 'insp' && D.tasks.some(t => toShelf(t.tracking).includes(t)) ? `<button class="btn y" data-x="plan">${ic('shelf')}Create PO</button>` : ''}${canEdit && all.length > 1 && (tab === 'count' || kind === 'late' || kind === 'ret') ? `<button class="btn" data-x="closeall">${ic('boxx')}Close all ${n(Math.min(300, all.length))}</button>` : ''}</div></div>`
+    + (tab === 'insp' && D.pos.length ? '<div class="pos">' + D.pos.map(poRow).join('') + '</div>' : '')
     + (all.length || wait.length ? rows(wait.map(w => `<div class="r"><b>${esc(w.tracking)}</b><span>No data yet</span><span></span><span>${when(w.arrived_at)}</span><span></span><span></span><span></span><span><span class="p">Waiting for data</span></span><div class="acts">${canEdit ? `<button class="btn" data-x="undo" data-b="${esc(w.tracking)}">${ic('bin')}Remove</button>` : ''}</div></div>`).concat(all.map(mine ? doneRow : row)), mine ? HEAD.replace('r h', 'r h dn').replace('Shipped', 'Checked').replace('SKUs', 'By').replace('Status', tab === 'insp' ? 'Still to do' : 'Result') : HEAD) : '<div class="empty">' + (tab === 'insp' ? 'Nothing waiting. Scan and check a box, it comes here.' : 'No boxes here.') + '</div>');
 }
 const pic = u => u ? `<img class="pic" alt="" loading="lazy" src="${esc(u)}">` : '<div class="pic">No photo</div>';
@@ -468,21 +486,49 @@ const pic = u => u ? `<img class="pic" alt="" loading="lazy" src="${esc(u)}">` :
 // ── Pieces still open: good and missing in the box popup, wrong and damaged in Claim Needed ──
 const TO = { putaway: 'shelf', repair: 'tool', claim: 'rupee', scrap: 'bin', found: 'find', done: 'ok', repaired: 'ok', undo: 'undo' };
 const LAB = { good: 'good', damaged: 'damaged', missing: 'missing', wrong: 'wrong item' };
-const STEP = { putaway: 'To put away', repair: 'In repair', claim: 'In claim', scrap: 'To scrap' };
+const STEP = { putaway: 'Ready for PO', po: 'On PO', repair: 'In repair', claim: 'In claim', scrap: 'To scrap' };
 const ACT = {
-  todo: { good: [['done', 'Putaway done']], damaged: [['claim', 'Amazon claim'], ['repair', 'Repair'], ['scrap', 'Scrap']], missing: [['claim', 'Amazon claim'], ['found', 'Found it']], wrong: [['claim', 'Amazon claim'], ['putaway', 'Putaway'], ['scrap', 'Scrap']] },
-  putaway: [['done', 'Putaway done'], ['undo', 'Undo']], repair: [['repaired', 'Repaired'], ['scrap', 'Scrap'], ['undo', 'Undo']], claim: [['done', 'Claim finished'], ['undo', 'Undo']], scrap: [['done', 'Scrap done'], ['undo', 'Undo']]
+  todo: { good: [['done', 'Put away without PO']], damaged: [['claim', 'Amazon claim'], ['repair', 'Repair'], ['scrap', 'Scrap']], missing: [['claim', 'Amazon claim'], ['found', 'Found it']], wrong: [['claim', 'Amazon claim'], ['putaway', 'Putaway'], ['scrap', 'Scrap']] },
+  po: [], putaway: [['done', 'Put away without PO'], ['undo', 'Undo']], repair: [['repaired', 'Repaired'], ['scrap', 'Scrap'], ['undo', 'Undo']], claim: [['done', 'Claim finished'], ['undo', 'Undo']], scrap: [['done', 'Scrap done'], ['undo', 'Undo']]
 };
 function piece(t) {
   const a = t.status === 'todo' ? ACT.todo[t.kind] : ACT[t.status], uc = t.kind === 'wrong' && t.status === 'todo';
-  return `<div class="it n" data-id="${t.id}">${pic(t.img)}<div class="nm"><div class="sku">${esc(t.sku)}</div><div class="sub">${uc ? 'Expected this SKU, another item came. ' : t.uc_sku ? 'UC: ' + esc(t.uc_sku) + '. ' : t.kind === 'wrong' ? '' : '<span class="p b">No UC SKU linked</span> '}Box ${esc(t.tracking.replace(/-/g, ', '))}</div></div><div class="st">${tag(t.kind === 'good' ? 'g' : 'b', n(t.qty) + ' ' + LAB[t.kind])} <span class="sub">${esc([t.kind === 'good' || t.status === 'todo' ? '' : STEP[t.status], t.note, t.decided_by && t.status !== 'todo' ? t.decided_by + ', ' + when(t.decided_at) : ''].filter(Boolean).join('. '))}</span></div>${canEdit ? `<div class="act">${uc ? '<input class="q uc" list="ucs" placeholder="Correct UC SKU" aria-label="Correct UC SKU">' : ''}${t.qty > 1 ? `<label class="sub">Pieces <input class="q k" inputmode="numeric" value="${t.qty}" aria-label="Pieces"></label>` : ''}${a.map((x, i) => `<button class="btn ${i ? '' : 'y'}" data-to="${x[0]}">${ic(TO[x[0]])}${x[1]}</button>`).join('')}</div>` : ''}</div>`;
+  return `<div class="it n" data-id="${t.id}">${pic(t.img)}<div class="nm"><div class="sku">${esc(t.sku)}</div><div class="sub">${uc ? 'Expected this SKU, another item came. ' : t.uc_sku ? 'UC: ' + esc(t.uc_sku) + '. ' : t.kind === 'wrong' ? '' : '<span class="p b">No UC SKU linked</span> '}Box ${esc(t.tracking.replace(/-/g, ', '))}</div></div><div class="st">${tag(t.kind === 'good' ? 'g' : 'b', n(t.qty) + ' ' + LAB[t.kind])} <span class="sub">${esc([t.status === 'po' ? 'On PO ' + t.po_no : t.kind === 'good' || t.status === 'todo' ? '' : STEP[t.status], t.note, t.decided_by && t.status !== 'todo' ? t.decided_by + ', ' + when(t.decided_at) : ''].filter(Boolean).join('. '))}</span></div>${canEdit ? `<div class="act">${uc ? '<input class="q uc" list="ucs" placeholder="Correct UC SKU" aria-label="Correct UC SKU">' : ''}${t.qty > 1 && a.length ? `<label class="sub">Pieces <input class="q k" inputmode="numeric" value="${t.qty}" aria-label="Pieces"></label>` : ''}${a.map((x, i) => `<button class="btn ${i ? '' : 'y'}" data-to="${x[0]}">${ic(TO[x[0]])}${x[1]}</button>`).join('')}</div>` : ''}</div>`;
 }
+// UC SKUs to choose from, loaded once
+function ucList() {
+  if (ucLoaded) return; ucLoaded = true;
+  api('ucsku_getList').then(d => { $('ucs').innerHTML = (d.skus || []).map(s => `<option value="${esc(s)}">`).join(''); }).catch(() => { ucLoaded = false; });
+}
+
+// ── Create PO: tick the checked boxes whose good pieces go into E3 ──
+let P = [], off = new Set(), chg = '';
+async function plan() {
+  open = { plan: 1 }; P = []; off = new Set(); chg = '';
+  $('bv').innerHTML = `<div class="ph1"><h2>Create PO in E3</h2>${X}</div><div class="empty"><div class="sk"></div></div>`; pop();
+  try { P = (await api('fbrPoPlan')).lines; if (open && open.plan) { planView(); ucList(); } } catch (e) { shut(); say(e.message); }
+}
+const boxesOf = () => [...new Set(P.map(l => l.tracking))].map(t => { const l = P.filter(x => x.tracking === t); return { t, l, err: l.some(x => x.err) }; });
+const ticked = () => boxesOf().filter(b => !b.err && !off.has(b.t)).flatMap(b => b.l);
+function planView() {
+  const at = $('bx').scrollTop;
+  $('bv').innerHTML = `<div class="ph1"><h2>Create PO in E3</h2><small>Good pieces of the ticked boxes go on one PO</small>${X}</div>` + (P.length ? boxesOf().map(b => `<label class="grp pk ${b.err ? 'b' : ''}"><input type="checkbox" data-p="${esc(b.t)}" ${b.err ? 'disabled' : off.has(b.t) ? '' : 'checked'}>Box ${esc(b.t.replace(/-/g, ', '))}<small>${n(b.l.reduce((a, l) => a + l.qty, 0))} pcs</small>${b.err ? '<span class="p b">' + ic('warn') + 'Choose SKU first</span>' : ''}</label>` + b.l.map(l => {
+    const ed = canEdit && l.kind !== 'wrong' && (l.err || chg === l.sku);
+    return `<div class="it n pl" data-sku="${esc(l.sku)}">${pic(l.img)}<div class="nm"><div class="sku">${esc(l.sku)}</div><div class="sub">${l.err ? `<span class="p b">${esc(l.err)}</span>` : 'Goes in as ' + l.parts.map(p => esc(p.sku) + ' x ' + n(p.qty)).join(' + ')}</div></div><div class="st">${tag('g', n(l.qty) + ' good')}</div><div class="act">${ed ? '<input class="q uc" list="ucs" placeholder="Correct UC SKU" aria-label="Correct UC SKU"><button class="btn y" data-x="skuset">' + ic('ok') + 'Save SKU</button>' : canEdit && l.kind !== 'wrong' ? `<button class="btn" data-x="skuchg">${ic('pen')}Change SKU</button>` : ''}</div></div>`;
+  }).join('')).join('') : '<div class="empty">No good pieces are waiting for a PO.</div>') + `<div class="foot bar"><p id="sum"></p><button class="btn" data-x="back">${ic('back')}Back</button>${canEdit && P.length ? `<button class="btn y" data-x="pomake">${ic('shelf')}Create PO</button>` : ''}</div>`;
+  $('bx').scrollTop = at; planSum();
+}
+function planSum() {
+  const l = ticked(), u = new Map(); l.forEach(x => x.parts.forEach(p => u.set(p.sku, (u.get(p.sku) || 0) + p.qty)));
+  $('sum').textContent = P.length ? `${n(new Set(l.map(x => x.tracking)).size)} boxes, ${n(l.reduce((a, x) => a + x.qty, 0))} pcs. PO: ${n(u.size)} SKUs, ${n([...u.values()].reduce((a, q) => a + q, 0))} units` : '';
+}
+
 function trash() {
   const all = D.tasks.filter(t => inBin(t) && (!find || (t.tracking + ' ' + t.sku + ' ' + t.uc_sku).toLowerCase().includes(find.toLowerCase())));
   const l = all.filter(t => t.kind === bin).sort((a, b) => (b.status === 'todo') - (a.status === 'todo'));
   $('v').innerHTML = `<div class="ph1 ls"><h2>Claim Needed</h2><small>${find ? 'search: ' + esc(find) : 'wrong and damaged pieces, claim them from Amazon'}</small>${find ? '<div class="sp"><button class="btn" data-x="clear">Clear search</button></div>' : ''}</div><div class="bins">${[['wrong', 'Wrong', 'x', 'another item came'], ['damaged', 'Damaged', 'crack', 'broken or not sellable']].map(k => `<button class="c" data-c="${k[0]}" aria-pressed="${bin === k[0]}"><span>${k[1]}</span><b>${n(qty(all.filter(t => t.kind === k[0])))}</b><small>pcs, ${k[3]}</small>${ic(k[2])}</button>`).join('')}</div>`
     + (l.length ? rows(l.map(piece), '') : `<div class="empty">No ${bin} pieces.</div>`);
-  if (canEdit && !ucLoaded && l.some(t => t.kind === 'wrong')) { ucLoaded = true; api('ucsku_getList').then(d => { $('ucs').innerHTML = (d.skus || []).map(s => `<option value="${esc(s)}">`).join(''); }).catch(() => { ucLoaded = false; }); }
+  if (canEdit && l.some(t => t.kind === 'wrong')) ucList();
 }
 
 // ── One box ──
@@ -545,7 +591,7 @@ async function saved(t) {
     $('bv').innerHTML = `<div class="ph1"><h2>Box ${esc(t.replace(/-/g, ', '))}</h2><small>Order ${esc(b.order_id)}, ${esc(b.carrier)}, ${b.state === 'closed' ? 'closed' : 'counted'} by ${esc(b.done_by)}, ${when(b.done_at)}${b.note ? '. ' + (b.state === 'closed' ? 'Reason: ' : 'Note: ') + esc(b.note) : ''}</small>${type(b.lines)}${X}</div>`
       + (b.lines.length ? HD + groups(b.lines, l => `<div class="it">${pic(l.img)}<div class="nm"><div class="sku">${esc(l.sku)}</div><div class="sub">${l.uc ? 'UC: ' + esc(l.uc) : 'No UC SKU linked'}</div><div class="sub">FNSKU ${esc(l.fnsku)}${l.disp ? ', Amazon: ' + esc(l.disp) : ''}</div></div><div class="ex"><i class="l">Expected</i><span class="exp">${l.qty}</span></div>${[l.good, l.damaged, l.wrong, l.missing].map((x, j) => `<div><i class="l">${COL[j][0]}</i><span class="exp">${ic(COL[j][1], COL[j][2])} ${x}</span></div>`).join('')}<div class="res">${l.missing ? tag('b', l.missing + ' missing') : l.extra ? tag('b', l.extra + ' extra') : tag('g', 'Qty matches')}</div><span></span></div>`) : '<div class="empty">Closed without counting.</div>')
       + (left.length ? `<div class="grp">Still to do<small>${n(qty(left))} pcs</small></div>` + left.map(piece).join('') : '')
-      + `<div id="ph">${photosHtml(d.photos)}</div><div class="foot bar"><p></p><button class="btn" data-x="back">${ic('back')}Back</button>${canEdit && m ? `<button class="btn" data-x="undo" data-b="${esc(t)}">${ic('undo')}${b.state === 'closed' ? 'Open again' : 'Count again'}</button>` : ''}${canEdit && b.state === 'received' && !toShelf(t).length && b.good + b.wrong ? `<button class="btn" data-x="unput" data-b="${esc(t)}">${ic('undo')}Undo putaway</button>` : ''}${canEdit && toShelf(t).length ? `<button class="btn ok" data-x="put" data-b="${esc(t)}">${ic('shelf')}Putaway done</button>` : ''}</div>`;
+      + `<div id="ph">${photosHtml(d.photos)}</div><div class="foot bar"><p></p><button class="btn" data-x="back">${ic('back')}Back</button>${canEdit && m ? `<button class="btn" data-x="undo" data-b="${esc(t)}">${ic('undo')}${b.state === 'closed' ? 'Open again' : 'Count again'}</button>` : ''}${canEdit && b.state === 'received' && b.hand ? `<button class="btn" data-x="unput" data-b="${esc(t)}">${ic('undo')}Undo putaway</button>` : ''}</div>`;
   } catch (e) { shut(); say(e.message); }
 }
 
@@ -590,9 +636,10 @@ async function run(fn, el) { if (busy) return; busy = true; if (el) el.disabled 
 
 $('f').onsubmit = e => { e.preventDefault(); const v = $('s').value; $('s').value = ''; if (v.trim()) run(() => scan(v)); };
 $('cards').onclick = e => { const c = e.target.closest('[data-t]'); if (c && D) { tab = c.dataset.t; find = kind = ''; page = 0; list(); if (tab === 'scan') $('s').focus({ preventScroll: true }); } };
+$('bv').addEventListener('change', e => { const t = e.target.dataset.p; if (t) { off[e.target.checked ? 'delete' : 'add'](t); planSum(); } });
 ['v', 'bv'].forEach(z => $(z).addEventListener('input', e => { if (e.target.matches('.k')) e.target.value = e.target.value.replace(/\D/g, ''); else if (e.target.closest('[data-i]')) calc(); }));
 // Reload after a step. If a checked box is open, show its new state
-async function fresh() { await load(); list(); if (open && !open.lines) await saved(open.t); }
+async function fresh() { await load(); list(); if (open && open.t && !open.lines) await saved(open.t); }
 const click = e => {
   const c = e.target.closest('[data-c]'); if (c) { bin = c.dataset.c; page = 0; return list(); }
   const kd = e.target.closest('[data-k]'); if (kd) { kind = kd.dataset.k; page = 0; return list(); }
@@ -608,7 +655,13 @@ const click = e => {
     open: () => box(D.boxes.find(y => y.t === b)), saved: () => saved(b), close: () => run(() => closeBoxes([b], 'Close box ' + b.replace(/-/g, ', ') + ' without counting?')),
     closeall: () => run(() => { const l = at(tab).filter(y => hit(y, find) && isKind(y, kind)).slice(0, 300).map(y => y.t); return closeBoxes(l, 'Close ' + l.length + ' boxes without counting?'); }),
     undo: () => run(async () => { await api('fbrReopen', { t: b }); if (open) shut(); await load(); say('Done'); }, x),
-    put: () => run(async () => { await api('fbrPutaway', { t: b }); await fresh(); const l = D.left.has(b); if (!l && open) shut(); say(l ? 'Putaway saved. Missing pieces are still open for this box.' : 'Putaway done for box ' + b.replace(/-/g, ', ')); }, x),
+    plan: () => plan(),
+    skuchg: () => { chg = x.closest('[data-sku]').dataset.sku; planView(); const i = [...$('bv').querySelectorAll('[data-sku]')].find(e => e.dataset.sku === chg); i.querySelector('.uc').focus(); },
+    skuset: () => run(async () => { const w = x.closest('[data-sku]'), u = w.querySelector('.uc').value.trim(); if (!u) return say('Choose the UC SKU first'); await api('fbrSkuSet', { sku: w.dataset.sku, uc_sku: u }); chg = ''; P = (await api('fbrPoPlan')).lines; planView(); say('SKU saved. The app will remember it.'); }, x),
+    pomake: () => run(async () => { const l = ticked(); if (!l.length) return say('Tick at least one box'); const d = await api('fbrPoCreate', { ids: l.map(y => y.id), pcs: l.reduce((a, y) => a + y.qty, 0) }); shut(); await load(); list(); say('PO ' + d.po + ' created, ' + d.units + ' units'); }, x),
+    podone: () => run(async () => { await api('rsv_grnVerified', { id: +b }); await load(); list(); say('Checking the putaway in Unicommerce'); }, x),
+    poagain: () => run(async () => { await api('rsv_requestUcPush', { id: +b }); await load(); list(); say('Sent again'); }, x),
+    pocancel: () => run(async () => { await api('fbrPoCancel', { po: b }); await load(); list(); say('PO cancelled. The pieces are ready for a new PO.'); }, x),
     unput: () => run(async () => { await api('fbrPutaway', { t: b, undo: true }); await fresh(); say('Box is back in Inspection Done'); }, x),
     later: () => run(async () => { await api('fbrArrive', { t: open.t }); shut(); await load(); say('Saved: this box is at our gate'); }, x),
     save: () => run(async () => { const k = calc(); if (k.blank) return say('Count every product first. If none came, enter it in Missing.'); if (k.off) return say('Good, damaged, wrong and missing together must match the expected pieces.'); await api('fbrReceive', { t: open.t, lines: k.out, note: $('nt').value }); const t = open.t; shut(); await load(); say('Box ' + t.replace(/-/g, ', ') + ' saved in ' + (D.left.has(t) ? 'Inspection Done' : 'Putaway Done')); }, x),
