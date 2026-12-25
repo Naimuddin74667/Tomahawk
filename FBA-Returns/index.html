@@ -320,6 +320,13 @@ main{padding:12px 16px 32px}.cards{grid-template-columns:1fr 1fr}.scan input,.sc
 .chips{margin:0;width:100%}.pager .btn{height:44px;padding:0 18px}.x{flex:none}#bx .ph1{padding:12px 16px}#bx .ph1 h2{flex:0 1 min-content}#bx .ph1 small{display:block;flex:1 1 0;min-width:0}.type{order:9;flex:1 0 100%;margin:0;text-align:center;font-size:22px}}
 @media(min-width:601px) and (max-width:900px){.cards{grid-template-columns:repeat(6,minmax(0,1fr))}.c{padding:10px}}
 .r.dn .acts{min-width:0}
+.se div{font-size:13px;line-height:1.5;color:var(--text-secondary)}.se .p,.res .p{white-space:nowrap}.res div{font-size:12px;line-height:1.5}
+@media(max-width:900px){.r.dn .se{grid-column:1/-1;text-align:left}.r.dn .se:empty{display:none}}
+@media(min-width:901px){.r.dn>:nth-child(n+7){order:1}.r.dn>.se{order:0}.r.dn{grid-template-columns:1.25fr .9fr .75fr 1fr .8fr .55fr minmax(230px,2.1fr) minmax(126px,.9fr) minmax(140px,1fr) 104px}}
+@media(min-width:1201px) and (max-width:1600px){.r.dn>:nth-child(3){display:none}.r.dn{grid-template-columns:123px 90px 1fr .8fr 56px minmax(300px,3fr) 126px 146px 96px}}
+@media(min-width:901px) and (max-width:1200px){.r.dn>:nth-child(3),.r.dn>:nth-child(5){display:none}.r.dn{grid-template-columns:123px .9fr .9fr 50px minmax(200px,3fr) 122px 140px 74px}}
+@media(min-width:901px) and (max-width:1000px){.r.dn>:nth-child(4){display:none}.r.dn{grid-template-columns:123px 80px 50px minmax(180px,1fr) 122px 140px 74px}}
+@media(max-width:900px){#bx .it .res:has(div){grid-column:1/-1!important}}
 /* Small PC and laptop screens: the same page, tighter, so nothing important needs a scroll */
 @media(min-width:901px) and (max-height:760px){
 html .site-header{min-height:0!important;height:44px!important;padding-top:0!important;padding-bottom:0!important}html .site-header .logo-svg-wrap svg{height:30px!important;width:auto!important}html .site-header .header-right>*{transform:scale(.82);transform-origin:right center}
@@ -449,16 +456,24 @@ function pairUp() {
   D.extra = D.match.extra.filter(e => e.rest).map(e => ({ ...e, tracking: e.t, qty: e.rest, uc_sku: (D.products[e.sku] || {}).uc || e.uc, kind: 'extra' }));
 }
 const inBox = l => { const b = [...new Set(l)]; return b.length > 1 ? n(b.length) + ' boxes' : 'box ' + esc(b[0].replace(/-/g, ', ')); };
-// What happened to the short and extra pieces of a box (or of one SKU in it)
-function pairTags(t, missing, extra, sku) {
-  const my = l => l.filter(k => k.tracking === t && (!sku || k.sku === sku)), f = my(D.found), w = my(D.wait), e = D.match.extra.filter(k => k.t === t && (!sku || k.sku === sku)), to = e.flatMap(k => k.to), g = to.reduce((a, k) => a + k[1], 0), o = [];
-  const m = missing - qty(f) - qty(w), x = extra - g, xw = e.some(k => k.rest && k.wait);
-  if (f.length) o.push(`<span class="p g">${ic('ok')}${n(qty(f))} short${sku ? ', found in ' + inBox(f.map(k => k.box)) : ' found'}</span>`);
-  if (w.length) o.push(`<span class="p">${ic('clock')}${n(qty(w))} short, waiting</span>`);
-  if (m > 0) o.push(tag('b', n(m) + ' missing'));
-  if (g) o.push(`<span class="p g">${ic('ok')}${n(g)} extra${sku ? ', for ' + inBox(to.map(k => k[0])) : ' matched'}</span>`);
-  if (x > 0) o.push(xw || !e.some(k => k.rest) ? `<span class="p">${ic('plus')}${n(x)} extra${xw ? ', waiting' : ''}</span>` : tag('b', n(x) + ' extra'));
-  return o;
+// Short and extra pieces of a box (or of one SKU in it): how many, and in plain words what happened to them
+function pairs(t, missing, extra, sku) {
+  const my = l => l.filter(k => k.tracking === t && (!sku || k.sku === sku)), o = [], more = w => 'waiting for ' + n(w.boxes) + ' more box' + (w.boxes > 1 ? 'es' : '');
+  const add = (c, q, s, text) => { const y = o.find(k => k.c === c && k.s === s && k.text === text); if (y) y.q += q; else if (q > 0) o.push({ c, q, s, text }); };
+  my(D.found).forEach(k => add('b', k.qty, k.sku, 'found in ' + inBox([k.box])));
+  my(D.wait).forEach(k => add('b', k.qty, k.sku, more(k.wait)));
+  my(D.tasks).filter(k => k.kind === 'missing').forEach(k => add('b', k.qty, k.sku, k.status === 'claim' ? 'in Amazon claim' : 'not found, claim it'));
+  add('b', missing - qty(o.map(k => ({ qty: k.q }))), '', 'finished');
+  const e = D.match.extra.filter(k => k.t === t && (!sku || k.sku === sku));
+  e.forEach(k => {
+    const g = k.to.reduce((a, x) => a + x[1], 0);
+    k.to.forEach(x => add('g', x[1], k.sku, 'for ' + inBox([x[0]])));
+    add('g', k.rest, k.sku, k.wait ? more(k.wait) : 'not matched'); add('g', k.qty - g - k.rest, k.sku, 'kept');
+  });
+  add('g', extra - e.reduce((a, k) => a + k.qty, 0), '', 'wrong item');
+  // The product name only when the box has more than one product in this list
+  const many = !sku && new Set(o.map(k => k.s)).size > 1, name = k => many && k.s ? esc((D.products[k.s] || {}).uc || k.s) + ', ' : '';
+  return o.map(k => `<div><span class="p ${k.c}">${ic(k.c === 'b' ? 'miss' : 'plus')}${n(k.q)} ${k.c === 'b' ? 'short' : 'extra'}</span> ${name(k)}${k.text}</div>`).join('');
 }
 // Upcoming holds late and returned boxes too (the server calls them "prob")
 const at = p => D.boxes.filter(b => p === 'way' ? b.place === 'way' || b.place === 'prob' : b.place === p);
@@ -487,11 +502,11 @@ function row(b) {
 function doneRow(b) {
   const bits = [], left = tab === 'insp' && D.left.get(b.tracking), up = left ? qty(toShelf(b.tracking)) : 0;
   if (b.state === 'closed') bits.push('<span class="p">Closed: ' + esc(b.note) + '</span>');
-  else if (left) {   // only the next step; short, extra and matched pieces are inside View
+  else if (left) {   // only the next step; short, extra and matched pieces have their own column
     if (up) bits.push(`<span class="p">${ic('shelf')}Create PO, ${n(up)} pcs</span>`);
     [...new Set(left.filter(k => k.status === 'po').map(k => k.po_no))].forEach(k => bits.push(`<span class="p g">${ic('clock')}On PO ${esc(k)}</span>`));
-  } else { bits.push(...pairTags(b.tracking, b.missing, b.extra)); if (b.damaged) bits.push(tag('b', b.damaged + ' damaged')); if (b.wrong) bits.push(tag('b', b.wrong + ' wrong')); if (!bits.length) bits.push(tag('g', 'All good')); }
-  return `<div class="r dn"><b>${esc(b.tracking.replace(/-/g, ', '))}</b><span>${esc(b.order_id)}</span><span>${esc(b.carrier)}</span><span>${when(b.done_at)}</span><span>${esc(b.done_by)}</span><span>${b.state === 'closed' ? '' : n(b.good + b.damaged + b.wrong) + '/'}${n(b.expected)}<i class="l"> pcs</i></span><span>${boxType(b)}</span><span>${bits.join(' ')}</span><div class="acts"><button class="btn" data-x="saved" data-b="${esc(b.tracking)}">${ic('eye')}View</button></div></div>`;
+  } else { if (b.damaged) bits.push(tag('b', b.damaged + ' damaged')); if (b.wrong) bits.push(tag('b', b.wrong + ' wrong')); if (!bits.length) bits.push(tag('g', b.missing || b.extra ? 'Finished' : 'All good')); }
+  return `<div class="r dn"><b>${esc(b.tracking.replace(/-/g, ', '))}</b><span>${esc(b.order_id)}</span><span>${esc(b.carrier)}</span><span>${when(b.done_at)}</span><span>${esc(b.done_by)}</span><span>${b.state === 'closed' ? '' : n(b.good + b.damaged + b.wrong) + '/'}${n(b.expected)}<i class="l"> pcs</i></span><span>${boxType(b)}</span><span>${bits.join(' ')}</span><div class="se">${b.state === 'closed' ? '' : pairs(b.tracking, b.missing, b.extra)}</div><div class="acts"><button class="btn" data-x="saved" data-b="${esc(b.tracking)}">${ic('eye')}View</button></div></div>`;
 }
 // One E3 PO made here, until its putaway is found in Unicommerce
 function poRow(p) {
@@ -527,7 +542,7 @@ function list() {
   const F = `<div class="chips">${[['', 'All'], ['g', 'Sellable', 'cart'], ['b', 'Non sellable', 'nocart']].concat(tab === 'way' ? [['late', 'Late', 'clock'], ['ret', 'Returned', 'undo']] : []).map(k => `<button class="chip" data-k="${k[0]}" aria-pressed="${kind === k[0]}">${k[2] ? ic(k[2], k[0] === 'g' ? 'ig' : 'id') : ''}${k[1]} (${n(found.filter(b => isKind(b, k[0])).length + (k[0] ? 0 : tab === 'count' ? D.waiting.filter(w => !find || w.tracking.includes(find.toUpperCase())).length : 0))})</button>`).join('')}</div>`;
   $('v').innerHTML = `<div class="ph1 ls"><h2>${T[0]}</h2><small>${find ? 'search: ' + esc(find) + ', ' + n(all.length + wait.length) + ' found' : T[1]}</small>${F}<div class="sp">${find ? '<button class="btn" data-x="clear">Clear search</button>' : ''}${canEdit && up ? `<button class="btn y" data-x="plan">${ic('shelf')}Create PO (${n(up)} pcs)</button>` : ''}${canEdit && all.length > 1 && (tab === 'count' || kind === 'late' || kind === 'ret') ? `<button class="btn" data-x="closeall">${ic('boxx')}Close all ${n(Math.min(300, all.length))}</button>` : ''}</div></div>`
     + (tab === 'insp' && D.pos.length ? '<div class="pos">' + D.pos.map(poRow).join('') + '</div>' : '')
-    + (all.length || wait.length ? rows(wait.map(w => `<div class="r"><b>${esc(w.tracking)}</b><span>No data yet</span><span></span><span>${when(w.arrived_at)}</span><span></span><span></span><span></span><span><span class="p">${ic('hold')}Keep aside</span></span><div class="acts">${canEdit ? `<button class="btn" data-x="undo" data-b="${esc(w.tracking)}">${ic('bin')}Remove</button>` : ''}</div></div>`).concat(all.map(mine ? doneRow : row)), mine ? HEAD.replace('r h', 'r h dn').replace('Shipped', 'Checked').replace('SKUs', 'By').replace('Status', tab === 'insp' ? 'Next step' : 'Result') : tab === 'count' ? HEAD.replace('Shipped', 'Delivered') : HEAD) : '<div class="empty">' + (tab === 'insp' ? 'Nothing waiting. Scan and check a box, it comes here.' : 'No boxes here.') + '</div>');
+    + (all.length || wait.length ? rows(wait.map(w => `<div class="r"><b>${esc(w.tracking)}</b><span>No data yet</span><span></span><span>${when(w.arrived_at)}</span><span></span><span></span><span></span><span><span class="p">${ic('hold')}Keep aside</span></span><div class="acts">${canEdit ? `<button class="btn" data-x="undo" data-b="${esc(w.tracking)}">${ic('bin')}Remove</button>` : ''}</div></div>`).concat(all.map(mine ? doneRow : row)), mine ? HEAD.replace('r h', 'r h dn').replace('Shipped', 'Checked').replace('SKUs', 'By').replace('Status', (tab === 'insp' ? 'Next step' : 'Result') + '</span><span class="se">Short / Extra') : tab === 'count' ? HEAD.replace('Shipped', 'Delivered') : HEAD) : '<div class="empty">' + (tab === 'insp' ? 'Nothing waiting. Scan and check a box, it comes here.' : 'No boxes here.') + '</div>');
 }
 const pic = u => u ? `<img class="pic" alt="" loading="lazy" src="${esc(u)}">` : '<div class="pic">No photo</div>';
 
@@ -654,7 +669,7 @@ async function saved(t) {
   try {
     const d = await api('fbrGet', null, '&t=' + encodeURIComponent(t)), b = d.box, left = D.left.get(t) || []; if (!open || open.t !== t) return;
     $('bv').innerHTML = `<div class="ph1"><h2>Box ${esc(t.replace(/-/g, ', '))}</h2><small>Order ${esc(b.order_id)}, ${esc(b.carrier)}, ${b.state === 'closed' ? 'closed' : 'counted'} by ${esc(b.done_by)}, ${when(b.done_at)}${b.note ? '. ' + (b.state === 'closed' ? 'Reason: ' : 'Note: ') + esc(b.note) : ''}</small>${type(b.lines)}${X}</div>`
-      + (b.lines.length ? HD + groups(b.lines, l => `<div class="it">${pic(l.img)}<div class="nm"><div class="sku">${esc(l.uc || l.sku)}</div>${l.uc ? amz(l.uc, l.sku) && `<div class="sub">${amz(l.uc, l.sku)}</div>` : '<div class="sub">No UC SKU linked</div>'}<div class="sub">FNSKU ${esc(l.fnsku)}${l.disp ? ', Amazon: ' + esc(l.disp) : ''}</div></div><div class="ex"><i class="l">Expected</i><span class="exp">${l.qty}</span></div>${[l.good, l.damaged, l.wrong, l.missing].map((x, j) => `<div><i class="l">${COL[j][0]}</i><span class="exp">${ic(COL[j][1], COL[j][2])} ${x}</span></div>`).join('')}<div class="res">${pairTags(t, l.missing, l.extra, l.sku).join(' ') || tag('g', 'Qty matches')}</div><span></span></div>`) : '<div class="empty">Closed without counting.</div>')
+      + (b.lines.length ? HD + groups(b.lines, l => `<div class="it">${pic(l.img)}<div class="nm"><div class="sku">${esc(l.uc || l.sku)}</div>${l.uc ? amz(l.uc, l.sku) && `<div class="sub">${amz(l.uc, l.sku)}</div>` : '<div class="sub">No UC SKU linked</div>'}<div class="sub">FNSKU ${esc(l.fnsku)}${l.disp ? ', Amazon: ' + esc(l.disp) : ''}</div></div><div class="ex"><i class="l">Expected</i><span class="exp">${l.qty}</span></div>${[l.good, l.damaged, l.wrong, l.missing].map((x, j) => `<div><i class="l">${COL[j][0]}</i><span class="exp">${ic(COL[j][1], COL[j][2])} ${x}</span></div>`).join('')}<div class="res">${pairs(t, l.missing, l.extra, l.sku) || tag('g', 'Qty matches')}</div><span></span></div>`) : '<div class="empty">Closed without counting.</div>')
       + (left.length ? `<div class="grp">${toShelf(t).length ? 'Next step: Create PO' : 'On PO, put it away in Uniware'}<small>${n(qty(left))} pcs</small></div>` + left.map(piece).join('') : '')
       + `<div id="ph">${photosHtml(d.photos)}</div><div class="foot bar"><p></p><button class="btn" data-x="back">${ic('back')}Back</button>${canEdit && m ? `<button class="btn" data-x="undo" data-b="${esc(t)}">${ic('undo')}${b.state === 'closed' ? 'Open again' : 'Count again'}</button>` : ''}${canEdit && b.state === 'received' && b.hand ? `<button class="btn" data-x="unput" data-b="${esc(t)}">${ic('undo')}Undo putaway</button>` : ''}${canEdit && toShelf(t).length ? `<button class="btn y" data-x="plan">${ic('shelf')}Go to Create PO</button>` : ''}</div>`;
   } catch (e) { shut(); say(e.message); }
