@@ -238,7 +238,7 @@ main{padding:18px 36px 48px}
 .sku{font-weight:700;overflow-wrap:anywhere}.sub{color:var(--text-secondary);font-size:13px;overflow-wrap:anywhere}
 .q{width:100%;height:44px;text-align:center;border:1px solid var(--border-default);border-radius:10px;background:var(--bg-base);font-weight:700;font-size:16px}
 .exp{font-size:20px;font-weight:800}.l{display:none;font-style:normal}
-.pos{border-top:1px solid var(--border-subtle);max-height:138px;overflow:auto;flex:none}.po{display:flex;align-items:center;gap:6px 14px;flex-wrap:wrap;padding:5px 10px;background:var(--hero-soft);font-size:14px}.po+.po{border-top:1px solid var(--border-subtle)}.po span{flex:1 1 260px;color:var(--text-secondary);overflow-wrap:anywhere}.po .btn{height:32px;padding:0 12px;font-size:13px}.pk{cursor:pointer}.pk input{width:22px;height:22px;accent-color:var(--hero);flex:none}.pk .p{margin-left:auto}.pl .nm .sub{white-space:normal!important}
+.pos{border-top:1px solid var(--border-subtle);max-height:138px;overflow:auto;flex:none}.po{display:flex;align-items:center;gap:6px 14px;flex-wrap:wrap;padding:5px 10px;background:var(--hero-soft);font-size:14px}.po+.po{border-top:1px solid var(--border-subtle)}.po span{flex:1 1 260px;color:var(--text-secondary);overflow-wrap:anywhere}.po .btn{height:32px;padding:0 12px;font-size:13px}.r:has([data-x=open],[data-x=saved]){cursor:pointer}.pg{border-top:1px solid var(--border-subtle);padding-bottom:12px}.ph1+.pg{border-top:0}#bx .pg .it{border-top:0;grid-template-columns:22px 44px minmax(0,1.7fr) minmax(0,1fr) auto}#bx .pg .pic{width:44px;height:44px}.ck,.pk input{width:20px;height:20px;margin:0;accent-color:var(--hero);flex:none;cursor:pointer}.pg.b{background:var(--c-red-dim)}.pg.no .pl>:not(.ck):not(.act){opacity:.55}.bxs{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(215px,100%),1fr));gap:6px;padding:0 18px 0 52px}.pk{display:flex;align-items:center;gap:8px;min-width:0;min-height:34px;padding:3px 10px;border:1px solid var(--border-subtle);border-radius:8px;cursor:pointer;font-size:13px;color:var(--text-secondary)}.pk.on{color:var(--text-primary);background:var(--hero-soft)}.pk input{width:17px;height:17px}.pk span{overflow-wrap:anywhere;min-width:0}.pk b{margin-left:auto;white-space:nowrap}.pl .big{font-size:22px;font-weight:800;margin-right:6px}#bx{scrollbar-width:thin;scrollbar-color:var(--text-secondary) transparent}#bx .ph1 .sp+.x{margin-left:0}@media(max-width:900px){#bx .ph1 .sp{order:9}#bx .ph1 .sp:empty{display:none}#bx .ph1 .sp+.x{margin-left:auto}#bx .pg .it{grid-template-columns:22px 44px minmax(0,1fr);padding:12px 12px 8px}.pg .n .st{grid-column:3}.pg .n .act{grid-column:1/-1}.bxs{padding:0 12px}.pk{min-height:44px}}.pl .nm .sub{white-space:normal!important}
 @media(max-width:900px){.pos{max-height:none}.po{padding:10px}.po .btn{height:44px;flex:1}.po span{flex-basis:100%;order:2}.po .btn{order:3}}
 .note{width:100%;height:44px;border:1px solid var(--border-default);border-radius:10px;background:var(--bg-base);padding:0 14px}
 .foot{display:flex;gap:10px;align-items:center;justify-content:flex-end;padding:14px 16px;border-top:1px solid var(--border-subtle);flex-wrap:wrap}.foot p{margin:0 auto 0 0;font-weight:600}
@@ -510,14 +510,21 @@ async function plan() {
   $('bv').innerHTML = `<div class="ph1"><h2>Create PO in E3</h2>${X}</div><div class="empty"><div class="sk"></div></div>`; pop();
   try { P = (await api('fbrPoPlan')).lines; if (open && open.plan) { planView(); ucList(); } } catch (e) { shut(); say(e.message); }
 }
-const boxesOf = () => [...new Set(P.map(l => l.tracking))].map(t => { const l = P.filter(x => x.tracking === t); return { t, l, err: l.some(x => x.err) }; });
-const ticked = () => boxesOf().filter(b => !b.err && !off.has(b.t)).flatMap(b => b.l);
+// One group per product; every box with that product is a small tick below it. A PO takes ticked, linked pieces only.
+const planGroups = () => { const G = new Map(); P.forEach(l => { const k = l.kind === 'wrong' ? 'w' + l.id : l.sku; G.set(k, (G.get(k) || []).concat(l)); }); return [...G].sort((a, b) => !!b[1][0].err - !!a[1][0].err || qty(b[1]) - qty(a[1])); };
+const ticked = () => P.filter(l => !l.err && !off.has(l.id));
 function planView() {
-  const at = $('bx').scrollTop;
-  $('bv').innerHTML = `<div class="ph1"><h2>Create PO in E3</h2><small>Good pieces of the ticked boxes go on one PO</small>${X}</div>` + (P.length ? boxesOf().map(b => `<label class="grp pk ${b.err ? 'b' : ''}"><input type="checkbox" data-p="${esc(b.t)}" ${b.err ? 'disabled' : off.has(b.t) ? '' : 'checked'}>Box ${esc(b.t.replace(/-/g, ', '))}<small>${n(b.l.reduce((a, l) => a + l.qty, 0))} pcs</small>${b.err ? '<span class="p b">' + ic('warn') + 'Choose SKU first</span>' : ''}</label>` + b.l.map(l => {
-    const ed = canEdit && l.kind !== 'wrong' && (l.err || chg === l.sku);
-    return `<div class="it n pl" data-sku="${esc(l.sku)}">${pic(l.img)}<div class="nm"><div class="sku">${esc(l.uc || l.sku)}</div><div class="sub">${[l.err ? `<span class="p b">${esc(l.err)}</span>` : l.parts.length === 1 && l.parts[0].sku === l.uc ? '' : 'Goes in as ' + l.parts.map(p => esc(p.sku) + ' x ' + n(p.qty)).join(' + '), l.kind === 'wrong' ? '' : amz(l.uc, l.sku)].filter(Boolean).join('. ')}</div></div><div class="st">${tag('g', n(l.qty) + ' good')}</div><div class="act">${ed ? '<input class="q uc" list="ucs" placeholder="Correct UC SKU" aria-label="Correct UC SKU"><button class="btn y" data-x="skuset">' + ic('ok') + 'Save SKU</button>' : canEdit && l.kind !== 'wrong' ? `<button class="btn" data-x="skuchg">${ic('pen')}Change SKU</button>` : ''}</div></div>`;
-  }).join('')).join('') : '<div class="empty">No good pieces are waiting for a PO.</div>') + `<div class="foot bar"><p id="sum"></p><button class="btn" data-x="back">${ic('back')}Back</button>${canEdit && P.length ? `<button class="btn y" data-x="pomake">${ic('shelf')}Create PO</button>` : ''}</div>`;
+  const at = $('bx').scrollTop, G = planGroups(), free = P.filter(l => !l.err), all = free.length && free.every(l => !off.has(l.id));
+  const old = new Map([...$('bv').querySelectorAll('.pl .uc')].map(e => [e.closest('[data-sku]').dataset.sku, e.value]));
+  const row = ([k, g]) => {
+    const l = g[0], on = l.err ? [] : g.filter(x => !off.has(x.id)), q = qty(on.length ? on : g), ed = canEdit && l.kind !== 'wrong' && (l.err || chg === l.sku);
+    const per = l.parts.map(p => esc(p.sku) + ' x ' + n(p.qty / l.qty * q)).join(' + ');
+    return `<div class="pg ${l.err ? 'b' : on.length ? '' : 'no'}" data-sku="${esc(l.sku)}"><div class="it n pl"><input type="checkbox" class="ck" data-g="${esc(k)}" aria-label="Tick all boxes of ${esc(l.uc || l.sku)}" ${l.err ? 'disabled' : on.length === g.length ? 'checked' : on.length ? 'data-half' : ''}>${pic(l.img)}<div class="nm"><div class="sku">${esc(l.uc || l.sku)}</div><div class="sub">${[l.err ? `<span class="p b">${esc(l.err)}</span>` : l.parts.length === 1 && l.parts[0].sku === l.uc ? '' : 'Goes in as ' + per, l.kind === 'wrong' ? '' : amz(l.uc, l.sku)].filter(Boolean).join('. ')}</div></div><div class="st"><b class="big">${n(q)}</b><span class="sub">pcs ${l.err || on.length ? '' : 'not ticked, '}in ${n((on.length ? on : g).length)} ${(on.length ? on : g).length > 1 ? 'boxes' : 'box'}</span></div><div class="act">${ed ? `<input class="q uc" list="ucs" placeholder="Correct UC SKU" aria-label="Correct UC SKU" value="${esc(old.get(l.sku) || '')}"><button class="btn y" data-x="skuset">${ic('ok')}Save SKU</button>` : canEdit && l.kind !== 'wrong' ? `<button class="btn" data-x="skuchg">${ic('pen')}Change SKU</button>` : ''}</div></div>`
+      + `<div class="bxs">${g.map(x => `<label class="pk ${l.err ? '' : off.has(x.id) ? '' : 'on'}"><input type="checkbox" data-p="${x.id}" ${l.err ? 'disabled' : off.has(x.id) ? '' : 'checked'}><span>${esc(x.tracking.replace(/-/g, ', '))}</span><b>${n(x.qty)} pcs</b></label>`).join('')}</div></div>`;
+  };
+  $('bv').innerHTML = `<div class="ph1"><h2>Create PO in E3</h2><small>Ticked boxes go on one PO</small><div class="sp">${free.length > 1 ? `<button class="btn" data-x="pall">${ic(all ? 'boxx' : 'ok')}${all ? 'Untick all' : 'Tick all'}</button>` : ''}</div>${X}</div>` + (P.length ? G.map(row).join('') : '<div class="empty">No good pieces are waiting for a PO.</div>')
+    + `<div class="foot bar"><p id="sum"></p><button class="btn" data-x="back">${ic('back')}Back</button>${canEdit && P.length ? `<button class="btn y" data-x="pomake">${ic('shelf')}Create PO</button>` : ''}</div>`;
+  $('bv').querySelectorAll('[data-half]').forEach(e => { e.indeterminate = true; });
   $('bx').scrollTop = at; planSum();
 }
 function planSum() {
@@ -638,11 +645,18 @@ async function run(fn, el) { if (busy) return; busy = true; if (el) el.disabled 
 
 $('f').onsubmit = e => { e.preventDefault(); const v = $('s').value; $('s').value = ''; if (v.trim()) run(() => scan(v)); };
 $('cards').onclick = e => { const c = e.target.closest('[data-t]'); if (c && D) { tab = c.dataset.t; find = kind = ''; page = 0; list(); if (tab === 'scan') $('s').focus({ preventScroll: true }); } };
-$('bv').addEventListener('change', e => { const t = e.target.dataset.p; if (t) { off[e.target.checked ? 'delete' : 'add'](t); planSum(); } });
+$('bv').addEventListener('change', e => {
+  const { p, g } = e.target.dataset; if (!p && !g) return;
+  const ids = p ? [+p] : planGroups().find(x => x[0] === g)[1].map(l => l.id);
+  ids.forEach(i => off[e.target.checked ? 'delete' : 'add'](i)); planView();
+  const c = [...$('bv').querySelectorAll('[data-p],[data-g]')].find(x => p ? x.dataset.p === p : x.dataset.g === g); if (c) c.focus({ preventScroll: true });
+});
 ['v', 'bv'].forEach(z => $(z).addEventListener('input', e => { if (e.target.matches('.k')) e.target.value = e.target.value.replace(/\D/g, ''); else if (e.target.closest('[data-i]')) calc(); }));
 // Reload after a step. If a checked box is open, show its new state
 async function fresh() { await load(); list(); if (open && open.t && !open.lines) await saved(open.t); }
 const click = e => {
+  const line = e.target.closest('.r'), go = line && !e.target.closest('button,a,input') && !String(getSelection()) && line.querySelector('[data-x=open],[data-x=saved]');
+  if (go) return go.click();   // the whole line opens the box
   const c = e.target.closest('[data-c]'); if (c) { bin = c.dataset.c; page = 0; return list(); }
   const kd = e.target.closest('[data-k]'); if (kd) { kind = kd.dataset.k; page = 0; return list(); }
   const to = e.target.closest('[data-to]');
@@ -658,6 +672,7 @@ const click = e => {
     closeall: () => run(() => { const l = at(tab).filter(y => hit(y, find) && isKind(y, kind)).slice(0, 300).map(y => y.t); return closeBoxes(l, 'Close ' + l.length + ' boxes without counting?'); }),
     undo: () => run(async () => { await api('fbrReopen', { t: b }); if (open) shut(); await load(); say('Done'); }, x),
     plan: () => plan(),
+    pall: () => { const f = P.filter(l => !l.err), all = f.every(l => !off.has(l.id)); off = new Set(all ? f.map(l => l.id) : []); planView(); },
     skuchg: () => { chg = x.closest('[data-sku]').dataset.sku; planView(); const i = [...$('bv').querySelectorAll('[data-sku]')].find(e => e.dataset.sku === chg); i.querySelector('.uc').focus(); },
     skuset: () => run(async () => { const w = x.closest('[data-sku]'), u = w.querySelector('.uc').value.trim(); if (!u) return say('Choose the UC SKU first'); await api('fbrSkuSet', { sku: w.dataset.sku, uc_sku: u }); chg = ''; P = (await api('fbrPoPlan')).lines; planView(); say('SKU saved. The app will remember it.'); }, x),
     pomake: () => run(async () => { const l = ticked(); if (!l.length) return say('Tick at least one box'); const d = await api('fbrPoCreate', { ids: l.map(y => y.id), pcs: l.reduce((a, y) => a + y.qty, 0) }); shut(); await load(); list(); say('PO ' + d.po + ' created, ' + d.units + ' units'); }, x),
