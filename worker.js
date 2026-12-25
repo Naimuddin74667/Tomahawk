@@ -447,8 +447,8 @@ async function runStockAlertCheck(env, opts) {
 // portals every 15 min and POSTs it here:
 //   VLDD → sellerflex.amazon.in/api/returns/otp
 //   XDQP → smarthub.amazon.in/api/returns/otp
-// Group message by SK's bot as soon as Amazon gives an OTP (rotpGroupSend). 1 PM: link to the gate
-// watchman with the Meta test number (same token as Stock Alert), until retired.
+// Group message by SK's bot as soon as Amazon gives an OTP (rotpGroupSend). The old
+// 1 PM Meta link (rotpDailySend) was stopped 25-Dec-2026 and is no longer called.
 // Auth: X-Otp-Key header must equal the Worker secret ROTP_KEY.
 // Recipients: sa_settings 'rotp_wa_recipients' (default = test number below).
 // ══════════════════════════════════════════════════════════════════
@@ -8523,10 +8523,6 @@ export default {
     }
     if (rotpIsClearWindow(event.scheduledTime || Date.now())) {
       ctx.waitUntil(rotpClearDay(env).catch(err => console.error('return otp clear:', err.message)));
-    }
-    // Return OTP — one WhatsApp a day at 1:00 PM IST (retries until 2:29 PM).
-    if (rotpIsSendWindow(event.scheduledTime || Date.now())) {
-      ctx.waitUntil(rotpDailySend(env, event.scheduledTime).catch(err => console.error('return otp daily:', err.message)));
     }
     const waSlot = waSlotForTick(event.scheduledTime || Date.now());
     if (waSlot) {
