@@ -2960,47 +2960,6 @@ function customerCareOpenStatus(now) {
 // Paused 26 Nov 2026 to save D1 free-tier quota. Flip to false to resume.
 const MAIL_BOT_PAUSED = true;
 
-// One-time, 25-Dec-2026: delete the FBA Returns TEST boxes (Naimuddin tested on 10 boxes before go-live
-// and approved the delete). Backup in deleted_rows_backup first; refuses if the rows differ from what was
-// checked. Runs once on the next cron tick. Remove this function after it has run.
-let fbrTestCleanupDone = false;
-async function cleanupFbrTestBoxes(env) {
-  if (fbrTestCleanupDone) return;
-  fbrTestCleanupDone = true;
-  const DB = env.DB, REF = 'FBR-TEST-251226', CUT = '2026-12-25 07:27:00';   // UTC, when the delete was approved
-  const BOXES = ['52154960981', '52154713472', '52155026291', '52154817212', '52154737961', '52154763076', '52154699376', '52154989983', '52154713251', '52154971315'];
-  const IN = BOXES.map(t => `'${t}'`).join(',');
-  await DB.prepare("CREATE TABLE IF NOT EXISTS worker_migrations (name TEXT PRIMARY KEY, ran_at TEXT DEFAULT (datetime('now')))").run();
-  await DB.prepare("CREATE TABLE IF NOT EXISTS deleted_rows_backup (id INTEGER PRIMARY KEY AUTOINCREMENT, ref TEXT, tbl TEXT, row_json TEXT, deleted_at TEXT DEFAULT (datetime('now')))").run();
-  const m = await DB.prepare("INSERT OR IGNORE INTO worker_migrations (name) VALUES ('delete_fbr_test_boxes_v1')").run();
-  if (!(m.meta && m.meta.changes)) return;   // already ran
-  const save = o => DB.prepare("INSERT INTO deleted_rows_backup (ref, tbl, row_json) VALUES (?, '_report', ?)").bind(REF, JSON.stringify(o)).run();
-  const report = { started: new Date().toISOString() };
-  try {
-    const boxes = (await DB.prepare(`SELECT * FROM fbr_boxes WHERE tracking IN (${IN})`).all()).results || [];
-    const tasks = (await DB.prepare(`SELECT * FROM fbr_tasks WHERE tracking IN (${IN})`).all()).results || [];
-    report.before = { boxes: boxes.length, tasks: tasks.length };
-    const late = [...boxes.flatMap(b => [b.arrived_at, b.done_at]), ...tasks.flatMap(t => [t.created_at, t.decided_at])].some(x => x && x > CUT);
-    if (boxes.length !== 10 || tasks.length !== 39 || tasks.some(t => t.id > 39) || late) {
-      report.skipped = 'rows do not match the checked test boxes - nothing deleted';
-      await save(report); return;
-    }
-    // backup + delete in one batch: all or nothing
-    const bk = (tbl, r) => DB.prepare('INSERT INTO deleted_rows_backup (ref, tbl, row_json) VALUES (?, ?, ?)').bind(REF, tbl, JSON.stringify(r));
-    await DB.batch([
-      ...boxes.map(r => bk('fbr_boxes', r)), ...tasks.map(r => bk('fbr_tasks', r)),
-      DB.prepare(`DELETE FROM fbr_tasks WHERE tracking IN (${IN}) AND id <= 39`),
-      DB.prepare(`DELETE FROM fbr_boxes WHERE tracking IN (${IN})`)
-    ]);
-    report.after = await DB.prepare(`SELECT (SELECT COUNT(*) FROM fbr_boxes WHERE tracking IN (${IN})) AS boxes, (SELECT COUNT(*) FROM fbr_tasks WHERE tracking IN (${IN})) AS tasks`).first();
-    report.done = new Date().toISOString();
-    await save(report);
-  } catch (e) {
-    report.error = e.message;
-    await save(report).catch(() => {});
-  }
-}
-
 // ── One-time clean-up (24-Dec-2026, Naimuddin, desk OK x_tomahawk_portal_full) ──
 // Deletes the TEST request WRN-261221-07 (customer "Shikhar", order 2841, its
 // send-back FWRN-261221-07 / AWB 44787410022433 cancelled, never picked up).
@@ -8515,7 +8474,6 @@ export default {
   // every 15 minutes). Runs checkNewRoEmails() automatically with no
   // page load, no manual trigger, no Claude involvement needed.
   async scheduled(event, env, ctx) {
-    ctx.waitUntil(cleanupFbrTestBoxes(env).catch(err => console.error('fbr test clean-up:', err.message)));   // one-time, 25-Dec-2026
     ctx.waitUntil(cleanupTestRequestWRN26122107(env).catch(err => console.error('test request clean-up:', err.message)));   // one-time, 24-Dec-2026
     // Daily Flipkart image refresh — the separate '0 13 * * *' cron
     // (13:00 UTC = 6:30pm IST, see wrangler.toml). That tick runs ONLY this
