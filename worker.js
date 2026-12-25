@@ -21601,7 +21601,7 @@ async function handleListingControl(act, body, url, env, user) {
 // "repair", "claim" and "scrap" are our own tracking only. Good pieces reach
 // Unicommerce through Create PO: a returns_slips row that SK's script pushes.
 // ══════════════════════════════════════════════════════════════════
-const FBR_START = '2026-12-01';  // boxes delivered before this were handled before the app existed
+const FBR_START = '2026-12-24';  // boxes delivered before this day (IST) stay off the Delivered list; a scan still opens them
 const FBR_DAYS = 90;             // how far back we read Amazon's data
 const FBR_LATE_DAYS = 14;        // not delivered after this many days = Late
 let FBR_CACHE = null;            // { at, data } — per isolate, 2 minutes
@@ -21682,10 +21682,11 @@ function fbrBuildBoxes(rows) {
     if (!nums.length) return;
     const t = nums.join('-');
     let b = boxes.get(t);
-    if (!b) boxes.set(t, b = { t, nums, order: r.removal_order_id || '', carrier: '', date: r.shipment_date, sts: [], lines: [] });
+    if (!b) boxes.set(t, b = { t, nums, order: r.removal_order_id || '', carrier: '', date: r.shipment_date, dlv: '', sts: [], lines: [] });
     const c = String(r.carrier || '').toUpperCase();
     b.carrier = c.startsWith('BLUEDART') ? 'Blue Dart' : c.startsWith('DLV') ? 'Delhivery' : c.split('_')[0];
     if (r.shipment_date < b.date) b.date = r.shipment_date;
+    if (r.synced_at > b.dlv) b.dlv = r.synced_at;   // the mirror touches a row only when it changes
     String(raw['shipment-status'] || '').split(',').map(s => s.trim()).filter(Boolean).forEach(s => b.sts.push(s));
     const disp = raw.disposition || '';
     const l = b.lines.find(x => x.sku === r.sku && x.fnsku === r.fnsku && x.disp === disp);
@@ -21695,6 +21696,7 @@ function fbrBuildBoxes(rows) {
   boxes.forEach(b => {
     const s = b.sts; delete b.sts;
     b.status = s.length && s.every(x => x === 'Delivered') ? 'Delivered' : s.find(x => x !== 'Delivered') || '';
+    if (b.status !== 'Delivered') b.dlv = '';   // Amazon sends no delivery date: this is when it first told us Delivered
     b.pcs = b.lines.reduce((a, l) => a + l.qty, 0);
   });
   return boxes;
@@ -21733,7 +21735,7 @@ async function fbrAmazon(env) {
 
 // way | count | prob | old, for a box nobody has touched here yet
 function fbrPlace(b, now) {
-  if (b.status === 'Delivered') return String(b.date).slice(0, 10) >= FBR_START ? 'count' : 'old';
+  if (b.status === 'Delivered') return Date.parse(b.dlv) >= Date.parse(FBR_START + 'T00:00:00+05:30') ? 'count' : 'old';
   if (/return/i.test(b.status)) return 'prob';
   return now - Date.parse(b.date) > FBR_LATE_DAYS * 86400000 ? 'prob' : 'way';
 }
