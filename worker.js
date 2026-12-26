@@ -3125,6 +3125,61 @@ async function perfSettings(DB) {
   return out;
 }
 
+// Customer Care cases for the Performance page (26-Dec-2026). One row for each case:
+//   s = how it ended (delivered, refund, collected, solved, other, noresp, declined, dup, notcov, rto)
+//       or where it is waiting (N new, A pickup cancelled, V arrived, H in house, D repair done, P refund to pay,
+//       U came back, K pickup with courier, C on the way to customer, W customer, B bank details)
+// Same rules as caseStatus() on the Dashboard. Cases from before PERF_CASES_FROM are old manual entries.
+const PERF_CASES_FROM = '2026-10-15';
+async function perfCases(DB, alias, from, to, me) {
+  const rows = q => DB.prepare(q).all().then(r => r.results || []).catch(e => { if (/no such table/i.test(e.message)) return []; throw e; });
+  const [legs, claims, work] = await Promise.all([
+    rows(`SELECT order_id, claim_id, linked_order_id, prev_order_id, direction, track_stage, delhivery_ok, cancelled_at, created_by, created_at, delivered_at, tracked_at, refunded_at,
+      handed_over_at, received_at, in_process_at, rto_closed_at, resolution, bank_submitted_at, repair_done_at, repair_done_by, received_by, refund_marked_by
+      FROM delhivery_orders WHERE created_at >= '${PERF_CASES_FROM}' AND order_id NOT LIKE '%test%' ORDER BY created_at, id`),
+    rows(`SELECT claim_id, status, close_reason, closed_at, created_at, (SELECT group_concat(DISTINCT json_extract(j.value, '$.by')) FROM json_each(CASE WHEN json_valid(events_json) THEN events_json ELSE '[]' END) j) bys
+      FROM warranty_claims WHERE created_at >= '${PERF_CASES_FROM}'`),
+    Promise.all(['cc_notes:case_key', 'cc_calls:case_key', 'cc_resolution:case_key', 'cc_shares:claim_id'].map(x => { const [t, k] = x.split(':'); return rows(`SELECT DISTINCT ${k} k, by_user u FROM ${t}`); }))
+  ]);
+  const ms = t => { const x = String(t || '').trim().replace(' ', 'T'); return Date.parse(/(Z|[+-]\d\d:?\d\d)$/.test(x) ? x : x + 'Z'); };
+  const byId = {}, G = {}, did = {};
+  for (const w of work.flat()) if (w.k && w.u) (did[w.k] = did[w.k] || []).push(w.u);
+  for (const l of legs) byId[l.order_id] = l;
+  const g = k => G[k] = G[k] || { legs: [], claim: null };
+  for (const l of legs) { let x = l; for (let n = 0; !x.claim_id && n < 6; n++) { const up = byId[x.linked_order_id] || byId[x.prev_order_id]; if (!up) break; x = up; } g(x.claim_id || x.order_id).legs.push(l); }
+  for (const c of claims) g(c.claim_id).claim = c;
+  const REASON = [[/^Solved/i, 'solved'], [/not responding/i, 'noresp'], [/doesn.t want/i, 'declined'], [/^Duplicate/i, 'dup'], [/^Not covered/i, 'notcov']];
+  const out = [];
+  for (const id in G) {
+    const { legs: all, claim: c } = G[id], live = all.filter(l => l.delhivery_ok && !l.cancelled_at && l.track_stage !== 'Cancelled');
+    const f = live.filter(l => l.direction !== 'reverse').pop(), rs = live.filter(l => l.direction === 'reverse'), r = rs[rs.length - 1];
+    const paid = rs.find(l => l.refunded_at), hand = rs.find(l => l.handed_over_at);
+    let s, at = null;
+    if (paid) { s = 'refund'; at = paid.refunded_at; }
+    else if (f && (!r || live.indexOf(f) > live.indexOf(r))) {
+      if (f.track_stage === 'Delivered') { s = 'delivered'; at = f.delivered_at || f.tracked_at; }
+      else if (f.rto_closed_at) { s = 'rto'; at = f.rto_closed_at; }
+      else s = /^RTO/.test(f.track_stage || '') && f.received_at ? 'U' : 'C';
+    }
+    else if (hand) { s = 'collected'; at = hand.handed_over_at; }
+    else if (r) s = r.received_at || r.in_process_at ? (r.resolution === 'refund' ? (r.bank_submitted_at ? 'P' : 'B') : r.repair_done_at ? 'D' : 'H') : r.track_stage === 'Delivered' ? 'V' : 'K';
+    else if (!c) continue;
+    else if (/^(closed|not_covered)$/.test(c.status)) { s = (REASON.find(x => x[0].test(c.close_reason || '')) || [0, 'other'])[1]; at = c.closed_at; if (!at) continue; }
+    else s = c.status === 'new' ? 'N' : c.status === 'waiting_customer' ? 'W' : 'A';
+    const start = ms(c ? c.created_at : all[0].created_at), end = at ? ms(at) : Date.now(), ist = at ? new Date(end + 19800000).toISOString().slice(0, 16).replace('T', ' ') : '';
+    if (at && (ist.slice(0, 10) < from || ist.slice(0, 10) > to)) continue;
+    let u = [];
+    if (at) {
+      const who = [...(did[id] || []), ...String(c && c.bys || '').split(',')];
+      for (const l of all) who.push(...(did[l.order_id] || []), l.created_by, l.repair_done_by, l.received_by, l.refund_marked_by);
+      u = [...new Set(who.map(x => { const n = String(x || '').trim().toLowerCase(); return alias[n] || n; }))].filter(n => n && n !== 'customer' && !PERF_BOTS.has(n));
+      if (me) { if (!u.includes(me)) continue; u = [me]; }
+    }
+    out.push({ id, s, at: ist, days: Math.max(0, at ? Math.round((end - start) / 864e5) : Math.floor((end - start) / 864e5)), u });
+  }
+  return out;
+}
+
 async function perfLoad(env, user, from, to) {
   const DB = env.DB;
   await ensurePerfTables(DB); await ensureDelhiveryTable(DB); await ensureServiceRequestCols(DB); await ensureCcNotes(DB); await ensureShopShipTable(DB);
@@ -3200,7 +3255,8 @@ async function perfLoad(env, user, from, to) {
     const key = [x.u, x.k, x.r, x.d].join('|'), ms = Date.parse(x.t.replace(' ', 'T') + 'Z');
     if (last[key] && ms - last[key] < 120000) x.no = 'repeat'; else last[key] = ms;
   }
-  return { ok: true, from, to, today, me, admin: all, names, list, work: (wk.results || []).map(w => perfWorkOut(w, today)), sizes: set.sizes, hours: set.hours, work_types: PERF_WORK, wait_types: PERF_WAIT };
+  const cases = await perfCases(DB, alias, from, to, all ? '' : me);
+  return { ok: true, from, to, today, me, admin: all, names, list, cases, work: (wk.results || []).map(w => perfWorkOut(w, today)), sizes: set.sizes, hours: set.hours, work_types: PERF_WORK, wait_types: PERF_WAIT };
 }
 
 async function perfWorkAdd(env, user, b) {
