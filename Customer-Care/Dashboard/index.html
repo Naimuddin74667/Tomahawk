@@ -1747,7 +1747,8 @@ function labelDataFor(o, pkg) {
     dateStr: labelDate(firstVal(pkg.cd, pkg.created_at, o.created_at)),
     sellerName: firstVal(pkg.snm, pkg.seller_name, LABEL_DEFAULTS.sellerName),
     sellerAddr: firstVal(pkg.sadd, pkg.seller_address, LABEL_DEFAULTS.sellerAddr),
-    product: firstVal(pkg.prd, pkg.products_desc, sh.products_desc),
+    // several FOC parts: our own copy, the courier's can be shortened (26-Dec-2026)
+    product: (safeJsonTop(o.payload_json).parts || []).length > 1 ? sh.products_desc : firstVal(pkg.prd, pkg.products_desc, sh.products_desc),
     remark: String(o.remark || '').trim(),   // printed as-is under the product
     qty: qty,
     price: price,
@@ -3703,6 +3704,9 @@ window.TMSku = (function () {
     var f = c.forward, sh = ship(f);
     var sku = String(sh.products_desc || '').replace(/^(Repair|Replacement|Refund|Repaired|FOC|Spare Part)\s*-\s*/i, '').trim();
     var job = f.job_type || (SEND_BACK_TYPE[c.reverse && c.reverse.job_type] || SEND_BACK_TYPE.Repair).job;
+    // FOC: its parts, so a different item can again be several parts (26-Dec-2026)
+    var had = !/^foc$/i.test(job) ? null : (safeJsonTop(f.payload_json).parts || []).map(function (p) { return { sku: p.sku, qty: p.qty }; });
+    if (had && !had.length) had = [{ sku: sku.split(' - ')[0].trim(), qty: parseInt(sh.quantity, 10) || 1 }];
     return {
       resend_of: f.order_id,
       linked_order_id: c.reverse ? c.reverse.order_id : undefined,
@@ -3715,6 +3719,7 @@ window.TMSku = (function () {
       length: sh.shipment_length || sh.length || 30, width: sh.shipment_width || sh.width || 20, height: sh.shipment_height || sh.height || 15,
       courier: f.courier === 'Ekart' ? 'Ekart' : 'Delhivery',
       market_order_id: f.market_order_id || (c.reverse && c.reverse.market_order_id) || undefined,
+      _had: had, _parts: had && !(isRtoLeg(f) && sku) ? had : null, _valTyped: true,
       _same: isRtoLeg(f) && !!sku,   // RTO parcel: same item goes straight out again, no SKU check / gatepass
       _sku: isRtoLeg(f) ? sku.split(' - ')[0].trim() : sku, _pkgSrc: (sh.weight && (sh.shipment_length || sh.length)) ? 'last' : 'default',
       _root: (c.prev && c.prev[0] || f).order_id, _attempt: (c.attempt || 1) + 1
@@ -4055,7 +4060,6 @@ window.TMSku = (function () {
     if (o._parts) {
       parts = pickedParts(); if (!parts) return;
       o._sku = partsText(parts); o.products_desc = o.job_type + ' - ' + o._sku;
-      o.quantity = String(parts.reduce(function (t, p) { return t + p.qty; }, 0));
     } else if (!pickedSku('sb-product')) return;
     var partName = o._sku.replace(/Other:\s*/g, '');
     if (!(parseFloat(o.total_amount) > 0)) { alert('Enter the value of the part (₹).'); return; }
@@ -4270,7 +4274,7 @@ window.TMSku = (function () {
       }, 600);
     }
     var partJob = foc || /^(foc|spare part)$/i.test(o.job_type || '');   // also an RTO'd FOC / spare part being re-sent
-    if (o._same) document.getElementById('sb-diff').addEventListener('click', function () { readInputs(); o._same = false; renderSendBack(); document.getElementById('sb-product').focus(); });
+    if (o._same) document.getElementById('sb-diff').addEventListener('click', function () { readInputs(); o._same = false; if (o._had) o._parts = o._had; renderSendBack(); document.getElementById(o._parts ? 'sb-part-0' : 'sb-product').focus(); });
     else if (o._parts) {
       // Updated in place, never redrawn while someone is typing or clicking in the lines
       var low = function () { o._parts.forEach(function (p, i) { var e = document.getElementById('sb-low-' + i), t = partLow(p); if (e) { e.hidden = !t; e.textContent = t && '\u26A0 ' + t; } }); };
@@ -4363,7 +4367,9 @@ window.TMSku = (function () {
 
   async function bookSendBack(yesBtn) {
     var c = sb.c, o = sb.o;
-    if (!o._same && !pickedSku('sb-product')) return;
+    var parts = null;
+    if (o._parts) { parts = pickedParts(); if (!parts) return; }   // FOC going again with different parts
+    else if (!o._same && !pickedSku('sb-product')) return;
     if (!otherCourierOk(o)) return;
     yesBtn.disabled = true; yesBtn.textContent = 'Booking…';
     try {
@@ -4376,7 +4382,8 @@ window.TMSku = (function () {
       if (!o.resend_of && rv && rv.claim_id && !(idRes && idRes.ok)) idRes = await api('delhiveryNextOrderId&prefix=' + o._prefix);
       if (!idRes || !idRes.ok || !idRes.orderId) throw new Error("Couldn't get the next Order ID — try again.");
       var order = Object.assign({}, o, { order: idRes.orderId });
-      delete order._prefix; delete order._sku; delete order._root; delete order._attempt; delete order._same;
+      delete order._prefix; delete order._sku; delete order._root; delete order._attempt; delete order._same; delete order._parts; delete order._had; delete order._valTyped;
+      if (parts) order.parts = parts;
       // City/State exactly as the chosen courier's PIN lookup returned them
       // (same as Create Parcel Pickup); fall back to the pickup's values.
       var cs = sb.sv[order.courier] || {};
