@@ -1292,7 +1292,12 @@ html[data-theme="light"] { --todo: #ECECE6; --todo-ink: #8A8A83; }
 .one-sec .cm-sec-title { color: var(--text2); font-size: 11.5px; } .one-sec .cm-sec-title::before { display: none; }
 .one-sec .cm-summary, .one-sec .cm-grid, .one-sec .rq-card, .one-sec .nt-card { background: none; border: 0; border-radius: 0; padding: 0; }
 .one-sec .res-card { padding: 10px 12px; }
+.one-sec .hist-t { display: flex; align-items: center; justify-content: space-between; width: calc(100% + 36px); min-height: 44px; margin-bottom: -16px; padding: 0 18px; background: none; border: 0; border-top: 1px solid var(--border); font: inherit; color: inherit; cursor: pointer; text-align: left; }
+.hist-t:hover { background: var(--surface2); }
+.hist-arrow { font-size: 16px; line-height: 1; color: var(--text2); transition: transform .15s; }
+.hist-t[aria-expanded="true"] { margin-bottom: 0; } .hist-t[aria-expanded="true"] .hist-arrow { transform: rotate(180deg); }
 #cc-res .one-sec-h { display: flex; align-items: center; gap: 10px; } #cc-res .one-sec-h .pay-toggle { margin-left: auto; } #cc-res .one-sec-b { padding-top: 14px; }
+.res-ai { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin-top: 8px; } .res-ai .cm-muted { flex: 1 1 180px; } .res-ai .case-act { min-height: 38px; padding: 0 13px; font-size: 13px; }
 .one-sec .ai-read { border-left: 3px solid var(--hero); padding-left: 12px; }
 .one-sec .rq-rows .rq-quote { background: var(--surface2); }
 .one-sec .one-fold { margin: 2px 0 0; border: 1px solid var(--border); border-radius: 10px; grid-column: 1 / -1; }
@@ -1330,7 +1335,7 @@ html[data-theme="light"] { --todo: #ECECE6; --todo-ink: #8A8A83; }
   #case-body-modal { padding: 14px var(--pad) 0; }
   .one-col .cm-summary, .one-col .cm-grid, .one-fold-in { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .one-col .cm-summary .span2, .one-col .cm-summary .span3, .one-fold-in .span3 { grid-column: 1 / -1; }
-  .one-sec-h { padding: 11px 14px; } .one-sec-b { padding: 2px 14px 14px; } .one-sec .cm-sec { margin-left: -14px; margin-right: -14px; padding-left: 14px; padding-right: 14px; }
+  .one-sec-h { padding: 11px 14px; } .one-sec-b { padding: 2px 14px 14px; } .one-sec .cm-sec { margin-left: -14px; margin-right: -14px; padding-left: 14px; padding-right: 14px; } .one-sec .hist-t { width: calc(100% + 28px); margin-bottom: -14px; }
   .one-col .rq-thumb { width: 94px; height: 94px; }
   .one-col .nt-add { flex-direction: column; align-items: stretch; }
   #case-body-modal .cm-acts.one-acts { padding: 10px var(--pad); gap: 6px; }
@@ -5672,7 +5677,8 @@ window.TMSku = (function () {
     else if (has && !ctx.editing) body = '<div class="res-text">' + esc(ctx.row.remark) + '</div>' +
       '<div class="nt-meta" style="margin-top:4px">' + esc([ctx.row.by_user, fmtWhen(ctx.row.updated_at)].filter(Boolean).join(' · ')) + '</div>';
     else if (canEdit) body = '<div class="nt-add" style="margin-top:0"><textarea class="sb-input" id="res-box" rows="2" maxlength="300" placeholder="Final verdict / resolution given to the customer — e.g. New unit sent as replacement">' +
-      esc(has ? ctx.row.remark : '') + '</textarea><button class="case-act primary" id="res-save">Save</button></div>';
+      esc(has ? ctx.row.remark : '') + '</textarea><button class="case-act primary" id="res-save">Save</button></div>' +
+      '<div class="res-ai"><button type="button" class="case-act" id="res-ai">&#10024; Write with AI</button><span class="cm-muted" id="res-ai-msg">Short remark from this case. Rough words in the box are used too.</span></div>';
     else body = '<div class="cm-muted">No remark.</div>';
     if (ctx.err) body += '<div class="cm-muted">Couldn\'t load the remark (' + esc(ctx.err) + ')</div>';
     el.innerHTML = '<h3 class="one-sec-h">Remark' + (!has && canEdit ? '<span class="res-req">NEEDED BEFORE OUTWARD</span>' : '') +
@@ -5680,6 +5686,25 @@ window.TMSku = (function () {
       '<div class="one-sec-b"><div class="res-card">' + body + '</div></div>';
     var ed = document.getElementById('res-edit');
     if (ed) ed.addEventListener('click', function () { ctx.editing = true; drawRes(); var b = document.getElementById('res-box'); if (b) b.focus(); });
+    // AI only fills the box; the remark is saved when a person presses Save.
+    var ai = document.getElementById('res-ai');
+    if (ai) ai.addEventListener('click', async function () {
+      var box = document.getElementById('res-box'), msg = document.getElementById('res-ai-msg'), before = box.value;
+      ai.disabled = true; ai.textContent = 'Writing…';
+      try {
+        var res = await post('ccRemarkDraft', { keys: ctx.keys, text: before });
+        if (!box.isConnected) return;   // popup changed meanwhile
+        if (!res.ok) throw new Error(res.error || 'failed');
+        if (box.value !== before) throw new Error('You typed while AI was writing, so your text is kept. Press again to use it.');
+        box.value = res.draft; box.style.height = 'auto'; box.style.height = Math.min(box.scrollHeight + 4, 220) + 'px';
+        msg.innerHTML = (res.check ? '<span class="co-warn">&#9888; Check: ' + esc(res.check) + '.</span> ' : '') + 'AI draft. Check it, change it if needed, then press Save.' +
+          (before.trim() ? ' <button type="button" class="linkish" id="res-undo">Undo</button>' : '');
+        var un = document.getElementById('res-undo');
+        if (un) un.addEventListener('click', function () { box.value = before; un.remove(); });
+        box.focus();
+      } catch (e) { if (msg.isConnected) msg.textContent = e.message; }
+      ai.disabled = false; ai.innerHTML = '&#10024; Write with AI';
+    });
     var save = document.getElementById('res-save');
     if (save) save.addEventListener('click', async function () {
       var box = document.getElementById('res-box'), txt = box.value.trim();
@@ -6086,7 +6111,7 @@ window.TMSku = (function () {
     var ht = document.getElementById('hist-toggle');
     if (ht) ht.addEventListener('click', function () {
       var all = document.getElementById('hist-all'); all.hidden = !all.hidden;
-      ht.textContent = all.hidden ? 'Show (' + r.events.length + ')' : 'Hide';
+      ht.setAttribute('aria-expanded', String(!all.hidden));
     });
     if (pays) { payView = c ? 'case' : 'req'; payClaim = r.claim_id; } else { payView = null; payClaim = null; }
     if (r) wireRequest(r);
@@ -6166,7 +6191,7 @@ window.TMSku = (function () {
   function oneHistoryHtml(r) {
     var evs = (r && r.events) || [];
     if (!evs.length) return '';
-    return '<div class="cm-sec"><div class="cm-sec-title">History</div><button type="button" class="linkish pay-toggle" id="hist-toggle">Show (' + evs.length + ')</button></div>' +
+    return '<button type="button" class="cm-sec hist-t" id="hist-toggle" aria-expanded="false" aria-controls="hist-all"><span class="cm-sec-title">History (' + evs.length + ')</span><span class="hist-arrow" aria-hidden="true">&#9662;</span></button>' +
       '<div id="hist-all" class="rq-card" hidden>' + evs.slice().reverse().map(function (e) {
         return '<div class="req-ev"><span class="muted">' + esc(fmtWhen(e.at)) + '</span> <b>' + esc(REQ_ACT_LABEL[e.kind] || e.kind) + '</b>' +
           (e.by ? ' · ' + esc(e.by) : '') + (e.emailed ? ' · <span class="bt-green">emailed</span>' : '') +
