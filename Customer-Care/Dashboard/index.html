@@ -604,6 +604,22 @@ html[data-theme="light"] .bt-red   { color: #dc2626; }
 .cm-muted { font-size: 10.5px; color: var(--text2); margin-top: 1px; }
 .sb-input { width: 100%; background: var(--surface2); border: 1px solid var(--border); color: var(--text); border-radius: 6px; padding: 6px 9px; font: inherit; font-size: 12px; margin-top: 2px; }
 .sb-input:focus { outline: none; border-color: var(--accent); }
+/* FOC: several parts in one parcel, each with its Qty (26-Dec-2026) */
+.sb-input[type="number"]::-webkit-inner-spin-button, .sb-input[type="number"]::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
+.sb-input[type="number"] { -moz-appearance: textfield; appearance: textfield; }
+.sb-parts { display: grid; gap: 8px; margin-top: 2px; }
+.sb-part { display: grid; grid-template-columns: minmax(0, 1fr) 64px 34px; gap: 8px; align-items: start; }
+.sb-part .sb-input { margin-top: 0; }
+.sb-part .sb-qty { text-align: center; }
+.sb-part-x { height: 32px; border: 1px solid var(--border); border-radius: 10px; background: transparent; color: var(--text2); font-size: 16px; line-height: 1; cursor: pointer; }
+.sb-part-x:hover { color: #ef4444; border-color: #ef4444; }
+.sb-part.one { grid-template-columns: minmax(0, 1fr) 64px; }
+.sb-part-low { grid-column: 1 / -1; font-size: 11px; font-weight: 600; color: #ef4444; margin-top: -4px; }
+.sb-part-head { display: grid; grid-template-columns: minmax(0, 1fr) 64px 34px; gap: 8px; }
+.sb-part-head.one { grid-template-columns: minmax(0, 1fr) 64px; }
+.sb-part-head > :nth-child(2) { text-align: center; }
+.sb-part-add { justify-self: start; min-height: 34px; padding: 6px 14px; border: 1px dashed var(--accent); border-radius: 10px; background: transparent; color: var(--accent); font: inherit; font-size: 12px; font-weight: 700; cursor: pointer; }
+@media (max-width: 640px) { .sb-part-x, .sb-part-add, .sb-part .sb-input { min-height: 40px; } }
 .sb-pkg { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .sb-pkg .sb-input { width: 80px; margin-top: 0; }
 .pkg-src { font-size: 11px; font-weight: 600; color: var(--text2); text-transform: none; letter-spacing: 0; margin-left: 4px; }
@@ -3956,6 +3972,7 @@ window.TMSku = (function () {
       add: r.address || '', pin: String(r.pincode || ''), city: r.city || '', state: r.state || '',
       products_desc: '', job_type: spare ? 'Spare Part' : 'FOC', remark: (r.claim_id + (spare ? ' · Spare part · ' : ' · FOC · ') + (r.issue_type || '')).slice(0, 300),
       direction: 'forward', payment_mode: 'Prepaid', quantity: '1', total_amount: '', hsn_code: '8467',
+      _parts: spare ? null : [{ sku: '', qty: 1 }],               // FOC: one line per part
       weight: 500, length: 20, width: 15, height: 10,           // small parcel; replaced from the listing when the part is a known SKU
       courier: 'Ekart', market_order_id: r.order_id || undefined, _sku: '', _claim: r.claim_id, _pkgSrc: 'default'
     };
@@ -3994,13 +4011,59 @@ window.TMSku = (function () {
     var panel = document.getElementById('cm-confirm'); if (panel) panel.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
   }
 
+  // FOC parts → text for the courier, label and history: "SKU-A x2 + SKU-B + Other: Carbon brush"
+  // One part with Qty 1 reads exactly as before.
+  function partsText(parts) { return parts.map(function (p) { return p.sku + (p.qty > 1 ? ' x' + p.qty : ''); }).join(' + '); }
+  // Lines on screen → checked list (same part on two lines is added up), or null + alert
+  function pickedParts() {
+    var out = [], ok = true;
+    sb.o._parts.forEach(function (p, i) {
+      if (!ok) return;
+      var sku = pickedSku('sb-part-' + i); if (!sku) { ok = false; return; }
+      if (!(p.qty >= 1 && p.qty <= 50)) { alert('Qty must be 1 to 50.'); document.getElementById('sb-qty-' + i).focus(); ok = false; return; }
+      var same = out.filter(function (x) { return x.sku === sku; })[0];
+      if (same) same.qty += p.qty; else out.push({ sku: sku, qty: p.qty });
+    });
+    return ok ? out : null;
+  }
+  // Value / package from the listings of all parts × Qty. Anything typed by hand is kept.
+  function partsFill(o) {
+    var ps = o._parts.filter(function (p) { return p.sku; }), info = ps.map(function (p) { return lookupSku(p.sku); });
+    if (!ps.length) return;
+    if (!o._valTyped) {
+      var all = info.every(function (x) { return x && x.price; });
+      o.total_amount = all ? String(+ps.reduce(function (t, p, i) { return t + info[i].price * p.qty; }, 0).toFixed(2)) : '';
+    }
+    if (o._pkgSrc === 'edited') return;
+    // Weight adds up (part not in the listings = 0.5 kg for the line); size = the biggest part
+    var size = null, known = 0, g = 0;
+    ps.forEach(function (p, i) {
+      var x = info[i];
+      if (x && x.weight) { g += Math.ceil(Number(x.weight) * 0.5) * p.qty; known++; } else g += 500;
+      if (x && x.length && x.width && x.height && (!size || x.length * x.width * x.height > size.length * size.width * size.height)) size = x;
+    });
+    o.weight = g;
+    o.length = size ? Math.ceil(size.length) : 20; o.width = size ? Math.ceil(size.width) : 15; o.height = size ? Math.ceil(size.height) : 10;
+    o._pkgSrc = known !== ps.length || !size ? 'default' : ps.length > 1 || ps[0].qty > 1 ? 'parts' : 'listing';
+  }
+  // Only a warning: stock is checked again when the gatepass is made
+  function partLow(p) {
+    var x = p.sku && TMSku.info(p.sku); if (!x || !TMSku.stockAt() || p.qty <= (x.good || 0)) return '';
+    return 'Only ' + Math.max(0, x.good || 0) + ' Good in E3, Qty here is ' + p.qty;
+  }
+
   async function bookFoc(yesBtn) {
     var o = sb.o, r = sb.r, spare = sb.mode === 'spare', what = spare ? 'spare part dispatch' : 'FOC dispatch';
-    if (!pickedSku('sb-product')) return;
-    var partName = o._sku.replace(/^Other:\s*/, '');
+    var parts = null;
+    if (o._parts) {
+      parts = pickedParts(); if (!parts) return;
+      o._sku = partsText(parts); o.products_desc = o.job_type + ' - ' + o._sku;
+      o.quantity = String(parts.reduce(function (t, p) { return t + p.qty; }, 0));
+    } else if (!pickedSku('sb-product')) return;
+    var partName = o._sku.replace(/Other:\s*/g, '');
     if (!(parseFloat(o.total_amount) > 0)) { alert('Enter the value of the part (₹).'); return; }
     if (!otherCourierOk(o)) return;
-    if (!confirm('Book ' + what + '?\n\nPart: ' + o._sku + '\nTo: ' + o.name + ', ' + o.pin + '\nCourier: ' + (o.courier === 'Other' ? (o._ocName === 'Other' ? o._ocOther : o._ocName) + ' · ' + o._ocAwb : o.courier) + '\n\n' +
+    if (!confirm('Book ' + what + '?\n\n' + (parts && parts.length > 1 ? 'Parts:\n' + parts.map(function (p) { return '• ' + p.sku + ' × ' + p.qty; }).join('\n') : 'Part: ' + o._sku) + '\nTo: ' + o.name + ', ' + o.pin + '\nCourier: ' + (o.courier === 'Other' ? (o._ocName === 'Other' ? o._ocOther : o._ocName) + ' · ' + o._ocAwb : o.courier) + '\n\n' +
       (spare ? 'Paid by the customer — nothing is picked up; they repair it themselves. The final invoice is made right after.' : 'The part goes free of cost — nothing is picked up from the customer.'))) return;
     yesBtn.disabled = true; yesBtn.textContent = 'Booking…';
     try {
@@ -4009,7 +4072,8 @@ window.TMSku = (function () {
       if (!(idRes && idRes.ok && idRes.orderId)) idRes = await api('delhiveryNextOrderId&prefix=FOC');
       if (!idRes || !idRes.ok || !idRes.orderId) throw new Error("Couldn't get the next Order ID — try again.");
       var order = Object.assign({}, o, { order: idRes.orderId });
-      delete order._sku; delete order._claim;
+      delete order._sku; delete order._claim; delete order._parts; delete order._valTyped;
+      if (parts) order.parts = parts;   // [{ sku | 'Other: name', qty }] — the worker checks each one
       var cs = sb.sv[order.courier] || {};
       if (cs.city) order.city = cs.city;
       if (cs.state) order.state = cs.state;
@@ -4115,11 +4179,11 @@ window.TMSku = (function () {
     var anyOk = COURIERS.some(function (x) { return sb.sv[x] && sb.sv[x].ok; });
     var pk = sb.mode === 'pickup', other = !pk && o.courier === 'Other';
     if (!pk) anyOk = true;   // Other courier is always there
-    var chips = COURIERS.concat(pk ? [] : ['Other']).map(function (name) {
+    var chipsHtml = function () { return COURIERS.concat(pk ? [] : ['Other']).map(function (name) {
       var st = sb.sv[name] || { text: '…' };
       return '<button type="button" class="sb-chip' + (o.courier === name ? ' on' : '') + (st.ok ? '' : ' off') + '" data-courier="' + name + '"' + (st.ok ? '' : ' disabled') + '>' +
         '<b>' + (name === 'Other' ? 'Other courier' : name) + '</b><span>' + (st.ok ? '&#10003; ' : '&#10007; ') + esc(st.text) + (st.cost ? ' · ' + esc(st.cost) : '') + '</span></button>';
-    }).join('');
+    }).join(''); };
     var spare = sb.mode === 'spare', foc = sb.mode === 'foc' || spare;
     panel.innerHTML =
       '<div class="cm-sec-title" style="margin-bottom:8px">' + (pk ? 'Confirm pickup' : spare ? 'Confirm spare part dispatch · paid by customer, no pickup' : foc ? 'Confirm FOC dispatch · free part, no pickup' : sb.mode === 'resend' ? 'Confirm send back again · ' + ordinal(o._attempt) + ' attempt' : 'Confirm send back') + '</div>' +
@@ -4133,15 +4197,22 @@ window.TMSku = (function () {
         '<div><div class="cm-k">PIN</div><input class="sb-input" id="sb-pin" inputmode="numeric" maxlength="6" value="' + esc(o.pin) + '"></div>' +
         (o._same ? '<div class="span2"><div class="cm-k">Product</div><div><b>' + esc(o._sku) + '</b> <button type="button" class="sb-diff" id="sb-diff">Send a different item</button></div>' +
           '<div class="cm-muted">Same item going back. No inward or gatepass needed.</div></div>' :
+        o._parts ? '<div class="span2"><div class="sb-part-head' + (o._parts.length > 1 ? '' : ' one') + '"><div class="cm-k">Parts being sent — pick the UC SKU, or Other if it isn\u2019t in UC</div><div class="cm-k">Qty</div></div>' +
+          '<div class="sb-parts">' + o._parts.map(function (p, i) {
+            return '<div class="sb-part' + (o._parts.length > 1 ? '' : ' one') + '"><div><input class="sb-input" id="sb-part-' + i + '" aria-label="Part ' + (i + 1) + '"></div>' +
+              '<input class="sb-input sb-qty" id="sb-qty-' + i + '" type="text" inputmode="numeric" maxlength="2" aria-label="Qty of part ' + (i + 1) + '" value="' + esc(p.qty || '') + '">' +
+              (o._parts.length > 1 ? '<button type="button" class="sb-part-x" data-i="' + i + '" title="Remove this part" aria-label="Remove part ' + (i + 1) + '">&times;</button>' : '') +
+              '<div class="sb-part-low" id="sb-low-' + i + '" hidden></div></div>'; }).join('') +
+          (o._parts.length < 10 ? '<button type="button" class="sb-part-add" id="sb-part-add">+ Add another part</button>' : '') + '</div></div>' :
         '<div class="span2"><div class="cm-k">' + (pk ? 'Product being picked up' : spare || foc ? 'Part being sent — pick the UC SKU, or Other if it isn\u2019t in UC' : 'Product (change if sending a different item)') + '</div>' +
           '<input class="sb-input" id="sb-product"></div>') +
-        '<div><div class="cm-k">Value (₹)</div><input class="sb-input" id="sb-value" type="number" min="1" value="' + esc(o.total_amount) + '"' + (foc ? ' placeholder="Part value"' : '') + '></div>' +
+        '<div><div class="cm-k">' + (o._parts ? 'Total value (₹)' : 'Value (₹)') + '</div><input class="sb-input" id="sb-value" type="number" min="1" value="' + esc(o.total_amount) + '"' + (o._parts ? ' placeholder="Value of all parts"' : foc ? ' placeholder="Part value"' : '') + '></div>' +
         // Package (04-Nov-2026): exactly what gets booked — check before confirming.
         // Booking for (23-Nov-2026): pickup only — Repair / Replace / Refund decides the case type
         (pk ? '<div><div class="cm-k">Booking for</div><select class="sb-input" id="sb-job">' +
           [['Repair', 'Repair'], ['Replacement', 'Replace'], ['Refund', 'Refund']].map(function (x) {
             return '<option value="' + x[0] + '"' + (o.job_type === x[0] ? ' selected' : '') + '>' + x[1] + '</option>'; }).join('') + '</select></div>' : '') +
-        '<div class="' + (pk ? 'span2' : 'span3') + '"><div class="cm-k">Package — L × W × H (cm) · Weight (kg) ' + pkgTag(o._pkgSrc) + '</div>' +
+        '<div class="' + (pk ? 'span2' : 'span3') + '"><div class="cm-k">Package — L × W × H (cm) · Weight (kg) <span id="sb-pkgtag">' + pkgTag(o._pkgSrc) + '</span></div>' +
           '<div class="sb-pkg">' +
             '<input class="sb-input" id="sb-l" type="number" min="1" value="' + esc(o.length) + '" title="Length (cm)"> × ' +
             '<input class="sb-input" id="sb-w" type="number" min="1" value="' + esc(o.width) + '" title="Width (cm)"> × ' +
@@ -4150,7 +4221,7 @@ window.TMSku = (function () {
           '</div></div>' +
       '</div>' +
       '<div class="cm-k" style="margin:12px 0 6px">Courier partner &amp; serviceability for ' + esc(o.pin) + '</div>' +
-      '<div class="sb-chips">' + chips + '</div>' +
+      '<div class="sb-chips">' + chipsHtml() + '</div>' +
       (other ? '<div class="sb-other"><div><div class="cm-k">Courier</div><select class="sb-input" id="sb-ocname">' +
           OTHER_COURIERS.map(function (x) { return '<option' + (x === o._ocName ? ' selected' : '') + '>' + x + '</option>'; }).join('') + '</select></div>' +
         '<div' + (o._ocName === 'Other' ? '' : ' hidden') + ' id="sb-ocother-w"><div class="cm-k">Courier name</div><input class="sb-input" id="sb-ocother" maxlength="40" autocomplete="off" value="' + esc(o._ocOther || '') + '"></div>' +
@@ -4163,9 +4234,10 @@ window.TMSku = (function () {
       '</div>';
     panel.hidden = false;
 
-    panel.querySelectorAll('.sb-chip').forEach(function (ch) {
+    var bindChips = function () { panel.querySelectorAll('.sb-chip').forEach(function (ch) {
       ch.addEventListener('click', function () { readInputs(); o.courier = ch.dataset.courier; sb.manual = true; sb.autoOther = false; sb.note = ''; renderSendBack(); });
-    });
+    }); };
+    bindChips();
     var ocn = document.getElementById('sb-ocname');
     if (ocn) ocn.addEventListener('change', function () { o._ocName = ocn.value; document.getElementById('sb-ocother-w').hidden = ocn.value !== 'Other'; });
     // Product / value change → refresh package from listing data and re-check estimates.
@@ -4173,7 +4245,8 @@ window.TMSku = (function () {
     function changed(e) {
       clearTimeout(t);
       t = setTimeout(async function () {
-        var prevSku = o._sku;
+        if (!sb || sb.o !== o) return;
+        var prevSku = o._sku, prevCourier = o.courier;
         readInputs();
         if (e && e.target.id === 'sb-product' && o._sku !== prevSku) {
           var info = lookupSku(o._sku);
@@ -4192,11 +4265,36 @@ window.TMSku = (function () {
           if (!alt && sb.sv.Other) { alt = 'Other'; sb.autoOther = true; sb.note = o.courier + ' refused PIN ' + o.pin + ' — neither courier delivers there.'; }
           if (alt) o.courier = alt;
         }
+        if (!sb || sb.o !== o) return;   // cancelled meanwhile
+        var af = document.activeElement;
+        if (o._parts && o.courier !== 'Other' && prevCourier !== 'Other' && af && af.closest('.sb-parts')) { panel.querySelector('.sb-chips').innerHTML = chipsHtml(); bindChips(); return; }
+        if (o._parts) readInputs();   // typed while the couriers were being checked
         renderSendBack();
       }, 600);
     }
     var partJob = foc || /^(foc|spare part)$/i.test(o.job_type || '');   // also an RTO'd FOC / spare part being re-sent
     if (o._same) document.getElementById('sb-diff').addEventListener('click', function () { readInputs(); o._same = false; renderSendBack(); document.getElementById('sb-product').focus(); });
+    else if (o._parts) {
+      // Updated in place, never redrawn while someone is typing or clicking in the lines
+      var low = function () { o._parts.forEach(function (p, i) { var e = document.getElementById('sb-low-' + i), t = partLow(p); if (e) { e.hidden = !t; e.textContent = t && '\u26A0 ' + t; } }); };
+      var fill = function () {
+        partsFill(o); setTimeout(low, 300);   // later, so the Add button doesn't move away under a click
+        [['sb-value', o.total_amount], ['sb-l', o.length], ['sb-w', o.width], ['sb-h', o.height], ['sb-kg', Math.round(o.weight / 100) / 10]].forEach(function (x) { document.getElementById(x[0]).value = x[1]; });
+        document.getElementById('sb-pkgtag').innerHTML = pkgTag(o._pkgSrc);
+      };
+      var refill = function () { readInputs(); fill(); changed(); };
+      low();
+      o._parts.forEach(function (p, i) {
+        TMSku.attach(document.getElementById('sb-part-' + i), { value: p.sku, other: true, inv: 'GOOD',
+          onPick: function (x) { if (x.sku) refill(); else readInputs(); }, onPart: function () { readInputs(); } });
+        var q = document.getElementById('sb-qty-' + i);
+        q.addEventListener('focus', function () { q.select(); });
+        q.addEventListener('change', function () { if (!/^\d+$/.test(q.value.trim()) || !(+q.value >= 1 && +q.value <= 50)) { alert('Qty must be 1 to 50.'); q.value = p.qty; return; } refill(); });
+      });
+      panel.querySelectorAll('.sb-part-x').forEach(function (b) { b.addEventListener('click', function () { readInputs(); o._parts.splice(+b.dataset.i, 1); partsFill(o); renderSendBack(); changed(); }); });
+      var add = document.getElementById('sb-part-add');
+      if (add) add.addEventListener('click', function () { readInputs(); o._parts.push({ sku: '', qty: 1 }); renderSendBack(); document.getElementById('sb-part-' + (o._parts.length - 1)).focus(); });
+    }
     else TMSku.attach(document.getElementById('sb-product'), {
       value: /^Other:/.test(o._sku || '') ? o._sku : String(o._sku || '').split(' - ')[0], other: partJob,
       inv: pk || sb.mode === 'resend' ? '' : o.job_type === 'Repaired' ? 'BAD' : 'GOOD',
@@ -4204,7 +4302,7 @@ window.TMSku = (function () {
       onPart: function () { readInputs(); }
     });
     readInputs();   // keeps UC's exact spelling on the order
-    document.getElementById('sb-value').addEventListener('change', changed);
+    document.getElementById('sb-value').addEventListener('change', function (e) { o._valTyped = !!e.target.value; changed(e); });
     ['sb-l', 'sb-w', 'sb-h', 'sb-kg'].forEach(function (id) {
       document.getElementById(id).addEventListener('change', function (e) {
         if (!(parseFloat(e.target.value) > 0)) { alert('Enter a size / weight above 0.'); renderSendBack(); return; }
@@ -4232,6 +4330,7 @@ window.TMSku = (function () {
   function pkgTag(src) {
     if (src === 'default') return '<span class="lq-chip">&#9888; Default size — check before booking</span>';
     if (src === 'listing') return '<span class="pkg-src">from listing (½ weight)</span>';
+    if (src === 'parts') return '<span class="lq-chip">&#9888; Added up from the parts — check before booking</span>';
     if (src === 'pickup') return '<span class="pkg-src">same as pickup</span>';
     if (src === 'last') return '<span class="pkg-src">same as last shipment</span>';
     if (src === 'edited') return '<span class="pkg-src">edited</span>';
@@ -4241,6 +4340,13 @@ window.TMSku = (function () {
   function readInputs() {
     var p = document.getElementById('sb-product'), v = document.getElementById('sb-value');
     if (p) { var px = TMSku.read(p); if (px.sku) sb.o._sku = px.sku; else if (p._tmsk && p._tmsk.isOther) sb.o._sku = 'Other: ' + (px.other || p._tmsk.part.value.trim()); }
+    (sb.o._parts || []).forEach(function (x, i) {
+      var e = document.getElementById('sb-part-' + i), q = document.getElementById('sb-qty-' + i); if (!e || !e._tmsk) return;
+      var r = TMSku.read(e);
+      x.sku = r.sku || (e._tmsk.isOther ? 'Other: ' + (r.other || e._tmsk.part.value.trim()) : '');
+      if (q && /^\d+$/.test(q.value.trim())) x.qty = +q.value;
+    });
+    if (sb.o._parts) sb.o._sku = partsText(sb.o._parts.filter(function (x) { return x.sku; }));
     if (v && v.value) sb.o.total_amount = v.value;
     var ad = document.getElementById('sb-address');
     if (ad && ad.value.trim()) sb.o.add = ad.value.trim();
