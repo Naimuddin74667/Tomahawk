@@ -1278,7 +1278,7 @@ html[data-theme="light"] { --todo: #ECECE6; --todo-ink: #8A8A83; }
     return M[action] || 'Saving…';
   }
   function showMsg() { msgEl.textContent = live.length ? live[live.length - 1].t : ''; }
-  var SKIP = /[?&]action=(ccVersion|validateSession|ccSkuList)\b/;
+  var SKIP = /[?&]action=(ccVersion|validateSession|ccSkuList|perfOpen)\b/;
   window.ccQuiet = function (fn) { quiet++; var p; try { p = fn(); } catch (e) { quiet--; throw e; }
     return Promise.resolve(p).finally(function () { quiet--; }); };
   function up() { if (++n === 1) timer = setTimeout(function () { el.classList.add('on'); }, 200); }
@@ -1355,6 +1355,7 @@ html[data-theme="light"] { --todo: #ECECE6; --todo-ink: #8A8A83; }
     </div>
     <!-- Analysis page (04-Nov-2026) -->
     <a class="case-act" href="../Analysis/" style="text-decoration:none;white-space:nowrap">&#128202; Analysis</a>
+    <a class="case-act" href="../Performance/" style="text-decoration:none;white-space:nowrap">&#9201; Performance</a>
     <a class="case-act" href="../Approvals/" style="text-decoration:none;white-space:nowrap">&#9989; Approvals</a>
   </div>
 
@@ -5848,6 +5849,7 @@ window.TMSku = (function () {
 
   var openCaseId = null;
   function openCase(c) {
+    if (openCaseId !== c.id || modal.hidden) perfOpened(c.claim || ((c.reverse || c.forward) || {}).order_id || c.id);   // not on a redraw of the open popup
     openCaseId = c.id; navOpen = 'case';
     var legs = [];
     if (c.reverse) legs.push([c.reverse, 'Reverse pickup']);
@@ -6441,9 +6443,15 @@ window.TMSku = (function () {
     });
   }
 
+  // Performance page (26-Dec-2026): saves who opened which case and when. Never blocks the popup.
+  function perfOpened(id) {
+    if (!id) return;
+    try { post('perfOpen', { id: String(id) }).catch(function () {}); } catch (e) {}
+  }
   function openRequest(id) {
     var r = requests.filter(function (x) { return x.claim_id === id; })[0];
     if (!r) return;
+    if (openReqId !== id || modal.hidden) perfOpened(id);
     openCaseId = null; openReqId = id; payView = 'req'; payClaim = id; navOpen = 'req';
     var st = reqBadge(r) || [r.status, 'b-gray'];
     document.getElementById('case-title').textContent = r.claim_id;
@@ -8124,6 +8132,7 @@ window.TMSku = (function () {
   function openQuery(id) {
     var x = queries.filter(function (y) { return y.query_id === id; })[0];
     if (!x) return;
+    if (openQryId !== id) perfOpened(id);
     openQryId = id;
     var can = canEditOrder(), st = QRY_STATUS[x.status] || [x.status, 'b-gray'];
     function cell(k, v) { return '<div><div class="cm-k">' + k + '</div>' + esc(v || '\u2014') + '</div>'; }

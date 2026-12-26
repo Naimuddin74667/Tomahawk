@@ -2258,6 +2258,7 @@ const ACTION_TIERS = {
   ccNotesList: 'viewer_read', ccNoteAdd: 'manager_up',
   ccShareAdd: 'manager_up', ccWaSharesList: 'viewer_read', ccClaimAddsList: 'viewer_read',
   ccGrievanceSync: 'manager_up', ccGrievanceList: 'viewer_read',
+  perfLoad: 'viewer_read', perfOpen: 'viewer_read', perfWorkAdd: 'viewer_read', perfWorkDecide: 'viewer_read', perfSettingSave: 'admin_only', perfZohoSync: 'manager_up', // Customer Care Performance — each person sees only their own work, admins see all
   ccCaseAddSilent: 'manager_up', // Care adds an emailed case (SR/DRN/QRY) without messaging the customer (23-Dec-2026)
   ccClaimShare: 'viewer_read',   // factory share page data, no customer fields (23-Dec-2026)   // Grievance officer mails on the portal (23-Dec-2026)   // WhatsApp-to-team + Add to factory claims (23-Dec-2026)
   ccCallTry: 'manager_up', // Customer Care: call not received / unable to reach (21-Dec-2026)
@@ -2339,7 +2340,8 @@ const ALWAYS_GATED = new Set(['fbrLoad', 'fbrGet', 'fbrArrive', 'fbrReceive', 'f
   'shopShipList', 'shopShipRefresh', 'shopShipReceived', 'amzClaimList', 'amzClaimSet',
   'dsProducts', 'dsList', 'dsCreate', 'dsCancel', 'dsHandover',
   'qryList', 'qryFiles', 'qryReply', 'qryClose', 'qryReopen',
-  'ccShareAdd', 'ccWaSharesList', 'ccClaimAddsList', 'ccGrievanceSync', 'ccGrievanceList', 'ccClaimShare', 'ccCaseAddSilent']);  // 23-Dec-2026: Care actions need a login
+  'ccShareAdd', 'ccWaSharesList', 'ccClaimAddsList', 'ccGrievanceSync', 'ccGrievanceList', 'ccClaimShare', 'ccCaseAddSilent',
+  'perfLoad', 'perfOpen', 'perfWorkAdd', 'perfWorkDecide', 'perfSettingSave', 'perfZohoSync']);  // 23-Dec-2026: Care actions need a login
 
 function getAuthRequirement(act) {
   return ACTION_TIERS[act] || 'manager_up'; // fail-closed default for anything unmapped
@@ -3025,8 +3027,278 @@ async function cleanupTestRequestWRN26122107(env) {
   }
 }
 
-export default {
+// ══════════════════════════════════════════════════════════════════
+// CUSTOMER CARE PERFORMANCE (26-Dec-2026) — /Customer-Care/Performance/
+// Who did what, when, on which request. Most tasks are READ from the tables
+// that already hold a name + time (calls, notes, bookings, refunds, request
+// events…), so nothing is stored twice and history shows from day one.
+// cc_activity holds only what no other table keeps: a case opened, an order
+// searched, a label downloaded, every save of the main note, small edits.
+// Never stores message text. Admins see everyone; others see only themselves.
+// ══════════════════════════════════════════════════════════════════
+const PERF_META = new WeakMap();   // request → { act, ref, user }, set after checkAuth, read when the reply is ready
+const PERF_RECORD = {
+  ccOrderLookup: 'find', delhiveryGetLabel: 'label', ekartGetLabel: 'label', ccResolutionSave: 'remark', perfOpen: 'open',
+  ccSetOrderId: 'edit', ccSetCaseType: 'edit', ccDrnToWrn: 'edit', refundEditReason: 'edit', selfShipUpdate: 'edit', otherCourierUpdate: 'edit', delhiveryReplaceSwitch: 'edit',
+  delhiveryCancelCase: 'cancel', amzClaimSet: 'amz', ccPaymentWaive: 'payadj', ccPaymentSkipRepair: 'payadj'
+};
+const PERF_SIZE = {   // default size of each task: s = 1 point, m = 3, b = 6 (an admin can change it on the page)
+  call: 'm', wa: 's', media: 'm', invoice: 'm', query: 'm', chat: 'm',
+  note: 's', remark: 'm', share: 's',
+  open: 's', find: 's', verify: 'm', edit: 's', close: 'm', reopen: 's', approval: 'm', gp: 'm', amz: 'm',
+  book: 'b', cancel: 's', received: 'm', parcel: 's', repair: 'b', hand: 'm', chase: 'm', called: 's', slip: 's', label: 's',
+  foc: 'b', rstart: 'b', refund: 'b', pay: 'm', payadj: 's', coupon: 'm', sale: 'b'
+};
+const PERF_WORK = ['Customer call from own phone', 'WhatsApp or email reply', 'Checked or tested a machine', 'Called the courier', 'Looked for a spare part', 'Helped packing', 'Team meeting or training', 'Cleaning or arranging', 'Other work'];
+const PERF_WAIT = ['No stock or spare part', 'Waiting for approval', 'Customer not answering', 'Internet or portal down', 'No work given'];
+const PERF_BOTS = new Set(['', 'system', 'selfhelp=bot', 'auto', 'bot', 'unknown', 'unauthenticated']);
+
+const ensurePerfTables = onceEnsure('ensurePerfTables', async function (DB) {
+  await DB.batch([
+    DB.prepare("CREATE TABLE IF NOT EXISTS cc_activity (id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT DEFAULT (datetime('now')), by_user TEXT NOT NULL, task TEXT NOT NULL, ref TEXT, src TEXT UNIQUE)"),
+    DB.prepare('CREATE INDEX IF NOT EXISTS idx_cc_activity_at ON cc_activity (at)'),
+    DB.prepare("CREATE TABLE IF NOT EXISTS cc_perf_work (id INTEGER PRIMARY KEY AUTOINCREMENT, by_user TEXT NOT NULL, day TEXT NOT NULL, from_min INTEGER, to_min INTEGER, minutes INTEGER NOT NULL, kind TEXT NOT NULL, what TEXT NOT NULL, note TEXT, created_at TEXT DEFAULT (datetime('now')), status TEXT DEFAULT 'new', checked_by TEXT, checked_at TEXT, reason TEXT, objection TEXT, objected_at TEXT, final_by TEXT, final_at TEXT)"),
+    DB.prepare('CREATE INDEX IF NOT EXISTS idx_cc_perf_work_day ON cc_perf_work (day, by_user)'),
+    DB.prepare('CREATE TABLE IF NOT EXISTS cc_perf_zoho (id TEXT PRIMARY KEY, ticket_no TEXT, channel TEXT, dir TEXT, at TEXT, agent TEXT, agent_email TEXT, is_bot INTEGER DEFAULT 0, request_id TEXT)'),
+    DB.prepare('CREATE INDEX IF NOT EXISTS idx_cc_perf_zoho_at ON cc_perf_zoho (at)'),
+    // Settings are added, never overwritten: the newest row counts, the old ones show who changed what
+    DB.prepare("CREATE TABLE IF NOT EXISTS cc_perf_set (id INTEGER PRIMARY KEY AUTOINCREMENT, k TEXT NOT NULL, v TEXT NOT NULL, by_user TEXT, at TEXT DEFAULT (datetime('now')))")
+  ]);
+  // One time: keep the main notes and case openings saved before the recorder existed (src stops doubles)
+  const done = await DB.prepare("SELECT 1 x FROM cc_perf_set WHERE k = 'seeded'").first();
+  if (!done) {
+    await ensureResolutionTable(DB);
+    await DB.batch([
+      DB.prepare("INSERT OR IGNORE INTO cc_activity (at, by_user, task, ref, src) SELECT updated_at, lower(by_user), 'remark', case_key, 'old-remark:' || case_key FROM cc_resolution WHERE COALESCE(by_user, '') <> ''"),
+      DB.prepare("INSERT INTO cc_perf_set (k, v, by_user) VALUES ('seeded', '1', 'system')")
+    ]);
+    try { await DB.prepare("INSERT OR IGNORE INTO cc_activity (at, by_user, task, ref, src) SELECT created_at, lower(by_user), 'open', case_id, 'old-open:' || case_id FROM cc_ai_read WHERE COALESCE(by_user, '') <> ''").run(); }
+    catch (e) { /* table not there yet */ }
+  }
+});
+
+function perfNote(request, act, body, url, user) {
+  if (!user || !user.username || !Object.prototype.hasOwnProperty.call(PERF_RECORD, act || '')) return;
+  const b = body || {}, q = url.searchParams;
+  const ref = b.claim_id || b.case_key || b.order_id || (Array.isArray(b.order_ids) && b.order_ids[0]) || b.claim_key || b.id || q.get('waybill') || q.get('id') || '';
+  PERF_META.set(request, { task: PERF_RECORD[act], ref: String(ref).trim().slice(0, 60), user: String(user.username).toLowerCase() });
+}
+// Runs after the reply is ready and never delays or breaks it. Only work that succeeded is saved.
+function perfRecord(request, env, ctx, res) {
+  const m = PERF_META.get(request);
+  if (!m || !res || res.status !== 200) return;
+  const copy = res.clone();
+  const run = (async () => {
+    if (/json/i.test(copy.headers.get('Content-Type') || '')) {
+      const j = await copy.json().catch(() => null);
+      if (!j || j.ok === false) return;
+    } else if (copy.body) await copy.body.cancel();
+    await ensurePerfTables(env.DB);
+    // A double click (same person, task and request within 2 minutes) is one entry
+    await env.DB.prepare("INSERT INTO cc_activity (by_user, task, ref) SELECT ?1, ?2, ?3 WHERE NOT EXISTS (SELECT 1 FROM cc_activity WHERE at > datetime('now', '-2 minutes') AND by_user = ?1 AND task = ?2 AND ref = ?3)")
+      .bind(m.user, m.task, m.ref).run();
+  })().catch(e => console.error('perf record failed:', e.message));
+  if (ctx && ctx.waitUntil) ctx.waitUntil(run);
+}
+
+// ── Dates: everything on this page is India time ──
+function perfNow() { const d = new Date(Date.now() + 19800000).toISOString(); return { day: d.slice(0, 10), min: Number(d.slice(11, 13)) * 60 + Number(d.slice(14, 16)) }; }
+function perfDayOk(d) { return /^\d{4}-\d\d-\d\d$/.test(String(d || '')) && !isNaN(Date.parse(d + 'T00:00:00Z')); }
+function perfAddWorkDays(day, n) {   // Sunday is the weekly off
+  const d = new Date(day + 'T00:00:00Z');
+  while (n > 0) { d.setUTCDate(d.getUTCDate() + 1); if (d.getUTCDay() !== 0) n--; }
+  return d.toISOString().slice(0, 10);
+}
+function perfWorkOut(w, today) {
+  const made = new Date(Date.parse(String(w.created_at).replace(' ', 'T') + 'Z') + 19800000).toISOString().slice(0, 10);
+  const status = w.status === 'new' && today > perfAddWorkDays(made, 2) ? 'auto' : w.status;
+  return Object.assign({}, w, { status, points: w.kind === 'work' && status !== 'no' && status !== 'final_no' ? Math.max(1, Math.round(w.minutes / 5)) : 0 });
+}
+
+async function perfSettings(DB) {
+  const rows = (await DB.prepare("SELECT k, v FROM cc_perf_set WHERE k = 'hours' OR k LIKE 'size:%' ORDER BY id").all()).results || [];
+  const out = { sizes: Object.assign({}, PERF_SIZE), hours: { from: 600, to: 1080, lunch_from: 780, lunch_to: 840, set: false } };
+  for (const r of rows) {
+    if (r.k === 'hours') { try { out.hours = Object.assign(JSON.parse(r.v), { set: true }); } catch (e) {} }
+    else if (PERF_SIZE[r.k.slice(5)] && /^[smb]$/.test(r.v)) out.sizes[r.k.slice(5)] = r.v;
+  }
+  return out;
+}
+
+async function perfLoad(env, user, from, to) {
+  const DB = env.DB;
+  await ensurePerfTables(DB); await ensureDelhiveryTable(DB); await ensureServiceRequestCols(DB); await ensureCcNotes(DB); await ensureShopShipTable(DB);
+  const all = user.role === 'admin', me = String(user.username).toLowerCase(), today = perfNow().day;
+  // T(x): any saved time (UTC text, with or without T/Z) → India time text
+  const T = c => `datetime(${c}, '+330 minutes')`, IN = c => `substr(${T(c)}, 1, 10) BETWEEN ?1 AND ?2`;
+  const S = [];   // every query gives: t, k (task), u (who), r (request), d (detail)
+  const add = (tbl, k, u, at, r, d, where) => S.push(`SELECT ${T(at)} t, ${k} k, ${u} u, ${r} r, ${d || "''"} d FROM ${tbl} WHERE ${where ? where + ' AND ' : ''}${IN(at)}`);
+  const ref = "COALESCE(NULLIF(claim_id, ''), order_id)", ev = f => `json_extract(j.value, '$.${f}')`;
+  add('cc_calls', "'call'", 'by_user', 'created_at', 'case_key', "COALESCE(result, state, '') || '|' || COALESCE(talk_sec, 0)");
+  add('cc_notes', "'note'", 'by_user', 'created_at', 'case_key', "COALESCE(kind, '')", "COALESCE(by_user, '') <> 'customer'");
+  add('cc_activity', 'task', 'by_user', 'at', 'ref');
+  add('cc_shares', "'share'", 'by_user', 'created_at', 'claim_id', 'kind');
+  add('cc_approvals', "'approval'", 'by_user', 'created_at', 'approval_no');
+  add('cc_slip_prints', "'slip'", 'by_user', 'printed_at', 'case_key');
+  add('cc_gp_batches', "'gp'", 'created_by', 'created_at', 'gp_no', "'Gatepass'");
+  add('cc_inward_batches', "'gp'", 'created_by', 'created_at', 'batch_no', "'PO'", "COALESCE(mode, '') <> 'auto'");
+  add('care_coupons', "'coupon'", 'created_by', 'created_at', 'claim_id');
+  add('direct_sales', "'sale'", 'created_by', 'created_at', "COALESCE(order_name, draft_name, '')");
+  add('direct_sales', "'hand'", 'handed_by', 'handed_at', "COALESCE(order_name, draft_name, '')", "'Direct sale'", "COALESCE(handed_by, '') <> ''");
+  add('shopify_shipments', "'parcel'", 'received_by', 'received_at', "COALESCE(order_name, awb)", "''", "COALESCE(received_by, '') <> ''");
+  add('delhivery_orders', "CASE job_type WHEN 'FOC' THEN 'foc' WHEN 'Refund' THEN 'rstart' ELSE 'book' END", 'created_by', 'created_at', ref, "COALESCE(job_type, '') || '/' || COALESCE(direction, '')", "COALESCE(created_by, '') <> ''");
+  [['received', 'received'], ['repair', 'repair_done'], ['chase', 'esc_raised'], ['called', 'cust_called'], ['hand', 'handed_over'], ['rstart', 'refund_marked'], ['refund', 'refund_approved']].forEach(([k, c]) =>
+    add('delhivery_orders', `'${k}'`, c + '_by', c + '_at', ref, k === 'refund' ? "'Refund approved'" : k === 'rstart' ? "'Refund set up'" : "''", `COALESCE(${c}_by, '') <> ''`));
+  add('delhivery_orders', "'refund'", 'refunded_by', 'refunded_at', ref, "'Refund paid'", "COALESCE(refunded_by, '') <> ''");
+  // Request history: what people did, what customers did, what went out by itself
+  add('warranty_claims w, json_each(w.events_json) j', `'ev:' || COALESCE(${ev('kind')}, '')`, ev('by'), ev('at'), 'w.claim_id',
+    `CASE WHEN ${ev('kind')} = 'whatsapp' OR ${ev('by')} IN ('system', 'customer') THEN substr(COALESCE(${ev('note')}, ''), 1, 70) ELSE '' END`, "json_valid(w.events_json)");
+  add('warranty_claims', "'c:new'", "'customer'", 'created_at', 'claim_id', "COALESCE(request_type, '')");
+  add('warranty_claims', "'c:rating'", "'customer'", 'fb_at', 'claim_id', "COALESCE(fb_rating, '')", 'fb_at IS NOT NULL');
+  add('cc_perf_zoho', "CASE WHEN dir = 'in' THEN 'c:chat' WHEN is_bot = 1 THEN 'a:chat' ELSE 'chat' END", "CASE WHEN dir = 'in' THEN 'customer' ELSE COALESCE(NULLIF(agent_email, ''), agent, '') END", 'at', "COALESCE(NULLIF(request_id, ''), 'Ticket ' || ticket_no)", 'channel');
+  add('general_queries', "'c:query'", "'customer'", 'created_at', 'query_id', "''", 'COALESCE(is_test, 0) = 0');
+  add('general_queries, json_each(general_queries.replies_json) j', "'query'", ev('by'), ev('at'), 'query_id', "''", 'json_valid(replies_json) AND COALESCE(is_test, 0) = 0');
+  add('general_queries', "'close'", 'done_by', 'done_at', 'query_id', "'General query'", "status = 'closed' AND COALESCE(done_by, '') <> '' AND COALESCE(is_test, 0) = 0");
+
+  const [us, set, wk, ...parts] = await Promise.all([
+    DB.prepare('SELECT username, display_name, email, active FROM tm_users').all(),
+    perfSettings(DB),
+    (all ? DB.prepare("SELECT * FROM cc_perf_work WHERE status <> 'removed' AND (day BETWEEN ?1 AND ?2 OR status IN ('new', 'obj')) ORDER BY day, id").bind(from, to)
+      : DB.prepare("SELECT * FROM cc_perf_work WHERE status <> 'removed' AND by_user = ?3 AND day BETWEEN ?1 AND ?2 ORDER BY day, id").bind(from, to, me)).all(),
+    // A table that does not exist yet (nobody used that feature) must not break the page
+    ...S.map(q => DB.prepare(q).bind(from, to).all().catch(e => { if (/no such table/i.test(e.message)) return { results: [] }; throw e; }))
+  ]);
+  const alias = {}, names = { admin: 'Admin (shared login)' };
+  for (const u of us.results || []) {
+    const n = String(u.username).toLowerCase();
+    alias[n] = n; if (u.display_name) alias[u.display_name.toLowerCase()] = n; if (u.email) alias[u.email.toLowerCase()] = n;
+    if (n !== 'admin') names[n] = u.display_name || n.charAt(0).toUpperCase() + n.slice(1);
+  }
+  const EV = { whatsapp: 'wa', media_request: 'media', invoice_request: 'invoice', verified: 'verify', closed: 'close', resolve: 'close', reopen: 'reopen', payment_link: 'pay', final_invoice: 'pay', payment_void: 'payadj' };
+  const CU = { consent: 'c:consent', media_uploaded: 'c:media', invoice_uploaded: 'c:media', customer_again: 'c:again' };
+  let list = [];
+  for (const p of parts) for (const x of p.results || []) {
+    let u = String(x.u == null ? '' : x.u).trim().toLowerCase(), k = x.k, d = x.d == null ? '' : String(x.d);
+    u = alias[u] || u;
+    if (k.startsWith('ev:')) {
+      const e = k.slice(3);
+      if (u === 'customer') { if (CU[e]) k = CU[e]; else if (e === 'note' && !/^Delivery issue/i.test(d)) k = 'c:other'; else continue; }   // "Delivery issue" text belongs to the new request itself
+      else if (PERF_BOTS.has(u)) { if (e === 'whatsapp' || /^(WhatsApp|Confirmation email)/i.test(d)) k = 'a:msg'; else if (e === 'payment_received') { k = 'c:paid'; u = 'customer'; } else continue; }
+      else if (EV[e]) k = EV[e]; else continue;   // the other kinds are already counted from their own table
+      if (k === 'c:paid') d = '';
+    }
+    if (u !== 'customer' && PERF_BOTS.has(u)) { k = k.startsWith('a:') ? k : 'a:' + k; u = 'auto'; }
+    if (u !== 'customer' && u !== 'auto' && !all && u !== me) continue;
+    const row = { t: x.t, k, u, r: x.r || '', d };
+    if (k === 'call') { const [res, sec] = d.split('|'); row.d = res; row.sec = Number(sec) || 0; if (res === 'error' || res === 'agent_missed') row.no = 'failed'; }
+    list.push(row);
+  }
+  list.sort((a, b) => a.t < b.t ? -1 : a.t > b.t ? 1 : 0);
+  const last = {};   // double click: same person, task, request and detail within 2 minutes
+  for (const x of list) {
+    if (x.u === 'customer' || x.u === 'auto' || x.no || !x.r) continue;
+    const key = [x.u, x.k, x.r, x.d].join('|'), ms = Date.parse(x.t.replace(' ', 'T') + 'Z');
+    if (last[key] && ms - last[key] < 120000) x.no = 'repeat'; else last[key] = ms;
+  }
+  return { ok: true, from, to, today, me, admin: all, names, list, work: (wk.results || []).map(w => perfWorkOut(w, today)), sizes: set.sizes, hours: set.hours, work_types: PERF_WORK, wait_types: PERF_WAIT };
+}
+
+async function perfWorkAdd(env, user, b) {
+  const now = perfNow(), day = String(b.day || ''), txt = (v, n) => String(v || '').trim().slice(0, n);
+  const kind = b.kind === 'wait' ? 'wait' : 'work', what = txt(b.what, 60), note = txt(b.note, 120), small = b.from_min == null;
+  const int = v => Number.isInteger(v) ? v : NaN, f = small ? null : int(b.from_min), t = small ? null : int(b.to_min), minutes = small ? int(b.minutes) : t - f;
+  if (!perfDayOk(day) || day > now.day) return { ok: false, error: 'Choose a day up to today' };
+  if (now.day > perfAddWorkDays(day, 1)) return { ok: false, error: 'This day is closed. Work can be added until the end of the next working day.' };
+  if ((kind === 'wait' ? PERF_WAIT : PERF_WORK).indexOf(what) < 0) return { ok: false, error: 'Choose what you did' };
+  if (small && kind === 'wait') return { ok: false, error: 'Waiting needs a from and to time' };
+  if (small ? !(minutes >= 1 && minutes <= 120) : !(f >= 0 && t <= 1439 && minutes >= 1)) return { ok: false, error: small ? 'Enter 1 to 120 minutes' : 'Check the from and to time' };
+  if (!small && day === now.day && t > now.min + 1) return { ok: false, error: 'The time is still ahead' };
+  if (!note && (what === 'Other work' || minutes > 60)) return { ok: false, error: 'Please write a short note' };
+  await ensurePerfTables(env.DB);
+  const me = String(user.username).toLowerCase();
+  // One statement, so two quick taps can never save overlapping times
+  const r = await env.DB.prepare("INSERT INTO cc_perf_work (by_user, day, from_min, to_min, minutes, kind, what, note) SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8 WHERE ?3 IS NULL OR NOT EXISTS (SELECT 1 FROM cc_perf_work WHERE status NOT IN ('removed', 'final_no') AND by_user = ?1 AND day = ?2 AND from_min < ?4 AND to_min > ?3)")
+    .bind(me, day, f, t, minutes, kind, what, note || null).run();
+  return r.meta && r.meta.changes ? { ok: true } : { ok: false, error: 'You already added work for this time' };
+}
+
+async function perfWorkDecide(env, user, b) {
+  await ensurePerfTables(env.DB);
+  const DB = env.DB, me = String(user.username).toLowerCase(), id = Number(b.id), act = String(b.do || ''), txt = String(b.text || '').trim().slice(0, 160);
+  const raw = Number.isInteger(id) ? await DB.prepare('SELECT * FROM cc_perf_work WHERE id = ?').bind(id).first() : null;
+  if (!raw) return { ok: false, error: 'Entry not found' };
+  const w = perfWorkOut(raw, perfNow().day), own = w.by_user === me;
+  const save = async (sql, ...v) => { const r = await DB.prepare(`UPDATE cc_perf_work SET ${sql} WHERE id = ? AND status = ?`).bind(...v, id, raw.status).run(); return r.meta && r.meta.changes ? { ok: true } : { ok: false, error: 'Someone else just changed this. Refresh the page.' }; };
+  if (act === 'object') {
+    if (!own) return { ok: false, error: 'Only the person who added it can ask' };
+    if (w.status !== 'no') return { ok: false, error: 'This entry cannot be sent for a second check' };
+    if (txt.length < 10) return { ok: false, error: 'Write at least 10 letters' };
+    return save("status = 'obj', objection = ?, objected_at = datetime('now')", txt);
+  }
+  if (act === 'remove') return own && w.status === 'new' ? save("status = 'removed'") : { ok: false, error: 'Only your own work that is not checked yet can be removed' };
+  if (user.role !== 'admin') return { ok: false, error: 'Only an admin can check work' };
+  if (own) return { ok: false, error: 'Another admin must check your own work' };
+  if (act === 'accept' || act === 'reject') {
+    if (w.status !== 'new') return { ok: false, error: w.status === 'auto' ? 'Accepted by itself after 2 working days' : 'Already checked' };
+    if (act === 'reject' && txt.length < 10) return { ok: false, error: 'Write a reason, at least 10 letters' };
+    return act === 'accept' ? save("status = 'ok', checked_by = ?, checked_at = datetime('now')", me) : save("status = 'no', reason = ?, checked_by = ?, checked_at = datetime('now')", txt, me);
+  }
+  if (act === 'give' || act === 'keep') {
+    if (w.status !== 'obj') return { ok: false, error: 'Already decided' };
+    if (w.checked_by === me) return { ok: false, error: 'Another admin must do the second check' };
+    return save("status = ?, final_by = ?, final_at = datetime('now')", act === 'give' ? 'final_ok' : 'final_no', me);
+  }
+  return { ok: false, error: 'Unknown step' };
+}
+
+async function perfSettingSave(env, user, b) {
+  if (user.role !== 'admin') return { ok: false, error: 'Only an admin can change this' };
+  await ensurePerfTables(env.DB);
+  let k, v;
+  if (b.task) {
+    if (!Object.prototype.hasOwnProperty.call(PERF_SIZE, b.task) || !/^[smb]$/.test(String(b.size))) return { ok: false, error: 'Unknown task or size' };
+    k = 'size:' + b.task; v = String(b.size);
+  } else {
+    const h = b.hours || {}, a = [h.from, h.lunch_from, h.lunch_to, h.to];
+    if (!a.every(x => Number.isInteger(x) && x >= 0 && x <= 1439) || !(a[0] < a[1] && a[1] < a[2] && a[2] < a[3])) return { ok: false, error: 'Check the times: start, lunch, end' };
+    k = 'hours'; v = JSON.stringify({ from: a[0], lunch_from: a[1], lunch_to: a[2], to: a[3] });
+  }
+  await env.DB.prepare('INSERT INTO cc_perf_set (k, v, by_user) VALUES (?, ?, ?)').bind(k, v, String(user.username).toLowerCase()).run();
+  return { ok: true };
+}
+
+// Care's server sends the time of every Zoho Desk message (never its text). Same row again = no change.
+async function perfZohoSync(env, b) {
+  await ensurePerfTables(env.DB);
+  const t = (v, n) => v == null ? null : String(v).trim().slice(0, n);
+  const rows = (Array.isArray(b.rows) ? b.rows.slice(0, 100) : []).filter(r => r && r.id && /^(in|out)$/.test(r.dir) && /^(whatsapp|email)$/.test(r.channel) && !isNaN(Date.parse(r.at)));
+  if (rows.length) await env.DB.batch(rows.map(r => env.DB.prepare('INSERT OR IGNORE INTO cc_perf_zoho (id, ticket_no, channel, dir, at, agent, agent_email, is_bot, request_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+    .bind(t(r.id, 80), t(r.ticket_no, 20), r.channel, r.dir, new Date(r.at).toISOString().slice(0, 19).replace('T', ' '), t(r.agent_name, 80), t(r.agent_email, 120), r.is_bot === true ? 1 : 0, t(r.request_id, 40))));
+  return { ok: true, saved: rows.length };
+}
+
+async function perfRoute(env, act, body, url, user, method) {
+  if (!user) return json({ ok: false, error: 'Please log in again' }, 401);
+  if (method === 'GET' && act === 'perfLoad') {
+    const from = url.searchParams.get('from'), to = url.searchParams.get('to');
+    if (!perfDayOk(from) || !perfDayOk(to) || from > to || Date.parse(to) - Date.parse(from) > 92 * 86400000) return json({ ok: false, error: 'Choose up to 3 months' }, 400);
+    return json(await perfLoad(env, user, from, to));
+  }
+  if (method !== 'POST') return json({ ok: false, error: 'Not found' }, 404);
+  const b = body || {};
+  if (act === 'perfOpen') return json({ ok: /^[A-Za-z0-9#\/_-]{3,60}$/.test(String(b.id || '')) });   // saved by perfRecord
+  const r = act === 'perfWorkAdd' ? await perfWorkAdd(env, user, b) : act === 'perfWorkDecide' ? await perfWorkDecide(env, user, b)
+    : act === 'perfSettingSave' ? await perfSettingSave(env, user, b) : act === 'perfZohoSync' ? await perfZohoSync(env, b) : { ok: false, error: 'Not found' };
+  return json(r, r.ok ? 200 : 400);
+}
+
+const portalWorker = {
   async fetch(request, env, ctx) {
+    const res = await portalWorker.handle(request, env, ctx);
+    perfRecord(request, env, ctx, res);   // Customer Care Performance (26-Dec-2026)
+    return res;
+  },
+  async handle(request, env, ctx) {
     if (request.method === 'OPTIONS') {
       return new Response(null, { headers: CORS });
     }
@@ -3057,6 +3329,8 @@ export default {
       if (!authResult.ok) {
         return json({ ok: false, error: authResult.error, authError: true }, authResult.status || 401);
       }
+      perfNote(request, act, body, url, authResult.user);
+      if (/^perf[A-Z]/.test(act || '')) return await perfRoute(env, act, body, url, authResult.user, request.method);
 
       // ══ CC INWARD (05-Dec-2026) ═══════════════════════════════════════
       // Customer Care "Received" → the unit is queued here (UC SKU, qty, GOOD/BAD).
@@ -8710,6 +8984,7 @@ export default {
     );
   }
 };
+export default portalWorker;
 
 // ══════════════════════════════════════════════════════════════════
 // BLINKIT RO EMAIL WATCHER — Gmail API integration
