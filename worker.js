@@ -3135,15 +3135,19 @@ const PERF_CASES_FROM = '2026-10-15';
 async function perfCases(DB, alias, from, to, me) {
   const rows = q => DB.prepare(q).all().then(r => r.results || []).catch(e => { if (/no such table/i.test(e.message)) return []; throw e; });
   const EV = "json_each(CASE WHEN json_valid(events_json) THEN events_json ELSE '[]' END) j";
-  const [legs, claims, work] = await Promise.all([
+  const [legs, claims, work, pays] = await Promise.all([
     rows(`SELECT order_id, claim_id, linked_order_id, prev_order_id, direction, job_type, track_stage, delhivery_ok, cancelled_at, created_by, created_at, refunded_at, refunded_by,
       handed_over_at, handed_over_by, received_at, in_process_at, rto_closed_at, resolution, bank_submitted_at, repair_done_at, repair_done_by, received_by, refund_marked_by
       FROM delhivery_orders WHERE created_at >= '${PERF_CASES_FROM}' AND order_id NOT LIKE '%test%' ORDER BY created_at, id`),
     rows(`SELECT claim_id, status, close_reason, closed_at, created_at, (SELECT group_concat(DISTINCT json_extract(j.value, '$.by')) FROM ${EV}) bys,
       (SELECT json_extract(j.value, '$.by') FROM ${EV} WHERE json_extract(j.value, '$.kind') IN ('closed', 'resolve') ORDER BY j.key DESC LIMIT 1) closer
       FROM warranty_claims WHERE created_at >= '${PERF_CASES_FROM}'`),
-    Promise.all(['cc_notes:case_key', 'cc_calls:case_key', 'cc_resolution:case_key', 'cc_shares:claim_id'].map(x => { const [t, k] = x.split(':'); return rows(`SELECT DISTINCT ${k} k, by_user u FROM ${t}`); }))
+    Promise.all(['cc_notes:case_key', 'cc_calls:case_key', 'cc_resolution:case_key', 'cc_shares:claim_id'].map(x => { const [t, k] = x.split(':'); return rows(`SELECT DISTINCT ${k} k, by_user u FROM ${t}`); })),
+    rows(`SELECT claim_id, status, doc_type FROM repair_payments WHERE id IN (SELECT MAX(id) FROM repair_payments WHERE COALESCE(kind, 'repair') <> 'final' GROUP BY claim_id, COALESCE(kind, 'repair'))`)
   ]);
+  // Payment link sent, not paid = waiting for customer, same as isAwaitingPay() on the Dashboard
+  const unpaid = new Set(pays.filter(p => p.status === 'pending').map(p => p.claim_id));
+  for (const p of pays) if (p.status === 'skipped' && p.doc_type === 'waived') unpaid.delete(p.claim_id);
   const ms = t => { const x = String(t || '').trim().replace(' ', 'T'); return Date.parse(/(Z|[+-]\d\d:?\d\d)$/.test(x) ? x : x + 'Z'); };
   const ist = m => new Date(m + 19800000).toISOString().slice(0, 16).replace('T', ' '), inR = t => t.slice(0, 10) >= from && t.slice(0, 10) <= to;
   const who = x => { const n = String(x || '').trim().toLowerCase(), u = alias[n] || n; return u === 'customer' || PERF_BOTS.has(u) ? '' : u; };
@@ -3172,7 +3176,7 @@ async function perfCases(DB, alias, from, to, me) {
     else if (hand) d = ['collected', ms(hand.handed_over_at)];
     else if (r) s = !here ? '' : r.resolution === 'refund' ? (r.bank_submitted_at ? 'P' : 'B') : r.repair_done_at ? 'D' : 'H';
     else if (f) { if (/^RTO/.test(f.track_stage || '') && f.received_at && !f.rto_closed_at) s = 'U'; }
-    else if (c && !over) s = c.status === 'new' ? 'N' : /^(waiting_customer|tip_sent|quote_sent)$/.test(c.status) ? 'W' : 'A';
+    else if (c && !over) s = c.status === 'new' ? (unpaid.has(c.claim_id) && !/^NV-/.test(c.claim_id) ? 'W' : 'N') : /^(waiting_customer|tip_sent|quote_sent)$/.test(c.status) ? 'W' : 'A';
     if (c && live.length) h = [live[0].direction !== 'reverse' ? 'sent' : live[0].job_type === 'Refund' ? 'refund' : 'pickup', ms(live[0].created_at), who(live[0].created_by)];
     else if (over && c.closed_at) h = [(REASON.find(x => x[0].test(c.close_reason || '')) || [0, 'other'])[1], ms(c.closed_at), who(c.closer)];
     const row = { id: c ? c.claim_id : (all.find(l => l.direction === 'reverse') || all[0]).order_id, s, days: age(Date.now()) };

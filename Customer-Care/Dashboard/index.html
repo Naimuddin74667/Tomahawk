@@ -6528,7 +6528,7 @@ window.TMSku = (function () {
     tip_sent: ['Tip sent', 'b-blue'], quote_sent: ['Quote sent', 'b-blue'],
     approved: ['Pickup booked', 'b-green'], closed: ['Closed', 'b-gray'], not_covered: ['Not covered', 'b-gray']
   };
-  function reqBadge(r) { return r.status === 'approved' && pickupCancelled(r) ? ['Pickup cancelled', 'b-red'] : REQ_STATUS[r.status || 'new']; }
+  function reqBadge(r) { return r.status === 'approved' && pickupCancelled(r) ? ['Pickup cancelled', 'b-red'] : REQ_STATUS[isAwaitingPay(r) ? 'waiting_customer' : r.status || 'new']; }
   // Tab order: All → Delivery issues (DRN-) → NV → Service (SRN-) → Warranty (WRN-) → Waiting → Closed.
   // Once a pickup is booked the request moves to the cases list (case ID = request ID).
   // Old SN-/WN- IDs still match. Default tab = first of NV / Service / Warranty that has requests.
@@ -6540,7 +6540,10 @@ window.TMSku = (function () {
   // Marketplace delivery issue (17-Nov-2026): Amazon / Flipkart order; delivery date typed by the customer
   function isMarketDRN(r) { return isDRN(r) && /^(Amazon|Flipkart)$/.test(r.platform || ''); }
   function isFreeReq(r) { return !!r && (r.warranty_status === 'Under warranty' || r.warranty_status === 'Delivery issue'); }
-  function isToReview(r) { return (r.status || 'new') === 'new' && !isNV(r); }
+  // Payment link sent, not paid yet (26-Dec-2026) → "Waiting for customer". Once paid (or the link
+  // is voided) r.pay changes and the request is back in its own tab. Same rule in perfCases (worker.js).
+  function isAwaitingPay(r) { return (r.status || 'new') === 'new' && !isNV(r) && r.pay === 'pending'; }
+  function isToReview(r) { return (r.status || 'new') === 'new' && !isNV(r) && !isAwaitingPay(r); }
   // Pickup booked (or booked and since closed) → it lives on as a normal case
   // under the same request ID, so it leaves New requests (29-Oct-2026).
   // Courier cancelled the pickup → not booked any more, it steps back here to be re-booked (22-Dec-2026).
@@ -6558,7 +6561,7 @@ window.TMSku = (function () {
     { key: 'service', label: 'Service requests', test: function (r) { return isToReview(r) && isSRN(r); } },
     { key: 'warranty', label: 'Warranty requests', test: function (r) { return isToReview(r) && !isSRN(r) && !isDRN(r); } },
     { key: 'rebook', label: 'Pickup cancelled', test: function (r) { return r.status === 'approved' && pickupCancelled(r); } },
-    { key: 'waiting', label: 'Waiting for customer', test: function (r) { return ['waiting_customer', 'tip_sent', 'quote_sent'].indexOf(r.status) !== -1; } },
+    { key: 'waiting', label: 'Waiting for customer', test: function (r) { return ['waiting_customer', 'tip_sent', 'quote_sent'].indexOf(r.status) !== -1 || isAwaitingPay(r); } },
     { key: 'done', label: 'Closed', test: function (r) { return !isBooked(r) && (r.status === 'closed' || r.status === 'not_covered'); } },
     // SK 23 Dec 2026: "need portal to see the automated focs triggered" — free parts the self-help robot booked
     { key: 'auto', label: 'Auto free parts', test: function (r) { return (r.events || []).some(function (e) { return /^selfhelp/.test(e.by || '') && e.kind === 'approve'; }); } }
@@ -6600,6 +6603,10 @@ window.TMSku = (function () {
     tip: 'Tip result', quote: 'Quote OK', ask_info: 'More info' };
   var WAIT_DONE = { media_request: 'media_uploaded', invoice_request: 'invoice_uploaded', payment_link: 'payment_received', quote: 'consent' };
   function waitingFor(r) {
+    if (isAwaitingPay(r)) {
+      var pl = (r.events || []).filter(function (e) { return e.kind === 'payment_link'; }).pop() || {};
+      return { label: 'Payment', note: String(pl.note || ''), at: pl.at || '' };
+    }
     if (['waiting_customer', 'tip_sent', 'quote_sent'].indexOf(r.status) === -1) return null;
     var ev = r.events || [];
     for (var i = ev.length - 1; i >= 0; i--) {
@@ -6635,7 +6642,7 @@ window.TMSku = (function () {
   // Row highlight (25-Nov-2026): only fresh requests — still untouched (status new) and under 24 hrs old
   function isFreshReq(r) {
     var h = reqAgeHrs(r);
-    return (r.status || 'new') === 'new' && h !== null && h < 24;
+    return (r.status || 'new') === 'new' && !isAwaitingPay(r) && h !== null && h < 24;
   }
   // TAT column for requests: days since the request came in.
   // SLA colours (25-Nov-2026) apply only while no action is taken (status new):
@@ -6645,7 +6652,7 @@ window.TMSku = (function () {
     if (h === null) return '<span class="sub">&#8212;</span>';
     var d = Math.floor(h / 24);
     var cls = 'tat-grey';
-    if ((r.status || 'new') === 'new') cls = h >= 48 ? 'tat-red' : h >= 24 ? 'tat-amber' : 'tat-grey';
+    if ((r.status || 'new') === 'new' && !isAwaitingPay(r)) cls = h >= 48 ? 'tat-red' : h >= 24 ? 'tat-amber' : 'tat-grey';
     return '<div class="tat-b ' + cls + '" title="Received ' + esc(fmtWhen(r.created_at)) + '"><b>' + d + 'd</b><span>' + (d === 0 ? 'Today' : 'Old') + '</span></div>';
   }
   // "New requests" tile = every open request in the tab (27-Nov-2026):
@@ -6790,7 +6797,7 @@ window.TMSku = (function () {
         '<td class="prod-cell req-prod" title="' + esc(r.confirmed_product || r.product) + '">' + prodCell(r.confirmed_product || r.product, r.confirmed_sku || (r.confirmed_product ? '' : r.order_skus)) + '</td>' +
         '<td class="ref-cell" title="' + esc((r.platform || '\u2014') + ' · ' + (r.order_id || '\u2014')) + '">' + esc(r.platform || '\u2014') + '<div class="sub mono">' + esc(r.order_id || '\u2014') + '</div></td>' +
         '<td>' + (wf ? '<span class="badge ' + st[1] + '" title="' + esc(wf.note) + '">Waiting: ' + esc(wf.label) + '</span>' + (daysAgo(wf.at) !== null ? '<div class="sub">asked ' + (daysAgo(wf.at) ? daysAgo(wf.at) + 'd ago' : 'today') + '</div>' : '')
-          : '<span class="badge ' + st[1] + '">' + esc(st[0]) + '</span>') + payChip(r) + (cs ? '<div class="sub">' + esc(r.case_id + ' · ' + cs) + '</div>' : '') + '</td>' +
+          : '<span class="badge ' + st[1] + '">' + esc(st[0]) + '</span>') + (wf && wf.label === 'Payment' ? facChip(r) : payChip(r)) + (cs ? '<div class="sub">' + esc(r.case_id + ' · ' + cs) + '</div>' : '') + '</td>' +
         '<td class="need-cell" title="' + esc(r.issue_type + (r.issue_detail ? ' — ' + r.issue_detail : '')) + '">' + noteLineHtml(latestNote(r)) + esc(r.issue_type) + (wf && wf.note ? '<div class="sub" title="' + esc(wf.note) + '">Asked: ' + esc(wf.note) + '</div>' : (isDRN(r) && r.issue_detail ? '<div class="sub">' + esc(r.issue_detail) + '</div>' : '')) + '</td>' +
         '<td>' + reqAgeHtml(r) + '</td>' +
         '<td class="act-cell muted">' + (r.file_count || 0) + ' file(s)</td></tr>';
