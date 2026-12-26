@@ -2045,7 +2045,7 @@ const ACTION_TIERS = {
   // — FBA Returns (/FBA-Returns/, 24-Dec-2026): stock Amazon sends back to us —
   fbrLoad: 'viewer_read', fbrGet: 'viewer_read', fbrArrive: 'manager_up', fbrReceive: 'manager_up', fbrClose: 'manager_up',
   fbrReopen: 'manager_up', fbrTask: 'manager_up', fbrPutaway: 'manager_up',
-  fbrPoPlan: 'viewer_read', fbrPoCreate: 'manager_up', fbrPoCancel: 'manager_up', fbrSkuSet: 'manager_up', fbrExtraOk: 'manager_up', fbrApprove: 'manager_up', fbrPhotoAdd: 'manager_up', fbrPhotoDel: 'manager_up',
+  fbrPoPlan: 'viewer_read', fbrPoCreate: 'manager_up', fbrPoCancel: 'manager_up', fbrSkuSet: 'manager_up', fbrExtraOk: 'manager_up', fbrApprove: 'admin_only', fbrPhotoAdd: 'manager_up', fbrPhotoDel: 'manager_up',
   sa_saveQtyOverride: 'manager_up', sa_deleteQtyOverride: 'manager_up',
   sa_bulkImportQtyOverrides: 'manager_up', sa_archiveSku: 'manager_up',
   sa_unarchiveSku: 'manager_up', sa_saveRecQtyOverride: 'manager_up',
@@ -21960,7 +21960,7 @@ async function handleFbaReturns(act, body, url, env, user) {
     return json({ ok: true });
   }
 
-  // Box on hold: let its good pieces go on a PO. The open short, extra, damaged and wrong pieces stay open. { t, undo? }
+  // Box on hold (admin only): let its good pieces go on a PO. The open short, extra, damaged and wrong pieces stay open. { t, undo? }
   if (act === 'fbrApprove') {
     const t = String(b.t || '');
     if (!b.undo && !(await fbrMatch(DB)).hold.includes(t)) return bad('This box is not on hold any more. Please refresh.', 409);
