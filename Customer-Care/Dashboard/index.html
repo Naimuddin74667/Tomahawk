@@ -635,6 +635,11 @@ html[data-theme="light"] .bt-red   { color: #dc2626; }
 .oi-tag.pk { background: #16a34a22; color: #15803d; }
 [data-theme="dark"] .oi-tag.pk { color: #4ade80; }
 @media (max-width: 640px) { .pk-row { grid-template-columns: 22px minmax(0, 1fr) 64px; } .pk-row .pk-of { grid-column: 2; grid-row: 2; } .pk-row .sb-qty { grid-column: 3; grid-row: 1 / span 2; min-height: 40px; } }
+.iw-line { display: grid; grid-template-columns: minmax(0, 1fr) 64px auto 34px; gap: 8px 12px; align-items: start; }
+.iw-line .sb-input { margin-top: 0; }
+.iw-line .sb-qty { text-align: center; }
+.iw-inv { display: flex; gap: 14px; align-items: center; min-height: 34px; white-space: nowrap; }
+@media (max-width: 640px) { .iw-line { grid-template-columns: minmax(0, 1fr) 64px 34px; } .iw-inv { grid-column: 1 / -1; grid-row: 2; } }
 .sb-part-add { justify-self: start; min-height: 34px; padding: 6px 14px; border: 1px dashed var(--accent); border-radius: 10px; background: transparent; color: var(--accent); font: inherit; font-size: 12px; font-weight: 700; cursor: pointer; }
 @media (max-width: 640px) { .sb-part-x, .sb-part-add, .sb-part .sb-input { min-height: 40px; } }
 .sb-pkg { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
@@ -3703,9 +3708,14 @@ window.TMSku = (function () {
       length: sh.shipment_length || undefined, width: sh.shipment_width || undefined, height: sh.shipment_height || undefined,
       courier: r.courier === 'Ekart' ? 'Ekart' : 'Delhivery',
       market_order_id: r.market_order_id || undefined,   // send-back keeps the customer's order ID
-      _prefix: t.prefix, _sku: sku,
+      _prefix: t.prefix, _sku: sku, _parts: manyItems(r),   // pickup had several products → all of them, each can be removed / changed
       _pkgSrc: (sh.weight && sh.shipment_length) ? 'pickup' : ''
     };
+  }
+  // Shipment booked with several products (or Qty 2+) → [{ sku, qty }], else null
+  function manyItems(o) {
+    var ps = (safeJsonTop(o.payload_json).parts || []).map(function (p) { return { sku: p.sku, qty: p.qty }; });
+    return ps.length > 1 || (ps[0] && ps[0].qty > 1) ? ps : null;
   }
   var COURIERS = ['Delhivery', 'Ekart'];
   // "Other courier" chip (forward only): the parcel is already booked with another
@@ -3813,7 +3823,7 @@ window.TMSku = (function () {
     var sku = String(sh.products_desc || '').replace(/^(Repair|Replacement|Refund|Repaired|FOC|Spare Part)\s*-\s*/i, '').trim();
     var job = f.job_type || (SEND_BACK_TYPE[c.reverse && c.reverse.job_type] || SEND_BACK_TYPE.Repair).job;
     // FOC: its parts, so a different item can again be several parts (26-Dec-2026)
-    var had = !/^foc$/i.test(job) ? null : (safeJsonTop(f.payload_json).parts || []).map(function (p) { return { sku: p.sku, qty: p.qty }; });
+    var had = !/^foc$/i.test(job) ? manyItems(f) : (safeJsonTop(f.payload_json).parts || []).map(function (p) { return { sku: p.sku, qty: p.qty }; });
     if (had && !had.length) had = [{ sku: sku.split(' - ')[0].trim(), qty: parseInt(sh.quantity, 10) || 1 }];
     return {
       resend_of: f.order_id,
@@ -3924,8 +3934,14 @@ window.TMSku = (function () {
       var of = it ? lines.filter(function (l) { return l.listing === it.sku || l.listing === it.seller_sku || l.sku === it.sku; }) : [];
       return of.filter(function (l) { return !isAcc(l); })[0] || of[0] || null;
     };
+    var said = function () {   // last try: model code (TCS-401), else every word of the SKU ("Chainsaw"), is in the customer's title, and only one line fits
+      var t = String(r.product || '').toUpperCase(), all = lines.filter(function (l) { return !isAcc(l); });
+      var only = function (fn) { var h = all.filter(fn); return h.length === 1 ? h[0] : null; };
+      return only(function (l) { var m = /^[A-Z]+-?\d+[A-Z]*/i.exec(l.sku); return m && m[0].length > 3 && t.replace(/[^A-Z0-9]/g, '').indexOf(skuKey(m[0]).toUpperCase()) >= 0; }) ||
+        only(function (l) { var w = l.sku.toUpperCase().match(/[A-Z]{4,}/g); return w && w.every(function (x) { return t.indexOf(x) >= 0; }); });
+    };
     var one = String(r.order_skus || '').split(',').map(function (x) { return x.replace(/\s+x\d+\s*$/, '').trim(); }).filter(Boolean);
-    var first = find(r.confirmed_sku) || find(r.product) || (one.length === 1 && find(one[0])) || find(skuSplit(r.product, one.join(', ')).main) || (lines.length === 1 ? lines[0] : null);
+    var first = find(r.confirmed_sku) || find(r.product) || (one.length === 1 && find(one[0])) || find(skuSplit(r.product, one.join(', ')).main) || (lines.length === 1 ? lines[0] : null) || said();
     if (first) first.rep = 'first';
     (r.events || []).filter(function (e) { return e.kind === 'customer_again'; }).forEach(function (e) {
       var said = String(e.note || '').split(' \u00B7 "')[0].split(' \u00B7 ').map(find).filter(Boolean)[0];   // the product part of the note
@@ -3967,24 +3983,24 @@ window.TMSku = (function () {
       if (bad || !l.on) return;
       var sku = l.sku;
       if (l.pick) { var x = TMSku.read(document.getElementById('pk-sku-' + i)); if (x.error) { bad = x.error; el = 'pk-sku-' + i; return; } sku = x.sku; }
-      if (!(l.pq >= 1 && l.pq <= (l.of || 50))) { bad = 'Enter how many ' + sku + ' to pick up' + (l.of ? ' (1 to ' + l.of + ').' : '.'); el = 'pk-qty-' + i; return; }
+      if (!(l.pq >= 1 && l.pq <= (l.of || 50))) { bad = 'Enter how many ' + sku + (sb.mode === 'self' ? ' the customer sent' : ' to pick up') + (l.of ? ' (1 to ' + l.of + ').' : '.'); el = 'pk-qty-' + i; return; }
       var same = out.filter(function (p) { return p.sku === sku; })[0];
       if (same) same.qty += l.pq; else out.push({ sku: sku, qty: l.pq });
     });
-    if (!bad && !out.length) bad = 'Tick the product to pick up.';
+    if (!bad && !out.length) bad = sb.mode === 'self' ? 'Tick the product the customer sent.' : 'Tick the product to pick up.';
     if (bad) { alert(bad); if (el) document.getElementById(el).focus(); return null; }
     return out;
   }
   function itemsToParts(o) { o._parts = o._items.filter(function (l) { return l.on && l.sku; }).map(function (l) { return { sku: l.sku, qty: l.pq || 1, price: l.price }; }); o._sku = partsText(o._parts); }
   function pickItemsHtml(o) {
     var many = o._items.length > 1;
-    return '<div class="span-all"><div class="cm-k">Products being picked up' + (o._fromOrder ? ' — order ' + esc(o.market_order_id) : '') + '</div><div class="sb-parts">' +
+    return '<div class="span-all" id="pk-wrap"><div class="cm-k">' + (sb.mode === 'self' ? 'Products the customer sent' : 'Products being picked up') + (o._fromOrder ? ' — order ' + esc(o.market_order_id) : '') + '</div><div class="sb-parts">' +
       o._items.map(function (l, i) {
         return '<div class="pk-row' + (l.on ? ' on' : '') + '"><input type="checkbox" id="pk-on-' + i + '" data-i="' + i + '" aria-label="Pick up ' + esc(l.sku || 'this product') + '"' + (l.on ? ' checked' : '') + '>' +
           (l.pick ? '<div>' + (l.name ? '<div>' + esc(l.name) + '</div>' : '') + '<input class="sb-input" id="pk-sku-' + i + '" aria-label="UC SKU"></div>'
             : '<label for="pk-on-' + i + '"><b class="mono">' + esc(l.sku) + '</b>' + (l.rep === 'first' ? ' <span class="oi-tag">Request is for this</span>' : l.rep ? ' <span class="oi-tag">Also reported ' + esc(fmtDay(l.repAt).replace(/ \d{4}$/, '')) + '</span>' : '') +
               (l.name && skuKey(l.name) !== skuKey(l.sku) ? '<div class="cm-muted">' + esc(l.name) + '</div>' : '') + '</label>') +
-          '<span class="pk-of">' + (l.of ? 'Ordered <b>' + l.of + '</b> · Pick up' : 'Pick up') + '</span>' +
+          '<span class="pk-of">' + (l.of ? 'Ordered <b>' + l.of + '</b> · ' : '') + (sb.mode === 'self' ? 'Sent' : 'Pick up') + '</span>' +
           '<input class="sb-input sb-qty" id="pk-qty-' + i + '" data-i="' + i + '" type="text" inputmode="numeric" maxlength="2" placeholder="Qty" aria-label="Qty to pick up" value="' + esc(l.pq || '') + '"></div>';
       }).join('') +
       (o._items.length < 10 ? '<button type="button" class="sb-part-add" id="pk-add">+ Product not in this list</button>' : '') + '</div>' +
@@ -3993,7 +4009,8 @@ window.TMSku = (function () {
   function wirePickItems(o, changed) {
     var q = function (id) { return document.getElementById(id); };
     var fill = function () {
-      itemsToParts(o); partsFill(o);
+      itemsToParts(o); if (!q('sb-value')) return;   // self-ship: no value / package here
+      partsFill(o);
       [['sb-value', o.total_amount], ['sb-l', o.length], ['sb-w', o.width], ['sb-h', o.height], ['sb-kg', Math.round(o.weight / 100) / 10]].forEach(function (x) { q(x[0]).value = x[1]; });
       q('sb-pkgtag').innerHTML = pkgTag(o._pkgSrc); changed();
     };
@@ -4010,7 +4027,7 @@ window.TMSku = (function () {
       if (l.pick) TMSku.attach(q('pk-sku-' + i), { value: l.sku, onPick: function (x) { if (x.sku) { l.sku = x.sku; l.on = true; if (!l.pq) l.pq = 1; show(); fill(); } } });
     });
     var add = q('pk-add');
-    if (add) add.addEventListener('click', function () { readInputs(); o._items.push({ sku: '', pq: 1, on: true, pick: true }); renderSendBack(); q('pk-sku-' + (o._items.length - 1)).focus(); });
+    if (add) add.addEventListener('click', function () { o._items.push({ sku: '', pq: 1, on: true, pick: true }); q('pk-wrap').outerHTML = pickItemsHtml(o); wirePickItems(o, changed); q('pk-sku-' + (o._items.length - 1)).focus(); });
   }
   function pickupOrder(r, mode) {
     var sku = r.confirmed_sku || r.confirmed_product || skuSplit(r.product, r.order_skus).main.split(',')[0].replace(/\s+x\d+$/, '').trim() || r.product || '';   // the reported product, not just the first one of the order
@@ -4035,19 +4052,26 @@ window.TMSku = (function () {
     if (info.length && info.width && info.height) { o.length = Math.ceil(info.length); o.width = Math.ceil(info.width); o.height = Math.ceil(info.height); }
     if (info.weight || (info.length && info.width && info.height)) o._pkgSrc = 'listing';
   }
+  // o._items = every product of the order; reported ones ticked. old = cancelled pickup being re-booked → its products + Qty.
+  async function fillPickItems(r, o, old) {
+    var od = (await Promise.all([orderInfo(r.order_id), loadSkuSources()]))[0];
+    var ls = markReported(orderLines(od), r, od), was = old ? pickedText(old) : null;
+    o._fromOrder = ls.length > 0;
+    o._items = ls.map(function (l) {   // Qty is never guessed when 2 or more were ordered
+      var n = was ? was[l.sku] || 0 : 0; if (n) delete was[l.sku];
+      return { sku: l.sku, name: l.name, of: l.qty, price: l.price, rep: l.rep, repAt: l.repAt, on: old ? n > 0 : !!l.rep, pq: old ? n : l.rep && l.qty === 1 ? 1 : 0, pick: !TMSku.info(l.sku) };
+    });
+    Object.keys(was || {}).forEach(function (k) { if (TMSku.info(k)) o._items.push({ sku: k, pq: was[k], on: true, pick: true }); });   // booked before, not in the order
+    if (old && !o._items.some(function (l) { return l.on; })) return fillPickItems(r, o, null);
+    if (!ls.length && !o._items.length) o._items = [{ sku: TMSku.info(o._sku) ? o._sku : '', pq: 1, on: true, pick: true }];
+  }
   // rebookOf (25-Nov-2026) = the courier-cancelled pickup this booking replaces.
   async function startPickup(r, btn, mode, rebookOf) {
     var o = pickupOrder(r, mode);
     if (!o.name || !o.phone || !o.add || !/^\d{6}$/.test(o.pin)) { alert('The request is missing the name, number, address or PIN — fix it first.'); return; }
     btn.disabled = true; btn.textContent = 'Checking…';
     sb = { mode: 'pickup', r: r, o: o, btn: btn, sv: {}, refused: {}, note: '', rebook: rebookOf || null };
-    var od = (await Promise.all([orderInfo(r.order_id), loadSkuSources()]))[0];
-    var ls = markReported(orderLines(od), r, od);
-    o._fromOrder = ls.length > 0;
-    o._items = ls.map(function (l) {   // Qty is never guessed when 2 or more were ordered
-      return { sku: l.sku, name: l.name, of: l.qty, price: l.price, rep: l.rep, repAt: l.repAt, on: !!l.rep, pq: l.rep && l.qty === 1 ? 1 : 0, pick: !TMSku.info(l.sku) };
-    });
-    if (!ls.length) o._items = [{ sku: TMSku.info(o._sku) ? o._sku : '', pq: 1, on: true, pick: true }];
+    await fillPickItems(r, o, rebookOf ? reqPickupLeg(r) : null);
     itemsToParts(o); partsFill(o);
     if (!o._parts.length) applySkuInfo(o);
     if (!o.total_amount && o._items.length === 1) o.total_amount = '1000';
@@ -4128,10 +4152,12 @@ window.TMSku = (function () {
   // (same as Create Parcel Pickup's Self-ship) with the Request ID as the case.
   // No pickup is booked and the pickup & delivery payment (Step 1) is skipped.
   var SELF_COURIERS = ['Speed Post', 'DTDC', 'Delhivery', 'Ekart', 'Blue Dart', 'Professional', 'Other'];
-  function selfShipPanel(r) {
-    var o = pickupOrder(r);
+  async function selfShipPanel(r) {
+    var o = pickupOrder(r), key = openKey;
     if (!o.name || !o.phone || !o.add || !/^\d{6}$/.test(o.pin)) { alert('The request is missing the name, number, address or PIN — fix it first.'); return; }
-    var panel = document.getElementById('cm-confirm'); if (!panel) return;
+    await fillPickItems(r, o);
+    var panel = document.getElementById('cm-confirm'); if (!panel || openKey !== key) return;
+    sb = { mode: 'self', r: r, o: o, sv: {}, refused: {}, note: '' };
     var today = new Date(Date.now() + 330 * 60000).toISOString().slice(0, 10);
     panel.innerHTML = '<div class="cm-sec-title" style="margin-bottom:8px">Customer self-shipped · no pickup, no pickup charge</div>' +
       '<div class="cm-summary">' +
@@ -4140,17 +4166,17 @@ window.TMSku = (function () {
           '<input class="sb-input" id="ss-other" maxlength="40" placeholder="Courier name" hidden></div>' +
         '<div><div class="cm-k">Tracking / AWB no.</div><input class="sb-input mono" id="ss-awb" maxlength="40" autocomplete="off" placeholder="e.g. EE123456789IN"></div>' +
         '<div><div class="cm-k">Shipped on</div><input class="sb-input" id="ss-date" type="date" max="' + today + '" value="' + today + '"></div>' +
-        '<div class="span3"><div class="cm-k">Product the customer sent</div><input class="sb-input" id="ss-product"></div>' +
+        pickItemsHtml(o) +
         '<div class="span3"><div class="cm-k">Note (optional)</div><input class="sb-input" id="ss-note" maxlength="200" autocomplete="off"></div>' +
       '</div>' +
       '<div class="cm-acts" style="border-top:none;padding-top:0;margin-top:12px">' +
         '<button class="case-act primary" id="ss-save">Save</button><button class="case-act" id="ss-no">Cancel</button>' +
         '<span class="cm-muted" style="margin-left:auto">The case moves to Arriving. Mark it arrived when it reaches us.</span></div>';
     panel.hidden = false;
-    TMSku.attach(document.getElementById('ss-product'), { value: o._sku });
+    wirePickItems(o, function () {});
     var sel = document.getElementById('ss-courier'), oth = document.getElementById('ss-other');
     sel.addEventListener('change', function () { oth.hidden = sel.value !== 'Other'; if (!oth.hidden) oth.focus(); });
-    document.getElementById('ss-no').addEventListener('click', function () { panel.hidden = true; panel.innerHTML = ''; });
+    document.getElementById('ss-no').addEventListener('click', function () { sb = null; panel.hidden = true; panel.innerHTML = ''; });
     document.getElementById('ss-save').addEventListener('click', function () { saveSelfShip(r, o, this); });
     panel.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
   }
@@ -4161,7 +4187,8 @@ window.TMSku = (function () {
     var day = document.getElementById('ss-date').value, note = document.getElementById('ss-note').value.trim();
     if (!courier) { alert('Select the courier the customer used.'); return; }
     if (!awb) { alert('Enter the tracking / AWB no.'); return; }
-    var sku = pickedSku('ss-product'); if (!sku) return;
+    var items = pickedItems(); if (!items) return;
+    var sku = partsText(items);
     btn.disabled = true; btn.textContent = 'Saving…';
     try {
       var idRes = await api('delhiveryNextOrderId&claim=' + encodeURIComponent(r.claim_id) + '&dir=reverse');
@@ -4170,6 +4197,7 @@ window.TMSku = (function () {
       var order = { order: idRes.orderId, name: o.name, phone: o.phone, add: o.add, pin: o.pin, city: o.city, state: o.state,
         products_desc: o.job_type + ' - ' + sku, job_type: o.job_type, quantity: '1', hsn_code: o.hsn_code,
         remark: (r.claim_id + ' · ' + info).slice(0, 300), self_courier: courier, tracking: awb, market_order_id: o.market_order_id };
+      if (items.length > 1 || items[0].qty > 1) order.parts = items;
       var res = await post('selfShipCreate', { order: order });
       if (!res || !res.ok) throw new Error((res && res.error) || 'failed');
       var a = await post('ccClaimAction', { claim_id: r.claim_id, kind: 'approve', case_id: order.order, self_ship: true, message: info });
@@ -4287,8 +4315,8 @@ window.TMSku = (function () {
   }
   // Only a warning: stock is checked again when the gatepass is made
   function partLow(p) {
-    var x = p.sku && TMSku.info(p.sku); if (!x || !TMSku.stockAt() || p.qty <= (x.good || 0)) return '';
-    return 'Only ' + Math.max(0, x.good || 0) + ' Good in E3, Qty here is ' + p.qty;
+    var x = p.sku && TMSku.info(p.sku), bad = sb.o.job_type === 'Repaired', have = Math.max(0, (x && (bad ? x.bad : x.good)) || 0); if (!x || !TMSku.stockAt() || p.qty <= have) return '';
+    return 'Only ' + have + (bad ? ' Bad' : ' Good') + ' in E3, Qty here is ' + p.qty;
   }
 
   async function bookFoc(yesBtn) {
@@ -4423,6 +4451,7 @@ window.TMSku = (function () {
         '<b>' + (name === 'Other' ? 'Other courier' : name) + '</b><span>' + (st.ok ? '&#10003; ' : '&#10007; ') + esc(st.text) + (st.cost ? ' · ' + esc(st.cost) : '') + '</span></button>';
     }).join(''); };
     var spare = sb.mode === 'spare', foc = sb.mode === 'foc' || spare;
+    var partJob = foc || /^(foc|spare part)$/i.test(o.job_type || '');   // also an RTO'd FOC / spare part being re-sent
     panel.innerHTML =
       '<div class="cm-sec-title" style="margin-bottom:8px">' + (pk ? 'Confirm pickup' : spare ? 'Confirm spare part dispatch · paid by customer, no pickup' : foc ? 'Confirm FOC dispatch · free part, no pickup' : sb.mode === 'resend' ? 'Confirm send back again · ' + ordinal(o._attempt) + ' attempt' : 'Confirm send back') + '</div>' +
       '<div class="cm-summary">' +
@@ -4436,13 +4465,13 @@ window.TMSku = (function () {
         (o._same ? '<div class="span2"><div class="cm-k">Product</div><div><b>' + esc(o._sku) + '</b> <button type="button" class="sb-diff" id="sb-diff">Send a different item</button></div>' +
           '<div class="cm-muted">Same item going back. No inward or gatepass needed.</div></div>' :
         pk ? pickItemsHtml(o) :
-        o._parts ? '<div class="span2"><div class="sb-part-head' + (o._parts.length > 1 ? '' : ' one') + '"><div class="cm-k">Parts being sent — pick the UC SKU, or Other if it isn\u2019t in UC</div><div class="cm-k">Qty</div></div>' +
+        o._parts ? '<div class="span2"><div class="sb-part-head' + (o._parts.length > 1 ? '' : ' one') + '"><div class="cm-k">' + (partJob ? 'Parts being sent — pick the UC SKU, or Other if it isn\u2019t in UC' : 'Products being sent') + '</div><div class="cm-k">Qty</div></div>' +
           '<div class="sb-parts">' + o._parts.map(function (p, i) {
             return '<div class="sb-part' + (o._parts.length > 1 ? '' : ' one') + '"><div><input class="sb-input" id="sb-part-' + i + '" aria-label="Part ' + (i + 1) + '"></div>' +
               '<input class="sb-input sb-qty" id="sb-qty-' + i + '" type="text" inputmode="numeric" maxlength="2" aria-label="Qty of part ' + (i + 1) + '" value="' + esc(p.qty || '') + '">' +
               (o._parts.length > 1 ? '<button type="button" class="sb-part-x" data-i="' + i + '" title="Remove this part" aria-label="Remove part ' + (i + 1) + '">&times;</button>' : '') +
               '<div class="sb-part-low" id="sb-low-' + i + '" hidden></div></div>'; }).join('') +
-          (o._parts.length < 10 ? '<button type="button" class="sb-part-add" id="sb-part-add">+ Add another part</button>' : '') + '</div></div>' :
+          (o._parts.length < 10 ? '<button type="button" class="sb-part-add" id="sb-part-add">+ Add another ' + (partJob ? 'part' : 'product') + '</button>' : '') + '</div></div>' :
         '<div class="span2"><div class="cm-k">' + (spare || foc ? 'Part being sent — pick the UC SKU, or Other if it isn\u2019t in UC' : 'Product (change if sending a different item)') + '</div>' +
           '<input class="sb-input" id="sb-product"></div>') +
         '<div><div class="cm-k">' + (o._parts ? 'Total value (₹)' : 'Value (₹)') + '</div><input class="sb-input" id="sb-value" type="number" min="1" value="' + esc(o.total_amount) + '"' + (o._parts ? ' placeholder="Value of all items"' : foc ? ' placeholder="Part value"' : '') + '></div>' +
@@ -4511,7 +4540,6 @@ window.TMSku = (function () {
         renderSendBack();
       }, 600);
     }
-    var partJob = foc || /^(foc|spare part)$/i.test(o.job_type || '');   // also an RTO'd FOC / spare part being re-sent
     if (o._same) document.getElementById('sb-diff').addEventListener('click', function () { readInputs(); o._same = false; if (o._had) o._parts = o._had; renderSendBack(); document.getElementById(o._parts ? 'sb-part-0' : 'sb-product').focus(); });
     else if (pk) wirePickItems(o, changed);
     else if (o._parts) {
@@ -4525,7 +4553,7 @@ window.TMSku = (function () {
       var refill = function () { readInputs(); fill(); changed(); };
       low();
       o._parts.forEach(function (p, i) {
-        TMSku.attach(document.getElementById('sb-part-' + i), { value: p.sku, other: true, inv: 'GOOD',
+        TMSku.attach(document.getElementById('sb-part-' + i), { value: p.sku, other: partJob, inv: o.job_type === 'Repaired' ? 'BAD' : 'GOOD',
           onPick: function (x) { if (x.sku) refill(); else readInputs(); }, onPart: function () { readInputs(); } });
         var q = document.getElementById('sb-qty-' + i);
         q.addEventListener('focus', function () { q.select(); });
@@ -5078,52 +5106,68 @@ window.TMSku = (function () {
   // Until it is on a PO, a unit can still be edited or removed here.
   var INWARD_LIVE_FROM = '2026-12-05';   // older received cases don't ask for an inward
   function isFocCase(c) { return baseType(c) === 'Free Of Cost'; }
-  function inwardSku(c) { return String(c.product || '').split(' - ')[0].trim(); }
   function inwardCanEdit() { return window.TM_ROLE === 'admin' || window.TM_ROLE === 'manager'; }
-  function inwardFormHtml(c, it) {
-    var repair = baseType(c) === 'Repair', inv = repair ? 'BAD' : (it && it.inv_type) || '';
-    return '<div class="pay-form">' +
-      '<label for="iw-sku">UC SKU</label><div><input class="sb-input" id="iw-sku" value="' + esc((it && it.uc_sku) || inwardSku(c)) + '">' +
-        '<div class="pay-hint">Check the unit in hand. For a combo, pick the machine that came back.</div></div>' +
-      '<label for="iw-qty">Qty</label><input class="sb-input" id="iw-qty" type="number" min="1" max="50" style="max-width:90px" value="' + esc((it && it.qty) || 1) + '">' +
-      '<label>Condition</label><div class="pay-row">' +
-        ['GOOD', 'BAD'].map(function (v) {
-          return '<label><input type="radio" name="iw-inv" value="' + v + '"' + (inv === v ? ' checked' : '') + (repair && v === 'GOOD' ? ' disabled' : '') + '> ' + (v === 'GOOD' ? 'Good (sellable)' : 'Bad (defective)') + '</label>'; }).join('') +
-        (repair ? '<span class="pay-hint">Repair units always go in as Bad</span>' : '') + '</div>' +
-      '</div>';
+  // One line per product (26-Dec-2026). 2 pcs of one product, 1 Good + 1 Bad = two lines.
+  function inwardLines(c, its) {
+    if (its && its.length) return its.map(function (x) { return { sku: x.uc_sku, qty: x.qty, inv: x.inv_type }; });
+    var got = pickedText(c.reverse);
+    return Object.keys(got).map(function (k) { return { sku: k, qty: got[k], inv: '' }; });
+  }
+  function inwardLinesHtml(c, ls) {
+    var repair = baseType(c) === 'Repair';
+    return ls.map(function (l, i) {
+      return '<div class="iw-line"><div><input class="sb-input" id="iw-sku-' + i + '" aria-label="UC SKU ' + (i + 1) + '" value="' + esc(l.sku) + '"></div>' +
+        '<input class="sb-input sb-qty" id="iw-qty-' + i + '" type="text" inputmode="numeric" maxlength="2" aria-label="Qty ' + (i + 1) + '" value="' + esc(l.qty || '') + '">' +
+        '<div class="iw-inv">' + ['GOOD', 'BAD'].map(function (v) {
+          return '<label><input type="radio" name="iw-inv-' + i + '" value="' + v + '"' + ((repair ? 'BAD' : l.inv) === v ? ' checked' : '') + (repair && v === 'GOOD' ? ' disabled' : '') + '> ' + (v === 'GOOD' ? 'Good' : 'Bad') + '</label>'; }).join('') + '</div>' +
+        (ls.length > 1 ? '<button type="button" class="sb-part-x" data-i="' + i + '" title="Not received / remove" aria-label="Remove line ' + (i + 1) + '">&times;</button>' : '') + '</div>'; }).join('') +
+      (ls.length < 10 ? '<button type="button" class="sb-part-add" id="iw-more">+ Add another product</button>' : '') +
+      '<div class="pay-hint">Check the products in hand. For a combo, pick the machine that came back.' + (repair ? ' Repair units always go in as Bad.' : ' Good = sellable, Bad = defective. Same product, some good and some bad: add a second line.') + '</div>';
   }
   // Inward SKUs = enabled single UC SKUs only, from the shared dropdown — UC refuses a PO line on a combo.
-  function wireInwardForm() {
-    var el = document.getElementById('iw-sku');
-    TMSku.attach(el, {});
+  function wireInwardForm(c, ls) {
+    var box = document.getElementById('iw-lines');
+    var keep = function () { ls.forEach(function (l, i) {
+      var x = TMSku.read(document.getElementById('iw-sku-' + i)), v = document.getElementById('iw-qty-' + i).value.trim(), g = box.querySelector('input[name="iw-inv-' + i + '"]:checked');
+      if (x.sku) l.sku = x.sku; l.qty = /^\d+$/.test(v) ? +v : 0; l.inv = g ? g.value : ''; }); };
+    var draw = function () {
+      box.innerHTML = inwardLinesHtml(c, ls);
+      ls.forEach(function (l, i) { TMSku.attach(document.getElementById('iw-sku-' + i), {}); });
+      box.querySelectorAll('.sb-part-x').forEach(function (b) { b.addEventListener('click', function () { keep(); ls.splice(+b.dataset.i, 1); draw(); }); });
+      var m = document.getElementById('iw-more'); if (m) m.addEventListener('click', function () { keep(); ls.push({ sku: '', qty: 1, inv: '' }); draw(); document.getElementById('iw-sku-' + (ls.length - 1)).focus(); });
+    };
+    draw();
     // Returns the inward details, or null (with an alert) if something is missing
     return function read() {
-      var sku = pickedSku('iw-sku'); if (!sku) return null;
-      var sel = document.querySelector('input[name="iw-inv"]:checked');
-      if (!sel) { alert('Choose Good or Bad.'); return null; }
-      return { uc_sku: sku, qty: parseInt(document.getElementById('iw-qty').value, 10) || 1, inv_type: sel.value };
+      keep();
+      for (var i = 0; i < ls.length; i++) {
+        if (!pickedSku('iw-sku-' + i)) return null;
+        if (!(ls[i].qty >= 1 && ls[i].qty <= 50)) { alert('Qty of ' + ls[i].sku + ' must be 1 to 50.'); document.getElementById('iw-qty-' + i).focus(); return null; }
+        if (!ls[i].inv) { alert('Choose Good or Bad' + (ls.length > 1 ? ' for ' + ls[i].sku : '') + '.'); return null; }
+      }
+      return { items: ls.map(function (l) { return { uc_sku: l.sku, qty: l.qty, inv_type: l.inv }; }) };
     };
   }
   // mode: 'recv' | 'recvearly' (mark Received + add) · 'edit' (change / add after Received)
-  function inwardPanel(c, mode, it) {
+  function inwardPanel(c, mode, its, add) {
     var panel = document.getElementById('cm-confirm'); if (!panel) return;
     var recv = mode !== 'edit';
     panel.innerHTML = '<div class="cm-sec-title" style="margin-bottom:8px">' + (recv ? 'Received at warehouse' : 'UC inward') +
         ' &#183; Good → next PO · Bad → straight to BAD inventory</div>' +
       (mode === 'recvearly' ? '<div class="pay-hint" style="color:#dc2626;margin-bottom:8px">The courier has NOT marked this parcel delivered yet — only continue if it is physically with us at Bhiwandi. Their later Delivered scan won’t change it.</div>' : '') +
-      '<div class="pay-box">' + inwardFormHtml(c, it) + '</div>' +
+      '<div class="pay-box"><div id="iw-lines" class="sb-parts"></div></div>' +
       '<div class="cm-acts" style="border-top:none;padding-top:0;margin-top:12px">' +
         '<button class="case-act primary" id="iw-go">' + (recv ? 'Mark Received' : 'Save') + '</button><button class="case-act" id="iw-no">Cancel</button>' +
         '<span class="cm-muted" style="margin-left:auto">Bad: added to E3 BAD in UC within a few minutes (can\u2019t be changed after). Good: goes on the next PO (Create PO).</span></div>';
     panel.hidden = false;
-    var read = wireInwardForm();
+    var read = wireInwardForm(c, inwardLines(c, its));
     document.getElementById('iw-no').addEventListener('click', function () { panel.hidden = true; panel.innerHTML = ''; });
     document.getElementById('iw-go').addEventListener('click', async function () {
       var inward = read(); if (!inward) return;
       var go = this; go.disabled = true; go.textContent = 'Saving…';
       try {
         var res = recv ? await post('delhiveryMarkReceived', { order_id: c.reverse.order_id, inward: inward })
-                       : await post('ccInwardSave', Object.assign({ order_id: c.reverse.order_id }, inward));
+                       : await post('ccInwardSave', Object.assign({ order_id: c.reverse.order_id, add: !!add }, inward));
         if (!res || !res.ok) throw new Error((res && res.error) || 'failed');
         // Received saved but the inward didn't go in → say so; "Add to PO" stays on the case
         if (recv && res.inward && !res.inward.ok) alert('Marked Received, but not added to the PO: ' + res.inward.error + '\nUse "Add to PO" on the case.');
@@ -5142,9 +5186,9 @@ window.TMSku = (function () {
     var res;
     try { res = await api('ccInwardList&order_ids=' + encodeURIComponent(r.order_id)); } catch (e) { return; }
     if (openCaseId !== c.id || !res || !res.ok) return;
-    var it = (res.items || [])[0], edit = inwardCanEdit(), html = '', acts = '';
+    var its = res.items || [], open = its.filter(function (x) { return !x.batch_no; }), edit = inwardCanEdit(), html = '', acts = '', nos = [];
     var row = function (k, v) { return '<div><div class="cm-k">' + k + '</div><div>' + v + '</div></div>'; };
-    if (!it) {
+    if (!its.length) {
       // Received before 5-Dec (before this existed): no warning, but open cases can still be added by hand
       var old = String(r.received_at).slice(0, 10) < INWARD_LIVE_FROM;
       if (old && c.st && c.st.tone === 'closed') return;
@@ -5152,12 +5196,11 @@ window.TMSku = (function () {
                                   : '<span style="color:#dc2626">Not on a purchase order yet</span>');
       // Send-back came back RTO: the parcel is not inwarded, so an old case doesn't ask for it
       if (edit && !(old && (isRtoLeg(c.forward) || c.attempt > 1))) acts = '<button class="case-act" id="iw-add">Add to PO</button>';
-    } else {
+    } else its.forEach(function (it) {
       var cond = it.inv_type === 'BAD' ? 'Bad' : 'Good';
-      html = row('UC inward', esc(it.uc_sku) + ' &#215; ' + esc(it.qty) + ' &#183; ' + cond);
+      html += row('UC inward', esc(it.uc_sku) + ' &#215; ' + esc(it.qty) + ' &#183; ' + cond);
       if (!it.batch_no) {
         html += row('Purchase order', 'Waiting for the next PO — Create PO on Approvals');
-        if (edit) acts = '<button class="case-act" id="iw-edit">Edit</button><button class="case-act" id="iw-del">Remove</button>';
       } else {
         var st = INWARD_STATUS[it.batch_status] || [it.batch_status || '—', ''];
         var col = st[1] === 'green' ? 'var(--green)' : st[1] === 'red' ? '#dc2626' : st[1] === 'amber' ? 'var(--accent)' : '';
@@ -5168,30 +5211,34 @@ window.TMSku = (function () {
           ' &#183; <span style="color:' + col + '">' + esc(st[0]) + '</span>' +
           (it.batch_message && it.batch_status !== 'pushed' ? '<div class="pay-hint">' + esc(it.batch_message) + '</div>' : ''));
         var steps = {}; try { steps = JSON.parse(it.uc_steps_json || '{}') || {}; } catch (e) {}
-        if (edit && it.batch_status === 'partial' && steps.grn === 'done') acts = '<button class="case-act" id="iw-pa">Putaway done in Uniware</button>';
-        if (edit && (it.batch_status === 'partial' || it.batch_status === 'failed')) acts += '<button class="case-act" id="iw-man">Finished by hand in UC</button>';
+        if (!edit || nos.indexOf(it.batch_no) !== -1) return;
+        nos.push(it.batch_no); var tag = ' data-no="' + esc(it.batch_no) + '"', of = its.length > 1 ? ' (' + esc(it.batch_no) + ')' : '';
+        if (it.batch_status === 'partial' && steps.grn === 'done') acts += '<button class="case-act iw-pa"' + tag + '>Putaway done in Uniware' + of + '</button>';
+        if (it.batch_status === 'partial' || it.batch_status === 'failed') acts += '<button class="case-act iw-man"' + tag + '>Finished by hand in UC' + of + '</button>';
       }
-    }
+    });
+    if (edit && open.length) acts = '<button class="case-act" id="iw-edit">Edit</button><button class="case-act" id="iw-del">Remove</button>' + acts;
+    if (edit && its.length && !open.length && !(c.st && c.st.tone === 'closed')) acts += '<button class="case-act" id="iw-plus">Add another product</button>';   // one was forgotten at Received
     el.innerHTML = '<div class="cm-sec"><div class="cm-sec-title">UC inward (purchase &amp; putaway)</div></div><div class="cm-summary">' + html + '</div>' +
       (acts ? '<div class="pay-row" style="margin:8px 0 4px">' + acts + '</div>' : '') +
       '<div class="cm-sec"><div class="cm-sec-title">Stock trail</div></div><div id="cc-trail" class="cm-summary"><div class="cm-muted">Loading…</div></div>';
     loadTrail(c);
     var on = function (id, fn) { var b = document.getElementById(id); if (b) b.addEventListener('click', fn); };
     on('iw-add', function () { inwardPanel(c, 'edit'); });
-    on('iw-edit', function () { inwardPanel(c, 'edit', it); });
+    on('iw-plus', function () { inwardPanel(c, 'edit', [{ uc_sku: '', qty: 1, inv_type: '' }], true); });
+    on('iw-edit', function () { inwardPanel(c, 'edit', open); });
     on('iw-del', async function () {
-      if (!confirm('Remove ' + it.uc_sku + ' from today’s purchase order?')) return;
+      if (!confirm('Remove ' + open.map(function (x) { return x.uc_sku; }).join(' + ') + ' from today’s purchase order?')) return;
       try { var x = await post('ccInwardRemove', { order_id: r.order_id }); if (!x.ok) throw new Error(x.error || 'failed'); await reopenCase(c.id); }
       catch (e) { alert("Couldn't remove: " + e.message); }
     });
-    if (!it) return;   // nothing inwarded yet: no PO buttons to wire
-    var batchAct = function (action, ask) { return async function () {
-      if (!confirm(ask)) return;
-      try { var x = await post(action, { batch_no: it.batch_no }); if (!x.ok) throw new Error(x.error || 'failed'); await reopenCase(c.id); }
+    var batchAct = function (cls, action, ask) { el.querySelectorAll(cls).forEach(function (b) { b.addEventListener('click', async function () {
+      var no = b.dataset.no; if (!confirm(ask(no))) return;
+      try { var x = await post(action, { batch_no: no }); if (!x.ok) throw new Error(x.error || 'failed'); await reopenCase(c.id); }
       catch (e) { alert("Couldn't update: " + e.message); }
-    }; };
-    on('iw-pa', batchAct('ccInwardPutawayDone', 'QC + putaway for ' + it.batch_no + ' done in Uniware?\n\nThis is for the whole PO (all cases on it). SK’s script will check it in UC.'));
-    on('iw-man', batchAct('ccInwardManualDone', 'Everything on ' + it.batch_no + ' finished by hand in UC? Marks the PO done for all its cases.'));
+    }); }); };
+    batchAct('.iw-pa', 'ccInwardPutawayDone', function (no) { return 'QC + putaway for ' + no + ' done in Uniware?\n\nThis is for the whole PO (all cases on it). SK’s script will check it in UC.'; });
+    batchAct('.iw-man', 'ccInwardManualDone', function (no) { return 'Everything on ' + no + ' finished by hand in UC? Marks the PO done for all its cases.'; });
   }
 
   // Stock trail (12-Dec-2026): Request ID → returned unit → PO → added to BAD → outward → GP → Approval
@@ -5206,15 +5253,18 @@ window.TMSku = (function () {
     var ok = function (t) { return '<span style="color:var(--green)">' + t + '</span>'; };
     var wait = function (t) { return '<span style="color:var(--accent)">' + t + '</span>'; };
     var no = function (t) { return '<span class="cm-muted">' + t + '</span>'; };
-    var steps = [], u = res.unit;
+    var steps = [], units = res.units || (res.unit ? [Object.assign({ bad: res.bad }, res.unit)] : []);
     steps.push(['Request ID', '<b>' + esc(res.claim_id || r.order_id) + '</b>']);
-    steps.push(['Returned unit', u ? esc(u.uc_sku) + ' \u00d7 ' + esc(u.qty) + ' \u00b7 ' + (u.inv_type === 'BAD' ? 'Bad' : 'Good') + ' \u00b7 received ' + esc(dt(r.received_at)) : no('Not recorded')]);
-    steps.push([u && /^CCB\//.test(u.batch_no || '') ? 'Direct add (no PO)' : 'Purchase order', !u ? no('\u2014') : !u.batch_no ? wait('Not on a PO yet') :
+    (units.length ? units : [null]).forEach(function (u, i) {
+    var tag = units.length > 1 ? ' ' + (i + 1) : '';
+    steps.push(['Returned unit' + tag, u ? esc(u.uc_sku) + ' \u00d7 ' + esc(u.qty) + ' \u00b7 ' + (u.inv_type === 'BAD' ? 'Bad' : 'Good') + ' \u00b7 received ' + esc(dt(r.received_at)) : no('Not recorded')]);
+    steps.push([u && /^CCB\//.test(u.batch_no || '') ? 'Direct add (no PO)' + tag : 'Purchase order' + tag, !u ? no('\u2014') : !u.batch_no ? wait('Not on a PO yet') :
       '<b>' + esc(u.batch_no) + '</b> \u00b7 ' + (u.batch_status === 'pushed' ? ok('Done in UC') : wait(esc(u.batch_status || 'queued'))) + (u.uc_grn_code ? ' \u00b7 GRN ' + esc(u.uc_grn_code) : '')]);
-    if (u && u.inv_type === 'BAD') steps.push(['Added to BAD', res.bad && res.bad.status === 'added'
-      ? ok('Yes') + ' \u00b7 ' + esc(dt(res.bad.added_at)) + (res.bad.bad_before != null ? ' \u00b7 BAD ' + esc(res.bad.bad_before) + ' \u2192 ' + esc(res.bad.bad_after) : '')
-      : res.bad && res.bad.status === 'failed' ? '<span style="color:#dc2626">Failed \u2014 ' + esc(res.bad.error || '') + '</span>'
+    if (u && u.inv_type === 'BAD') steps.push(['Added to BAD' + tag, u.bad && u.bad.status === 'added'
+      ? ok('Yes') + ' \u00b7 ' + esc(dt(u.bad.added_at)) + (u.bad.bad_before != null ? ' \u00b7 BAD ' + esc(u.bad.bad_before) + ' \u2192 ' + esc(u.bad.bad_after) : '')
+      : u.bad && u.bad.status === 'failed' ? '<span style="color:#dc2626">Failed \u2014 ' + esc(u.bad.error || '') + '</span>'
       : u.batch_status === 'pushed' ? ok('Yes (via PO)') : wait('Not yet')]);
+    });
     var outs = (res.outwards || []).filter(function (o) { return !o.cancelled_at && o.track_stage !== 'Cancelled'; });
     if (!outs.length) steps.push(['Outward', no('Not booked yet')]);
     outs.forEach(function (o, i) {

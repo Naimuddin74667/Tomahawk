@@ -1698,7 +1698,7 @@ window.TMSku = (function () {
     return 'Other';
   }
   // FOC sent without a gatepass ("Not needed") → UC SKU shows "Spare part" (08-Dec-2026)
-  // FOC booked with several parts in one parcel (26-Dec-2026)
+  // Several parts (FOC) or products (send back) in one parcel (26-Dec-2026)
   function manyParts(o) { try { return (JSON.parse(o.payload_json || '{}').parts || []).length > 1; } catch (e) { return false; } }
   function focNoGp(o) { return typeOf(o) === 'FOC' && /^not needed$/i.test(String(o.gatepass_no || '').trim()); }
   function needsGp(type) { return type !== 'Refund'; }   // every outward needs a gatepass (FOC may say 'Not needed'); refunds are listed only
@@ -1832,7 +1832,8 @@ window.TMSku = (function () {
         var prod = (desc || '-') + (q > 1 ? '  x' + q : '');
         // FOC: UC SKU = spare parts on the UC gatepass (worker sends gp_items), the product the customer ordered goes
         // in small brackets under it (17-Dec-2026, replaces "For <machine>" in Remark)
-        var gpi = o.gp_items && o.gp_items.length ? o.gp_items : null;
+        var gpi = o.gp_items && o.gp_items.length ? o.gp_items : null, isFocRow = g.t.key === 'FOC';
+        if (!gpi && !isFocRow && manyParts(o)) gpi = JSON.parse(o.payload_json).parts;   // several products sent back in one parcel
         if (gpi) { extra = ''; prod = gpi.map(function (it) { return it.sku + (it.qty > 1 ? '  x' + it.qty : ''); }).join('\n'); }
         // FOC with gatepass "Not needed" → just "Spare part" for now (08-Dec-2026)
         else if (focNoGp(o)) { var part = /^Other:\s*(.+)$/i.exec(desc); extra = ''; prod = 'Spare part' + (part ? ': ' + part[1] : '') + (q > 1 ? '  x' + q : ''); gpi = true; }
@@ -1866,7 +1867,7 @@ window.TMSku = (function () {
           else if (ci === 3) rL.forEach(function (l, li) { T(l, x + 2.5, top + li * 3.4, 8, false); });
           else if (ci === 4) {   // gatepass no. (+ "PO <purchase order no.>" for Replacement / Repair), centred, up to 3 lines
             var gl = lines(g.t.none ? 'No action' : o.gatepass_no || '-', c.w - 3, 8, !g.t.none, 2);
-            if (g.t.pa) { var pv = o.putaway_no || '-'; gl = gl.concat(lines(/^p[ao]/i.test(pv) ? pv : 'PO ' + pv, c.w - 3, 7.5, false, 1)); }
+            if (g.t.pa) { var pv = o.putaway_no || '-'; gl = gl.concat(lines(/^p[ao]/i.test(pv) ? pv : 'PO ' + pv, c.w - 3, 7.5, false, manyParts(o) ? 3 : 1)); }
             gl.forEach(function (l, li) { T(l, cxm, mid - (gl.length - 1) * 1.7 + li * 3.4, 8, li < gl.length - (g.t.pa ? 1 : 0), 'center'); });
           }
           else if (ci === 5) T(val ? Math.round(val).toLocaleString('en-IN') : '-', cxm, mid, 9, true, 'center');
