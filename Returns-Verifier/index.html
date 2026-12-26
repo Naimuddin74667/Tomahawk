@@ -297,6 +297,9 @@ html:not([data-theme="light"]) .input { color-scheme: dark; }
   .line-head, .line-row { grid-template-columns: 28px minmax(0, 1fr) 64px 28px; gap: 8px; padding: 0 10px; }
   .line-head .c-slip, .line-head .c-state, .line-slip, .line-state { display: none; }
   .line-read-m { display: block; font-size: 12px; color: var(--text-secondary); margin-top: 4px; }
+  .line-row.is-check.is-ok .line-state { display: flex; order: 5; grid-column: 2 / -1; height: auto; padding: 0 0 8px; }
+  .line-row.is-check.is-ok .state-pill { font-size: 13px; padding: 7px 14px; }
+  .line-row.is-check.is-ok .state-pill::after { content: ': tap if right'; }
 }
 .sugg { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 5px; }
 .sugg:empty { display: none; }
@@ -318,6 +321,19 @@ html:not([data-theme="light"]) .input { color-scheme: dark; }
 .entry-foot { display: flex; align-items: center; gap: 12px; padding: 12px 16px; border-top: 1px solid var(--border-subtle); flex-wrap: wrap; }
 .entry-hint { font-size: 12.5px; color: var(--text-secondary); flex: 1; min-width: 180px; }
 .entry-hint kbd { font: 600 11px var(--font-body); background: var(--bg-raised); border: 1px solid var(--border-default); border-radius: 4px; padding: 1px 5px; color: var(--text-secondary); }
+
+/* — Drafts from WhatsApp — */
+.wa-drafts { margin-bottom: 14px; }
+.wa-drafts[hidden] { display: none; }
+.wa-head { padding: 12px 16px 8px; font-weight: 700; font-size: 14px; }
+.wa-head .count-badge { margin-left: 8px; }
+.wa-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 340px), 1fr)); gap: 10px; padding: 4px 12px 12px; }
+.wa-item { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 10px 12px; background: var(--bg-raised); border: 1px solid var(--border-default); border-radius: var(--radius-md); }
+.wa-item.is-open { border-color: var(--accent); }
+.wa-info { flex: 1; min-width: 150px; font-size: 13px; overflow-wrap: anywhere; }
+.wa-info b { display: block; font-size: 13.5px; }
+.wa-info span { color: var(--text-secondary); }
+.state-pill.st-check { cursor: pointer; }
 
 /* — History — */
 .hist-wrap { overflow-x: auto; }
@@ -806,7 +822,7 @@ html .site-header { background: var(--tmh-bg); }
   <div class="page-head">
     <div>
       <h1 class="page-title" id="page-title">Returns slip check</h1>
-      <div class="page-sub" id="page-sub">Upload the slip photo — lines are read automatically. Check every orange line against the photo, then submit.</div>
+      <div class="page-sub" id="page-sub">Upload the slip photo, or post it in the WhatsApp group All Returns. Check the lines against the photo, then submit.</div>
     </div>
     <div class="tabs" role="tablist">
       <button class="tab-btn is-active" id="tab-upload" data-tab="upload" role="tab" aria-selected="true">Upload</button>
@@ -814,6 +830,12 @@ html .site-header { background: var(--tmh-bg); }
       <button class="tab-btn" id="tab-history" data-tab="history" role="tab" aria-selected="false">History</button>
     </div>
   </div>
+
+  <!-- ── DRAFTS FROM WHATSAPP (group "All Returns") ──────────── -->
+  <section class="panel wa-drafts" id="wa-drafts" hidden aria-label="Drafts from WhatsApp">
+    <div class="wa-head">Drafts from WhatsApp<span class="count-badge" id="wa-count"></span></div>
+    <div class="wa-list" id="wa-list"></div>
+  </section>
 
   <!-- ── VERIFY VIEW ─────────────────────────────────────────── -->
   <div class="rsv-layout" id="view-verify">
@@ -835,7 +857,7 @@ html .site-header { background: var(--tmh-bg); }
           <span>Click to upload, drop an image here, or paste with Ctrl+V</span>
         </div>
         <img id="photo-img" alt="Returns slip" hidden>
-        <div class="scan-overlay" id="scan-overlay" hidden><div class="scan-spinner"></div><div>Reading the slip…<br><span style="opacity:.7;font-size:12px">usually 10–30 seconds</span></div></div>
+        <div class="scan-overlay" id="scan-overlay" hidden><div class="scan-spinner"></div><div>Reading the slip…<br><span style="opacity:.7;font-size:12px">usually 10–40 seconds</span></div></div>
       </div>
       <input type="file" id="photo-input" accept="image/*" hidden>
     </section>
@@ -863,7 +885,8 @@ html .site-header { background: var(--tmh-bg); }
         <button class="btn btn-sm" id="add-line-btn">+ Add line</button>
         <button class="btn btn-sm" id="clear-btn">Clear slip</button>
         <span class="entry-hint">Type 2–3 letters, pick with <kbd>↑</kbd><kbd>↓</kbd> <kbd>Enter</kbd>. <kbd>Enter</kbd> on Qty adds the next line.</span>
-        <button class="btn btn-primary" id="submit-btn">Submit</button>
+        <button class="btn" id="submit-btn" title="Save now, push later from the Push tab">Submit only</button>
+        <button class="btn btn-primary" id="submit-push-btn" hidden>Submit &amp; Push</button>
       </div>
     </section>
   </div>
@@ -957,10 +980,19 @@ html .site-header { background: var(--tmh-bg); }
   var lines = [];           // [{ id, sku, qty }]
   var nextId = 1;
   var canSubmit = true;     // false for viewer role
+  var canPushNow = false;   // may use Submit & Push (same people as the Push tab)
+  var draftId = 0;          // WhatsApp draft on screen (0 = normal slip)
+  var skuUse = {};          // sku -> on how many past slips it was used (breaks ties in the matching)
 
   window.rsvVerifyRole = function (role) {
     canSubmit = (role === 'admin' || role === 'manager');
-    refreshTotals();
+    refreshTotals(); renderDrafts();
+  };
+  window.rsvVerifyPush = function (yes) {
+    canPushNow = !!yes;
+    $('submit-push-btn').hidden = !canPushNow;
+    $('submit-btn').textContent = canPushNow ? 'Submit only' : 'Submit';
+    $('submit-btn').classList.toggle('btn-primary', !canPushNow);
   };
 
   // ---- UC SKU LIST -----------------------------------------------
@@ -1146,7 +1178,7 @@ html .site-header { background: var(--tmh-bg); }
       var qOk = parseInt(l.qty, 10) > 0;
       if (st === 'empty' || st === 'typing') { pill.textContent = ''; pill.className = 'state-pill'; }
       else if (st === 'bad' || !qOk) { pill.textContent = 'Fix'; pill.className = 'state-pill st-fix'; }
-      else if (l.check || st === 'noe3') { pill.textContent = 'Check'; pill.className = 'state-pill st-check'; }
+      else if (l.check || st === 'noe3') { pill.textContent = 'Check'; pill.className = 'state-pill st-check'; pill.title = l.check && st === 'ok' ? 'Click if this line is right' : ''; }
       else { pill.textContent = 'OK'; pill.className = 'state-pill st-ok'; }
     });
     refreshTotals();
@@ -1165,7 +1197,9 @@ html .site-header { background: var(--tmh-bg); }
     $('t-bad-wrap').classList.toggle('is-warn', bad > 0);
     var btn = $('submit-btn');
     btn.disabled = !canSubmit || !filled.length || bad > 0;
-    btn.title = !canSubmit ? 'View only — you can\'t submit slips' : bad > 0 ? 'Fix the highlighted lines first' : '';
+    btn.title = !canSubmit ? 'View only — you can\'t submit slips' : bad > 0 ? 'Fix the highlighted lines first' : canPushNow ? 'Save now, push later from the Push tab' : '';
+    $('submit-push-btn').disabled = btn.disabled;
+    $('submit-push-btn').title = btn.disabled ? btn.title : 'Save and send to Unicommerce now';
   }
 
   function getLine(id) { for (var i = 0; i < lines.length; i++) if (lines[i].id === id) return lines[i]; return null; }
@@ -1283,6 +1317,13 @@ html .site-header { background: var(--tmh-bg); }
     clearCheck(l, e.target); refreshStates(); saveDraft();
   });
 
+  // Click on "Check" = a person compared this line with the photo and it is right.
+  listEl.addEventListener('click', function (e) {
+    if (!e.target.classList.contains('st-check')) return;
+    var l = rowOf(e.target); if (!l || lineStatus(l) !== 'ok') return;
+    clearCheck(l, e.target); refreshStates(); saveDraft();
+  });
+
   listEl.addEventListener('mousedown', function (e) {
     var chip = e.target.closest('.sugg-chip');
     if (chip) {
@@ -1350,36 +1391,58 @@ html .site-header { background: var(--tmh-bg); }
   }
 
   // ---- SUBMIT: save to D1, then download the CSV -------------------
-  $('submit-btn').addEventListener('click', async function () {
-    var btn = this;
+  // push = true: "Submit & Push" — save, then queue the same return for Unicommerce.
+  var saving = false;
+  async function submitSlip(push) {
+    if (saving) return;
+    var btn = push ? $('submit-push-btn') : $('submit-btn'), label = btn.textContent;
     var filled = lines.filter(function (l) { return l.sku.trim() || String(l.qty).trim(); });
     var slipDate = $('slip-date').value;
     if (!slipDate) { toast('Pick the slip date first', 'err'); $('slip-date').focus(); return; }
     if (!filled.length) return;
+    var chk = filled.filter(function (l) { return l.check; }).length;
+    if (chk && !confirm(chk + ' orange line(s) are not checked against the photo yet. ' + (push ? 'Push to Unicommerce anyway?' : 'Submit anyway?'))) return;
     var items = mergedItems(filled);
-    btn.disabled = true; btn.textContent = 'Saving…';
+    saving = true;
+    $('submit-btn').disabled = $('submit-push-btn').disabled = true; btn.textContent = 'Saving…';
     try {
       var res = await fetch(WORKER + '?action=saveReturnsSlip', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         // Slip photo goes with it (smaller copy) so UC Push Panel can show it.
-        body: JSON.stringify({ action: 'saveReturnsSlip', slip_date: slipDate, items: items, line_count: filled.length,
+        body: JSON.stringify({ action: 'saveReturnsSlip', slip_date: slipDate, items: items, line_count: filled.length, draft_id: draftId || undefined,
           photo_b64: (!img.hidden && img.naturalWidth) ? photoAsJpegBase64(1400, 0.72) : '' })
       }).then(function (r) { return r.json(); });
       if (!res.ok) throw new Error(res.error || 'Save failed');
+      var no = res.return_no || rtnNo(res.id), pushErr = '';
+      if (push) {
+        btn.textContent = 'Pushing…';
+        try {
+          var pr = await fetch(WORKER + '?action=rsv_requestUcPush', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ action: 'rsv_requestUcPush', id: res.id })
+          }).then(function (r) { return r.json(); });
+          if (!pr.ok) pushErr = pr.error || 'Push failed';
+        } catch (e) { pushErr = e.message; }
+      }
       // Submit only saves — the CSV is still available from History.
-      toast((res.return_no || rtnNo(res.id)) + ' submitted (' + items.length + ' SKUs, ' + items.reduce(function (a, i) { return a + i.qty; }, 0) + ' qty)');
+      if (pushErr) toast(no + ' is saved, but the push did not start (' + pushErr + '). Click Push to UC in the Push tab.', 'err');
+      else toast(no + (push ? ' sent to Unicommerce' : ' submitted') + ' (' + items.length + ' SKUs, ' + items.reduce(function (a, i) { return a + i.qty; }, 0) + ' qty)');
       localStorage.removeItem(DRAFT_KEY);
+      setDraft(0);
       lines = [newLine()]; $('slip-date').value = todayISO();
-      renderLines(); focusSku(lines[0].id);
+      renderLines(); if (!push) focusSku(lines[0].id);
       clearPhoto();   // ready for the next slip photo
       histLoaded = false;
+      loadDrafts();
     } catch (e) {
       toast('Not submitted: ' + e.message + ' — try again.', 'err');
     } finally {
-      btn.textContent = 'Submit';
+      saving = false; btn.textContent = label;
       refreshTotals();
     }
-  });
+  }
+  $('submit-btn').addEventListener('click', function () { submitSlip(false); });
+  $('submit-push-btn').addEventListener('click', function () { submitSlip(true); });
 
   // ---- SLIP MATCHING -------------------------------------------------
   // The scan returns handwriting as text (e.g. "MGK 3000"). Here we find
@@ -1402,22 +1465,57 @@ html .site-header { background: var(--tmh-bg); }
     }
     return prev[n];
   }
-  var ucCanon = null;   // built lazily: [{ sku, c }]
+  // "TCS-8A And TPER-A Combo" / "TCS-8A & TPER" -> "TCS-8A-TPER-A Combo" (UC: TCS-8A_TPER-A-Combo).
+  // A ditto after "And" can only be TPER-A Combo, the one combo written like that.
+  function slipText(raw) {
+    return String(raw || '').replace(/\([^)]*\)/g, ' ')
+      .replace(/\band\b[\s"'”“〃,.]*$/i, 'and TPER-A Combo')
+      .replace(/\s*(&|\+|\band\b)\s*/gi, '-').trim();
+  }
+  // The code without the words after it: "TLL-16 Laser Level" -> "TLL-16"
+  function slipCode(text) {
+    var w = text.split(/\s+/), last = -1;
+    w.forEach(function (x, i) { if (/\d/.test(x)) last = i; });
+    return last === -1 ? text : w.slice(0, last + 1).join(' ');
+  }
+  // Codes the warehouse writes its own way (checked on past slips). Always shown orange.
+  var SLIP_ALIAS = { TLLA05: 'TLL-05A', TLLA5: 'TLL-05A', TLLAS: 'TLL-05A', TLL02C: 'TLL-2C' };
+  function plain(s) { return String(s || '').toUpperCase().replace(/[^A-Z0-9]/g, ''); }
+  // canon() of the SKU + the lengths at which one of its parts ends ("TLL-16-16-…": after TLL, TLL16, …)
+  function skuShape(sku) {
+    var ends = {}, n = 0;
+    sku.split(/[^A-Za-z0-9]+/).forEach(function (p) { n += p.length; if (p) ends[n] = 1; });
+    return { sku: sku, c: canon(sku), p: plain(sku), ends: ends };
+  }
+  var ucCanon = null;   // built lazily; E3's own SKUs when that list is known (UC refuses the rest)
+  // Best SKUs for what the slip says. exact = the slip text is the SKU or its first part(s).
+  // Ties ("DMS-9000" fits four SKUs) go to the SKU used most on past slips.
   function rankSkus(raw) {
-    var r = canon(raw);
-    if (r.length < 2) return [];
-    if (!ucCanon) ucCanon = ucSkus.map(function (s) { return { sku: s, c: canon(s) }; });
+    var text = slipText(raw), code = slipCode(text);
+    var forms = [text, code, code.replace(/^([^\d\s]+\s+)+(?=\S*\d)/, '')];   // also without words before the code
+    var tries = forms.map(canon).filter(function (c, i, a) { return a.indexOf(c) === i && (i === 0 || c.length >= 3); });
+    var pures = forms.map(plain), alias = SLIP_ALIAS[plain(code)];
+    if (tries[0].length < 2) return [];
+    if (!ucCanon) ucCanon = ucSkus.filter(function (s) { return !e3Set || e3Set[s]; }).map(skuShape);
+    var combo = /\S-TPER/i.test(text);
     var out = ucCanon.map(function (it) {
-      var d = Math.min(
-        lev(r, it.c.slice(0, r.length)),
-        lev(r, it.c.slice(0, r.length + 1)),
-        r.length > 1 ? lev(r, it.c.slice(0, r.length - 1)) : 99,
-        lev(r, it.c)
-      );
-      return { sku: it.sku, score: d / r.length };
+      var best = 99, exact = false;
+      tries.forEach(function (r) {
+        var d = Math.min(lev(r, it.c.slice(0, r.length)), lev(r, it.c.slice(0, r.length + 1)),
+          r.length > 1 ? lev(r, it.c.slice(0, r.length - 1)) : 99, lev(r, it.c)) / r.length;
+        if (d === 0 && it.ends[r.length]) exact = true;
+        best = Math.min(best, d);
+      });
+      var use = skuUse[it.sku] || 0;
+      // Letters and digits exactly as written beat a look-alike (B = 8, S = 5 …).
+      var pure = exact && pures.some(function (x) { return x.length > 1 && it.p.indexOf(x) === 0 && it.ends[x.length]; });
+      // A combo line should be a combo SKU, and a normal line should not.
+      var off = combo !== /TPER-A-Combo/i.test(it.sku) ? 0.08 : 0;
+      if (alias) { exact = pure = false; if (it.sku === alias) return { sku: it.sku, score: 0, use: use, sort: -1 }; }
+      return { sku: it.sku, score: best, exact: exact, pure: pure, use: use, sort: best + off + (exact ? 0 : 0.03) - (pure ? 0.05 : 0) - Math.min(0.06, 0.015 * Math.log2(1 + use)) };
     });
-    out.sort(function (a, b) { return a.score - b.score || a.sku.length - b.sku.length; });
-    return out.slice(0, 3);
+    out.sort(function (a, b) { return a.sort - b.sort || a.sku.length - b.sku.length; });
+    return out.slice(0, 4);
   }
   // "8+1" -> 9, "2" -> 2, "1l" -> 1 ; returns 0 if nothing usable.
   function parseQty(q) {
@@ -1434,19 +1532,52 @@ html .site-header { background: var(--tmh-bg); }
     return '20' + yy + '-' + String(mm).padStart(2, '0') + '-' + String(dd).padStart(2, '0');
   }
 
-  function scannedToLine(sl) {
-    var qty = parseQty(sl.qty);
-    var top = rankSkus(sl.sku);
-    var best = top[0], second = top[1];
-    var qtyOdd = !/^\s*\d+\s*$/.test(sl.qty || '') || !(qty > 0);
+  // sl = first reader's line, other = the same line from the second reader
+  // (null = it did not see this line, or it did not answer at all).
+  function scannedToLine(sl, other) {
+    var qty = parseQty(sl.qty), top = rankSkus(sl.sku), best = top[0];
+    // Sure only when the text is the code of a SKU used on past slips, and that SKU is
+    // the only one with this code or clearly the usual one…
+    var sure = !!best && best.exact && best.use > 0 &&
+      top.every(function (t) { return t === best || !t.exact || (best.pure && !t.pure) || (best.use >= 3 && best.use >= 3 * t.use); });
+    // …no word on the slip asks for another version…
+    if (sure && /\b(set|bare|combo)\b/i.test(sl.sku.replace(/[-_]/g, ' ')) && !/set|bare|combo/i.test(best.sku)) sure = false;
+    if (!/^\s*\d+\s*$/.test(sl.qty || '') || !(qty > 0)) sure = false;
+    // …and the second reader read the same SKU and the same qty.
+    var qtyRaw = sl.qty;
+    var ob = other && rankSkus(other.sku)[0];
+    if (!ob || !best || ob.sku !== best.sku) sure = false;
+    if (other && parseQty(other.qty) !== qty) { sure = false; if (other.qty) qtyRaw = sl.qty + '” or “' + other.qty; }
     // Only offer chips that are reasonably close — no random suggestions.
-    var sku = sl.sku, check = true, sugg = top.filter(function (t) { return t.score <= 0.6; }).map(function (t) { return t.sku; });
-    if (best && best.score <= 0.15 && (!second || second.score - best.score >= 0.1)) {
-      sku = best.sku; check = qtyOdd;            // clear, single match
-    } else if (best && best.score <= 0.4) {
-      sku = best.sku;                             // likely, but a person must confirm
+    var sugg = top.filter(function (t) { return t.score <= 0.5; }).map(function (t) { return t.sku; });
+    return newLine(best && best.score <= 0.4 ? best.sku : sl.sku, qty > 0 ? qty : '', { raw: sl.sku, qtyRaw: qtyRaw, check: !sure, sugg: sure ? [] : sugg });
+  }
+  // Pairs the two readings line by line, in order, even when one of them skipped a line.
+  function pairReads(a, b) {
+    if (!b) return a.map(function () { return null; });   // read only once: a person checks every line
+    var cost = [], i, j, gap = 0.7;
+    var ca = a.map(function (l) { return canon(l.sku); }), cb = b.map(function (l) { return canon(l.sku); });
+    var diff = function (x, y) { return lev(x, y) / Math.max(1, x.length, y.length); };
+    for (i = 0; i <= a.length; i++) {
+      cost[i] = [];
+      for (j = 0; j <= b.length; j++) cost[i][j] = !i ? j * gap : !j ? i * gap :
+        Math.min(cost[i - 1][j - 1] + diff(ca[i - 1], cb[j - 1]), cost[i - 1][j] + gap, cost[i][j - 1] + gap);
     }
-    return newLine(sku, qty > 0 ? qty : '', { raw: sl.sku, qtyRaw: sl.qty, check: check, sugg: check ? sugg : [] });
+    var out = a.map(function () { return null; });
+    for (i = a.length, j = b.length; i > 0 && j > 0;) {
+      if (Math.abs(cost[i][j] - cost[i - 1][j - 1] - diff(ca[i - 1], cb[j - 1])) < 1e-9) { out[i - 1] = b[j - 1]; i--; j--; }
+      else if (Math.abs(cost[i][j] - cost[i - 1][j] - gap) < 1e-9) i--; else j--;
+    }
+    return out;
+  }
+  function showRead(res) {
+    var pair = pairReads(res.lines, res.lines2);
+    lines = res.lines.map(function (l, i) { return scannedToLine(l, pair[i]); });
+    var d = parseSlipDate(res.date); if (d) $('slip-date').value = d;
+    renderLines(); saveDraft();
+    var chk = lines.filter(function (l) { return l.check; }).length;
+    var more = res.lines2 && res.lines2.length > res.lines.length ? ' · the slip may have ' + (res.lines2.length - res.lines.length) + ' more line(s), please count them' : '';
+    toast('Read ' + lines.length + ' lines · ' + chk + ' to check against the photo' + more, more ? 'err' : '');
   }
 
   // ---- SCAN (Cloudflare Workers AI via the Worker) ------------------
@@ -1475,11 +1606,7 @@ html .site-header { background: var(--tmh-bg); }
       }).then(function (r) { return r.json(); });
       if (!res.ok) throw new Error(res.error || 'Scan failed');
       if (!res.lines || !res.lines.length) throw new Error('No lines found on the photo — try a straighter, closer photo');
-      lines = res.lines.map(scannedToLine);
-      var d = parseSlipDate(res.date); if (d) $('slip-date').value = d;
-      renderLines(); saveDraft();
-      var chk = lines.filter(function (l) { return l.check; }).length;
-      toast('Read ' + lines.length + ' lines · ' + chk + ' to check against the photo');
+      showRead(res);
     } catch (e) {
       toast('Scan failed: ' + e.message + ' — you can still type the lines', 'err');
     } finally {
@@ -1501,6 +1628,7 @@ html .site-header { background: var(--tmh-bg); }
 
   function loadPhoto(file) {
     if (!file || !/^image\//.test(file.type)) { toast('That file is not an image', 'err'); return; }
+    setDraft(0);
     img.onload = function () {
       $('photo-empty').hidden = true; img.hidden = false; zoom = 0; applyZoom(); stage.scrollTo(0, 0); $('scan-btn').disabled = false;
       // A new slip photo starts a fresh slip: clear the old lines + date first.
@@ -1553,6 +1681,59 @@ html .site-header { background: var(--tmh-bg); }
   $('zoom-fit').addEventListener('click', function () { zoom = 0; applyZoom(); });
   $('rotate-btn').addEventListener('click', rotatePhoto);
   window.addEventListener('resize', function () { if (zoom === 0) applyZoom(); });
+
+  // ---- DRAFTS FROM WHATSAPP ----------------------------------------
+  // Photos posted in the group "All Returns" arrive here already read.
+  var drafts = [];
+  function setDraft(id) { draftId = id; renderDrafts(); }
+  function renderDrafts() {
+    $('wa-drafts').hidden = !drafts.length || $('view-verify').hidden;
+    $('wa-count').textContent = drafts.length || '';
+    $('wa-list').innerHTML = drafts.map(function (d) {
+      return '<div class="wa-item' + (d.id === draftId ? ' is-open' : '') + '"><div class="wa-info"><b>' +
+        (d.status === 'ready' ? esc(d.line_count) + ' lines' : 'Not read, fill in the lines') + '</b><span>' + esc(fmtDateTime(d.created_at)) + (d.sender ? ' · ' + esc(d.sender) : '') + '</span></div>' +
+        (d.id === draftId ? '<span class="state-pill st-ok">Open</span>' : '<button class="btn btn-sm btn-primary" data-draft="' + d.id + '">Open</button>') +
+        (canSubmit ? '<button class="btn btn-sm" data-drop="' + d.id + '">Not needed</button>' : '') + '</div>';
+    }).join('');
+  }
+  async function loadDrafts() {
+    try {
+      var res = await fetch(WORKER + '?action=rsv_listDrafts').then(function (r) { return r.json(); });
+      if (res.ok) { drafts = res.drafts || []; renderDrafts(); }
+    } catch (e) { /* the normal upload works without the drafts list */ }
+  }
+  async function openDraft(id) {
+    if (scanning || saving) return;
+    var typed = lines.some(function (l) { return l.sku.trim() || String(l.qty).trim(); });
+    if (typed && !confirm('Replace the lines on screen with this draft?')) return;
+    if (!ucSkus.length) { toast('UC SKU list not loaded yet — try again in a moment', 'err'); return; }
+    try {
+      var res = await fetch(WORKER + '?action=rsv_getDraft&id=' + id).then(function (r) { return r.json(); });
+      if (!res.ok) throw new Error(res.error || 'Could not open the draft');
+      clearPhoto();
+      img.onload = function () { $('photo-empty').hidden = true; img.hidden = false; zoom = 0; applyZoom(); stage.scrollTo(0, 0); $('scan-btn').disabled = false; };
+      img.src = res.data_url;
+      $('photo-name').textContent = 'WhatsApp' + (res.sender ? ' · ' + res.sender : '');
+      lines = [newLine()]; $('slip-date').value = todayISO();
+      setDraft(res.id);
+      if (res.lines.length) showRead(res); else { renderLines(); toast('This photo was not read. Click Scan slip, or type the lines.', 'err'); }
+    } catch (e) { toast(e.message, 'err'); loadDrafts(); }
+  }
+  $('wa-list').addEventListener('click', async function (e) {
+    var open = e.target.closest('[data-draft]'), drop = e.target.closest('[data-drop]');
+    if (open) return openDraft(+open.dataset.draft);
+    if (!drop || !confirm('Remove this draft? Nothing is sent to Unicommerce.')) return;
+    var id = +drop.dataset.drop; drop.disabled = true;
+    try {
+      var res = await fetch(WORKER + '?action=rsv_dismissDraft', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'rsv_dismissDraft', id: id }) }).then(function (r) { return r.json(); });
+      if (!res.ok) throw new Error(res.error || 'Not removed');
+      if (id === draftId) { setDraft(0); lines = [newLine()]; renderLines(); clearPhoto(); saveDraft(); }
+      toast('Draft removed');
+    } catch (err) { toast(err.message, 'err'); }
+    loadDrafts();
+  });
+  // New photos show up without a reload when the person comes back to this page.
+  document.addEventListener('visibilitychange', function () { if (!document.hidden) loadDrafts(); });
 
   // ---- HISTORY -----------------------------------------------------
   var histLoaded = false, histRows = [];
@@ -1608,7 +1789,7 @@ html .site-header { background: var(--tmh-bg); }
   // Tab switching lives in the TABS script at the bottom of the page.
   // History reloads every time its tab is opened, so pushes done in the
   // Push tab show up straight away.
-  window.rsvVerify = { loadHistory: loadHistory, applyZoom: applyZoom };
+  window.rsvVerify = { loadHistory: loadHistory, applyZoom: applyZoom, renderDrafts: renderDrafts };
 
   // ---- INIT --------------------------------------------------------
   $('slip-date').value = todayISO();
@@ -1617,7 +1798,15 @@ html .site-header { background: var(--tmh-bg); }
   try { localStorage.removeItem(DRAFT_KEY); } catch (e) {}
   lines = [newLine()];
   renderLines();
-  loadUcList();
+  // How often each SKU was on a past slip — only used to break ties in the matching.
+  var useReady = fetch(WORKER + '?action=listReturnsSlips&limit=300').then(function (r) { return r.json(); }).then(function (res) {
+    (res.slips || []).forEach(function (r) { slipItems(r).forEach(function (it) { skuUse[it.sku] = (skuUse[it.sku] || 0) + 1; }); });
+  }).catch(function () {});
+  // The link in the WhatsApp group is …/Returns-Verifier/?draft=<id>
+  Promise.all([loadUcList(), useReady, loadDrafts()]).then(function () {
+    var id = parseInt(new URLSearchParams(location.search).get('draft'), 10);
+    if (id) { history.replaceState(null, '', location.pathname + '#upload'); openDraft(id); }
+  });
 })();
 </script>
 
@@ -1931,7 +2120,7 @@ html .site-header { background: var(--tmh-bg); }
 <script>
 (function () {
   var TABS = {
-    upload:  { view: 'view-verify',  title: 'Returns slip check', sub: 'Upload the slip photo — lines are read automatically. Check every orange line against the photo, then submit.' },
+    upload:  { view: 'view-verify',  title: 'Returns slip check', sub: 'Upload the slip photo, or post it in the WhatsApp group All Returns. Check the lines against the photo, then submit.' },
     push:    { view: 'view-push',    title: 'Verified returns',   sub: 'Returns checked in the Upload tab. Click a row to see its lines, then push it to Unicommerce.' },
     history: { view: 'view-history', title: 'Submitted slips',    sub: 'Every submitted slip with its UC status. Click a row for its SKUs, or download its CSV.' }
   };
@@ -1970,6 +2159,7 @@ html .site-header { background: var(--tmh-bg); }
     });
     document.getElementById('page-title').textContent = TABS[which].title;
     document.getElementById('page-sub').textContent = TABS[which].sub;
+    window.rsvVerify.renderDrafts();
     if (window.rsvPush) window.rsvPush.activate(which === 'push');
     if (which === 'history' && prev !== 'history') window.rsvVerify.loadHistory();
     if (which === 'upload') window.rsvVerify.applyZoom();
@@ -1986,6 +2176,7 @@ html .site-header { background: var(--tmh-bg); }
     if (window.rsvVerifyRole) window.rsvVerifyRole(u.role);
     if (window.rsvPush) window.rsvPush.setRole(u.role);
     applyAccess(u);
+    if (window.rsvVerifyPush) window.rsvVerifyPush(allowed.push && (u.role === 'admin' || u.role === 'manager'));
     var want = fromHash() || current || 'upload';
     if (!allowed[want]) want = firstAllowed();
     if (want !== current) showTab(want, !fromHash() && want === 'upload');

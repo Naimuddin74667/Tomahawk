@@ -2322,6 +2322,9 @@ const ACTION_TIERS = {
   rsv_cancelUcPush: 'manager_up',
   // Slip photo saved with each submitted return (shown in UC Push Panel). —
   rsv_getSlipPhoto: 'viewer_read',
+  // Slip photo posted in the WhatsApp group "All Returns" -> draft in Returns Upload (26-Dec-2026)
+  rslip_photo: 'public',   // SK's server job — X-Health-Token checked inside the handler (like rsv_ucClaim)
+  rsv_listDrafts: 'viewer_read', rsv_getDraft: 'viewer_read', rsv_dismissDraft: 'manager_up',
   // "GRN Verified": QC was marked complete in Uniware -> re-queue so SK's
   // script resumes on the SAME PO/GRN and does the putaway. —
   rsv_grnVerified: 'manager_up',
@@ -5667,6 +5670,24 @@ const portalWorker = {
           return json({ ok: true, data_url: 'data:' + (row.mime || 'image/jpeg') + ';base64,' + row.data_b64 });
         }
 
+        // ── RETURNS VERIFIER — drafts from the WhatsApp group (open ones only; photo comes with one draft) ──
+        if (action === 'rsv_listDrafts') {
+          await ensureReturnsDraftsTable(env.DB);
+          const rows = await env.DB.prepare(
+            "SELECT id, sender, sent_at, caption, status, line_count, created_at FROM returns_slip_drafts WHERE status IN ('ready', 'unread') ORDER BY id DESC LIMIT 50"
+          ).all();
+          return json({ ok: true, drafts: rows.results || [] });
+        }
+        if (action === 'rsv_getDraft') {
+          await ensureReturnsDraftsTable(env.DB);
+          const d = await env.DB.prepare('SELECT * FROM returns_slip_drafts WHERE id = ?').bind(parseInt(url.searchParams.get('id') || '', 10) || 0).first();
+          if (!d) return json({ ok: false, error: 'Draft not found' }, 404);
+          if (d.status !== 'ready' && d.status !== 'unread') return json({ ok: false, error: d.status === 'submitted' ? 'This slip is already submitted' : 'This draft was removed' }, 409);
+          const read = JSON.parse(d.read_json || '{}');
+          return json({ ok: true, id: d.id, status: d.status, sender: d.sender, sent_at: d.sent_at, caption: d.caption,
+            date: read.date || '', lines: read.lines || [], lines2: read.lines2 || null, data_url: 'data:image/jpeg;base64,' + (d.data_b64 || '') });
+        }
+
         // ── RETURNS VERIFIER — bundle SKU codes to exclude ─────────────
         // Live from the Supabase mirror (uc_bundle_composition parent SKUs).
         if (action === 'rsv_getBundleSkus') {
@@ -7121,47 +7142,26 @@ const portalWorker = {
         // stays small (cheap on the free daily allowance). No Claude/Gemini.
         if (act === 'readReturnsSlip') {
           if (!env.AI) return json({ ok: false, error: 'Workers AI binding missing (check [ai] in wrangler.toml)' }, 500);
-          const imageB64 = String(body.image_base64 || '');
-          const mime = String(body.mime_type || 'image/jpeg');
-          if (!imageB64) return json({ ok: false, error: 'image_base64 required' }, 400);
-          const prompt =
-            'This is a photo of a handwritten TOMAHAWK "Returns Slip". It has a printed table with columns #, SKU and QTY ' +
-            '(rows numbered 1 to 25) and a handwritten Date near the top right.\n' +
-            'Transcribe EVERY filled row, top to bottom, including hard-to-read ones. Copy the SKU text exactly as written ' +
-            '(letters, digits, dashes). Ignore descriptive words written after the SKU such as "Laser Level" or "combo". ' +
-            'Copy the QTY exactly as written (e.g. "2" or "8+1").\n' +
-            'Reply with JSON only, no other text: ' +
-            '{"date":"date as written","lines":[{"row":1,"sku":"MGK-3000","qty":"6"}]}';
-          const dataUrl = 'data:' + mime + ';base64,' + imageB64;
-          const models = ['@cf/meta/llama-4-scout-17b-16e-instruct', '@cf/mistralai/mistral-small-3.1-24b-instruct'];
-          let lastErr = '';
-          for (const model of models) {
-            try {
-              const out = await env.AI.run(model, {
-                messages: [{ role: 'user', content: [
-                  { type: 'text', text: prompt },
-                  { type: 'image_url', image_url: { url: dataUrl } }
-                ] }],
-                max_tokens: 2048, temperature: 0
-              });
-              let resp = out && out.response;
-              let parsed = null;
-              if (resp && typeof resp === 'object') parsed = resp;
-              else {
-                const txt = String(resp || '').replace(/```json|```/g, '');
-                const a = txt.indexOf('{'), b = txt.lastIndexOf('}');
-                if (a !== -1 && b > a) parsed = JSON.parse(txt.slice(a, b + 1));
-              }
-              if (!parsed || !Array.isArray(parsed.lines)) { lastErr = model + ': no readable JSON'; continue; }
-              const lines = parsed.lines.map(l => ({
-                row: parseInt(l.row, 10) || null,
-                sku: String(l.sku || '').trim(),
-                qty: String(l.qty == null ? '' : l.qty).trim()
-              })).filter(l => l.sku || l.qty);
-              return json({ ok: true, model, date: String(parsed.date || ''), lines });
-            } catch (e) { lastErr = model + ': ' + e.message; }
-          }
-          return json({ ok: false, error: 'Auto-read failed — ' + lastErr }, 502);
+          if (!body.image_base64) return json({ ok: false, error: 'image_base64 required' }, 400);
+          try { return json(Object.assign({ ok: true }, await rslipRead(env, String(body.image_base64)))); }
+          catch (e) { return json({ ok: false, error: 'Auto-read failed — ' + e.message }, 502); }
+        }
+
+        // ── RETURNS VERIFIER — slip photo from the WhatsApp group (SK's server job) ──
+        if (act === 'rslip_photo') {
+          if (!healthTokenOk(request, env)) return json({ ok: false, error: 'Invalid or missing health token' }, 401);
+          return await rslipFromGroup(env, body);
+        }
+
+        // ── RETURNS VERIFIER — "Not needed" on a WhatsApp draft ───────────
+        if (act === 'rsv_dismissDraft') {
+          await ensureReturnsDraftsTable(env.DB);
+          const u = await resolveSession(request, env.DB);
+          const res = await env.DB.prepare(
+            "UPDATE returns_slip_drafts SET status = 'dismissed', closed_by = ?, closed_at = datetime('now') WHERE id = ? AND status IN ('ready', 'unread')"
+          ).bind((u && (u.display_name || u.username)) || 'unauthenticated', parseInt(body.id, 10) || 0).run();
+          if (!res.meta || !res.meta.changes) return json({ ok: false, error: 'This draft is already closed' }, 409);
+          return json({ ok: true });
         }
 
         // ── RETURNS VERIFIER — queue one slip for UC push (SK's panel) ────
@@ -7351,9 +7351,28 @@ const portalWorker = {
             "SELECT MAX(CAST(substr(return_no, 10) AS INTEGER)) AS n FROM returns_slips WHERE return_no LIKE ?"
           ).bind(prefix + '%').first();
           const returnNo = prefix + String(((last && last.n) || 0) + 1).padStart(3, '0');
-          const res = await env.DB.prepare(
-            'INSERT INTO returns_slips (slip_date, items_json, line_count, total_qty, created_by, return_no) VALUES (?, ?, ?, ?, ?, ?)'
-          ).bind(slipDate, JSON.stringify(items), lineCount, totalQty, who, returnNo).run();
+          // A WhatsApp draft is closed before the slip is saved, so two people
+          // (or a double click) can never submit the same draft twice.
+          const draftId = parseInt(body.draft_id, 10) || 0;
+          let draftWas = '';
+          if (draftId) {
+            await ensureReturnsDraftsTable(env.DB);
+            const d = await env.DB.prepare('SELECT status FROM returns_slip_drafts WHERE id = ?').bind(draftId).first();
+            draftWas = (d && d.status) || '';
+            const claim = await env.DB.prepare(
+              "UPDATE returns_slip_drafts SET status = 'submitted', closed_by = ?, closed_at = datetime('now') WHERE id = ? AND status IN ('ready', 'unread')"
+            ).bind(who, draftId).run();
+            if (!claim.meta || !claim.meta.changes) return json({ ok: false, error: draftWas === 'submitted' ? 'This WhatsApp slip is already submitted' : 'This WhatsApp draft was removed' }, 409);
+          }
+          let res;
+          try {
+            res = await env.DB.prepare(
+              'INSERT INTO returns_slips (slip_date, items_json, line_count, total_qty, created_by, return_no, source) VALUES (?, ?, ?, ?, ?, ?, ?)'
+            ).bind(slipDate, JSON.stringify(items), lineCount, totalQty, who, returnNo, draftId ? 'wa:' + draftId : null).run();
+          } catch (e) {
+            if (draftId) await env.DB.prepare('UPDATE returns_slip_drafts SET status = ?, closed_by = NULL, closed_at = NULL WHERE id = ?').bind(draftWas, draftId).run();
+            throw e;
+          }
           const newId = res.meta && res.meta.last_row_id;
           // Optional slip photo (compressed JPEG, base64) — stored separately.
           const photo = String(body.photo_b64 || '');
@@ -18761,7 +18780,7 @@ async function ensureReturnsSlipsTable(DB) {
     ["return_no", "TEXT"],      // RTN/MMYY/NNN (also the UC PO number); older slips: NULL -> RTN-00001 style
     ["uc_steps_json", "TEXT"],  // { po, grn, qc, putaway } each 'done' | 'failed' | 'manual'
     ["uc_po_code", "TEXT"],     // PO code as created in UC
-    ["source", "TEXT"]          // NULL = slip typed in Returns Upload | 'fba:<token>' = made by Create PO in FBA Returns
+    ["source", "TEXT"]          // NULL = slip typed in Returns Upload | 'fba:<token>' = made by Create PO in FBA Returns | 'wa:<draft id>' = photo from the WhatsApp group
   ];
   for (const [name, def] of add) {
     if (!have.has(name)) await DB.prepare('ALTER TABLE returns_slips ADD COLUMN ' + name + ' ' + def).run();
@@ -18777,6 +18796,125 @@ async function ensureReturnsSlipPhotosTable(DB) {
     data_b64   TEXT NOT NULL,
     created_at TEXT DEFAULT (datetime('now'))
   )`).run();
+}
+
+// ══════════════════════════════════════════════════════════════════
+// RETURNS SLIP FROM WHATSAPP (26-Dec-2026)
+// Anyone posts the slip photo in the group "All Returns". SK's server job
+// posts it here (rslip_photo) -> it is read -> saved as a DRAFT. A person
+// checks the draft in Returns Upload, submits and pushes. Nothing in this
+// block can reach Unicommerce: a draft is not a returns_slips row.
+// ══════════════════════════════════════════════════════════════════
+// Two different readers. Where they differ, the page marks the line orange.
+const RSLIP_MODELS = ['@cf/deepseek-ai/deepseek-v4.1-flash-1214', '@cf/qwen/qwen3.8-27b'];
+const RSLIP_FALLBACK = '@cf/meta/llama-4-scout-17b-16e-instruct';   // only when the first reader fails
+// Longest wait per reader (ms). All three together stay under the 120 s SK's job waits.
+const RSLIP_WAIT = { first: 25000, fallback: 45000, second: 45000 };
+const RSLIP_MAX_TRIES = 3;        // then the draft stays "not read" and a person types it
+const RSLIP_PAGE = 'https://team.tomahawk.tools/Tomahawk/Returns-Verifier/?draft=';
+const RSLIP_PROMPT =
+  'This is a photo from a warehouse. Usually it is a handwritten TOMAHAWK "Returns Slip": a printed table with columns #, SKU and QTY ' +
+  '(rows numbered 1 to 25) and a Date near the top right. If it is any other kind of picture (parcel, product, screen, bill), reply {"is_slip":false,"date":"","lines":[]}.\n' +
+  'Transcribe EVERY filled row exactly as written, top to bottom, including hard-to-read ones. Keep words such as "And TPER-A Combo". ' +
+  'A ditto mark means the same words as the row above: write those words out. Skip crossed-out rows. Copy the QTY exactly as written (e.g. "2" or "8+1").\n' +
+  'Reply with JSON only: {"is_slip":true,"date":"date as written or empty","lines":[{"row":1,"sku":"MGK-3000","qty":"6"}]}';
+
+async function ensureReturnsDraftsTable(DB) {
+  await DB.prepare(`CREATE TABLE IF NOT EXISTS returns_slip_drafts (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    message_id TEXT NOT NULL UNIQUE,          -- WhatsApp message: one photo can never make two drafts
+    sender     TEXT, sent_at TEXT, caption TEXT,
+    status     TEXT NOT NULL DEFAULT 'unread', -- unread | ready | not_slip | submitted | dismissed
+    read_json  TEXT,                          -- { date, lines, lines2 } as read, before SKU matching
+    line_count INTEGER DEFAULT 0,
+    data_b64   TEXT,                          -- the photo (JPEG); empty for not_slip
+    tries      INTEGER DEFAULT 0, busy_until TEXT,
+    created_at TEXT DEFAULT (datetime('now')), closed_by TEXT, closed_at TEXT
+  )`).run();
+}
+
+async function rslipAsk(env, model, b64, waitMs) {
+  let timer;
+  const out = await Promise.race([
+    env.AI.run(model, {
+      messages: [{ role: 'user', content: [
+        { type: 'text', text: RSLIP_PROMPT },
+        { type: 'image_url', image_url: { url: 'data:image/jpeg;base64,' + b64 } }
+      ] }],
+      max_tokens: 2048, temperature: 0, chat_template_kwargs: { enable_thinking: false }
+    }),
+    new Promise((_, no) => { timer = setTimeout(() => no(new Error('too slow')), waitMs); })
+  ]).finally(() => clearTimeout(timer));
+  let r = out && (out.response || (out.choices && out.choices[0] && out.choices[0].message && out.choices[0].message.content));
+  if (typeof r === 'string') {
+    const a = r.indexOf('{'), b = r.lastIndexOf('}');
+    if (a === -1 || b < a) throw new Error('no readable JSON');
+    r = JSON.parse(r.slice(a, b + 1));
+  }
+  if (!r || !Array.isArray(r.lines)) throw new Error('no readable JSON');
+  return { is_slip: r.is_slip !== false, date: String(r.date || '').slice(0, 40),
+    lines: r.lines.slice(0, 60).map(l => ({ sku: String((l && l.sku) || '').trim().slice(0, 80), qty: String(l && l.qty != null ? l.qty : '').trim().slice(0, 20) })).filter(l => l.sku || l.qty) };
+}
+
+// -> { is_slip, date, lines, lines2 }. lines2 = the second reader, null when it did not answer.
+async function rslipRead(env, b64) {
+  let first;
+  try { first = await rslipAsk(env, RSLIP_MODELS[0], b64, RSLIP_WAIT.first); }
+  catch (e) {
+    try { first = await rslipAsk(env, RSLIP_FALLBACK, b64, RSLIP_WAIT.fallback); }
+    catch (e2) { throw new Error(e.message + ' / ' + e2.message); }
+  }
+  let lines2 = null;
+  if (first.is_slip && first.lines.length) {
+    try { const s = await rslipAsk(env, RSLIP_MODELS[1], b64, RSLIP_WAIT.second); if (s.lines.length) lines2 = s.lines; }
+    catch (e) { console.error('slip second reader:', e.message); }
+  }
+  return { is_slip: first.is_slip, date: first.date, lines: first.lines, lines2 };
+}
+
+// ok:true = done, SK's job never sends this message again · 400 = bad data, no retry · 503 = try again.
+async function rslipFromGroup(env, body) {
+  const DB = env.DB;
+  const msgId = String(body.message_id || '').trim().slice(0, 200);
+  const b64 = String(body.photo_b64 || '');
+  if (!msgId) return json({ ok: false, error: 'message_id required' }, 400);
+  if (!b64 || b64.length > 1500000 || !/^\/9j\/[A-Za-z0-9+/]+=*$/.test(b64)) return json({ ok: false, error: 'photo_b64 must be a JPEG up to 1 MB, base64 without a prefix' }, 400);
+  await ensureReturnsDraftsTable(DB);
+  const t = (v, n) => String(v == null ? '' : v).trim().slice(0, n);
+  await DB.prepare('INSERT OR IGNORE INTO returns_slip_drafts (message_id, sender, sent_at, caption, data_b64) VALUES (?, ?, ?, ?, ?)')
+    .bind(msgId, t(body.sender, 80), t(body.sent_at, 40), t(body.caption, 300), b64).run();
+  // Take the photo for reading: once at a time, never again after it is read or closed.
+  const take = await DB.prepare(
+    "UPDATE returns_slip_drafts SET tries = tries + 1, busy_until = datetime('now', '+3 minutes') " +
+    "WHERE message_id = ? AND status = 'unread' AND tries < ? AND (busy_until IS NULL OR busy_until < datetime('now'))"
+  ).bind(msgId, RSLIP_MAX_TRIES).run();
+  const row = await DB.prepare('SELECT id, status, tries, line_count, busy_until FROM returns_slip_drafts WHERE message_id = ?').bind(msgId).first();
+  if (!take.meta || !take.meta.changes) {
+    if (row.status === 'unread' && row.busy_until) return json({ ok: false, error: 'Still reading, try again' }, 503);
+    return json({ ok: true, draft_id: row.id, status: row.status, repeat: true });
+  }
+  let read = null;
+  try { read = await rslipRead(env, b64); } catch (e) { console.error('slip read:', e.message); }
+  if (read && !read.is_slip) {
+    await DB.prepare("UPDATE returns_slip_drafts SET status = 'not_slip', data_b64 = NULL, busy_until = NULL WHERE id = ? AND status = 'unread'").bind(row.id).run();
+    return json({ ok: true, draft_id: row.id, status: 'not_slip' });
+  }
+  const good = !!(read && read.lines.length);
+  if (!good && row.tries < RSLIP_MAX_TRIES) {
+    await DB.prepare('UPDATE returns_slip_drafts SET busy_until = NULL WHERE id = ?').bind(row.id).run();
+    return json({ ok: false, error: 'Could not read the photo, try again' }, 503);
+  }
+  // Someone may have finished or removed the draft while it was being read: then say nothing.
+  const done = await DB.prepare(
+    "UPDATE returns_slip_drafts SET status = ?, read_json = ?, line_count = ?, busy_until = NULL WHERE id = ? AND status = 'unread'"
+  ).bind(good ? 'ready' : 'unread', good ? JSON.stringify(read) : null, good ? read.lines.length : 0, row.id).run();
+  if (done.meta && done.meta.changes) {
+    const text = good
+      ? 'Return slip read: ' + read.lines.length + ' lines. The draft is saved, please check it and push:\n' + RSLIP_PAGE + row.id
+      : 'I could not read this return slip photo. The photo is saved, please open it and fill in the lines:\n' + RSLIP_PAGE + row.id;
+    try { await rotpGroupPost(env, text); } catch (e) { console.error('slip reply:', e.message); }   // the draft is safe either way
+  }
+  return json({ ok: true, draft_id: row.id, status: good ? 'ready' : 'unread', lines: good ? read.lines.length : 0 });
 }
 
 // ══════════════════════════════════════════════════════════════════
