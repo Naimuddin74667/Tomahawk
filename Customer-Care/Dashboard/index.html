@@ -6352,6 +6352,29 @@ window.TMSku = (function () {
     var d = new Date(String(v).length <= 10 ? v + 'T00:00:00+05:30' : String(v).replace(' ', 'T') + (/[zZ]|[+-]\d\d:?\d\d$/.test(v) ? '' : '+05:30'));
     return isNaN(d) ? String(v) : d.toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' });
   }
+  // Is the case product the one in this order? Checked against the listing SKU, the Unicommerce SKUs it is
+  // linked to, and what Unicommerce shipped (combos go out as parts). Red only when all of them differ.
+  function productMatch(product, d) {
+    var full = String(product || '').trim(), p = full.split(/\s+-\s+|\s*\(/)[0].trim(), all = [];   // "SKU - Repaired (…)" → SKU
+    if (!p) return '';
+    (d.items || []).concat.apply(d.items || [], (d.uc_orders || []).map(function (o) { return o.items || []; }))
+      .forEach(function (it) { all = all.concat(it.sku || [], it.seller_sku || [], it.uc_skus || []); });
+    if (!all.length) return '';
+    var words = function (v) { return String(v).toUpperCase().split(/[^A-Z0-9]+/).filter(Boolean).sort().join(' '); };   // TCS-12A_3Ah-2B = TCS-12A_2B-3Ah
+    if (all.some(function (s) { return key36(s) === key36(full) || key36(s) === key36(p) || words(s) === words(p); })) return 'same';
+    if (/^(TBA|CHA)-/i.test(p)) return 'part';   // battery / charger: the number is not a machine model
+    var model = function (v) { var m = String(v).toUpperCase().replace(/^SPR_/, '').match(/(?:^|[^A-Z0-9])([A-Z]{1,5})[-_ ]?(\d+[A-Z]{0,2})(?![A-Z0-9])/); return m ? m[1] + m[2] : ''; };
+    var pm = model(p), part = /^(SPR_|Spare|Other:)/i.test(p);
+    if (pm && all.some(function (s) { return !/^(TBA|CHA)-/i.test(s) && model(s) === pm; })) return part ? 'part' : 'model';
+    return part ? 'part' : 'no';
+  }
+  function productMatchHtml(c, d) {
+    var m = productMatch(c.product, d);
+    return !m ? '' : m === 'same' ? '<span class="co-ok">&#10003; Matches the case product</span>'
+      : m === 'model' ? '<span class="co-ok">&#10003; Same model as the case product</span> <span class="cm-muted">(' + esc(c.product) + ')</span>'
+      : m === 'part' ? '<span class="cm-muted">Case product is a part: ' + esc(c.product) + '</span>'
+      : '<span class="co-warn">&#9888; Case product is ' + esc(c.product) + ' — not in this order</span>';
+  }
   function orderDetailsHtml(c, d) {
     var f = function (k, v, cls) { return '<div' + (cls ? ' class="' + cls + '"' : '') + '><div class="cm-k">' + k + '</div><div>' + (v || '&#8212;') + '</div></div>'; };
     if (d.error) return '<div class="span3 co-warn">Couldn\'t fetch order details: ' + esc(d.error) + '</div>';
@@ -6360,12 +6383,8 @@ window.TMSku = (function () {
       return '<span class="mono">' + esc(it.sku || '') + '</span>' + (it.seller_sku && it.seller_sku !== it.sku ? ' <span class="cm-muted">(' + esc(it.seller_sku) + ')</span>' : '') +
         (it.name && it.name !== it.sku ? ' — ' + esc(it.name) : '') + (it.qty && +it.qty > 1 ? ' × ' + esc(it.qty) : '');
     }).join('<br>');
-    // Case product vs the order's item(s) — flag a mismatch (wrong ID, or a different item came back).
-    var prodSku = String(c.product || '').trim().toUpperCase();
     var skus = (d.items || []).map(function (it) { return String(it.sku || '').toUpperCase(); });
-    var match = !prodSku || !skus.length ? '' : (skus.indexOf(prodSku) !== -1
-      ? '<span class="co-ok">&#10003; Matches the case product</span>'
-      : '<span class="co-warn">&#9888; Case product is ' + esc(c.product) + ' — not in this order</span>');
+    var match = productMatchHtml(c, d);
     var ucs = d.uc_orders || [];
     // Unicommerce shipment as plain fields next to the order's own (no box); each replacement gets a small heading.
     var orderSkus = skus.slice().sort().join();
@@ -6456,11 +6475,8 @@ window.TMSku = (function () {
     else {
       var wu = d.warranty_until, today = new Date().toISOString().slice(0, 10);
       var ucs = d.uc_orders || [];
-      var prodSku = String(c.product || '').trim().toUpperCase();
-      var skus = (d.items || []).map(function (it) { return String(it.sku || '').toUpperCase(); });
-      var match = !prodSku || !skus.length ? '' : (skus.indexOf(prodSku) !== -1
-        ? '<div class="co-ok" style="margin-top:3px">&#10003; Matches the case product</div>'
-        : '<div class="co-warn" style="margin-top:3px">&#9888; Case product is ' + esc(c.product) + ' — not in this order</div>');
+      var match = productMatchHtml(c, d);
+      if (match) match = '<div style="margin-top:3px">' + match + '</div>';
       var items = (d.items || []).map(function (it) {
         return '<span class="mono">' + esc(it.sku || '') + '</span>' +
           (it.seller_sku && it.seller_sku !== it.sku ? ' <span class="cm-muted">(' + esc(d.platform) + ' listing: ' + esc(it.seller_sku) + ')</span>' : '') +

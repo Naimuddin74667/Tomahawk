@@ -10811,7 +10811,28 @@ async function ccOrderLookup(env, marketId) {
     method: 'POST', headers: supabaseHeaders(env), body: JSON.stringify({ p_order_id: marketId })
   });
   if (!resp.ok) throw new Error('Supabase ' + resp.status);
-  return await resp.json();
+  const d = await resp.json();
+  await addListingSkus(env, d);
+  return d;
+}
+// Each order item is a marketplace listing SKU; add the Unicommerce SKUs that listing is linked to
+// (items[].uc_skus), so the Dashboard can tell the case product is the ordered one (26-Dec-2026).
+// Never blocks the lookup.
+async function addListingSkus(env, d) {
+  const list = [...new Set(((d && d.items) || []).flatMap(i => [i.sku, i.seller_sku]).filter(Boolean).map(String))].slice(0, 40);
+  if (!list.length) return;
+  try {
+    const q = encodeURIComponent('(' + list.map(s => '"' + s.replace(/["\\]/g, '\\$&') + '"').join(',') + ')');
+    const r = await fetch(env.SUPABASE_URL.replace(/\/$/, '') + '/rest/v1/uc_channel_listings?select=seller_sku,uniware_sku&status_code=eq.LINKED&limit=1000&seller_sku=in.' + q,
+      { headers: supabaseHeaders(env) });
+    if (!r.ok) throw new Error('uc_channel_listings ' + r.status);
+    const by = {};
+    (await r.json()).forEach(l => {
+      const u = String(l.uniware_sku || '').trim();
+      if (u && !/^(block|unlinked|reco-dummy)/i.test(u)) (by[l.seller_sku] = by[l.seller_sku] || new Set()).add(u);   // placeholders are not a real SKU
+    });
+    d.items.forEach(i => { i.uc_skus = [...new Set([...(by[i.sku] || []), ...(by[i.seller_sku] || [])])]; });
+  } catch (e) { console.warn('listing SKUs skipped:', e.message); }
 }
 
 // Shopify Labels lookup — reads 4 mirror tables for a batch of Shopify
