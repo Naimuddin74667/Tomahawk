@@ -3660,10 +3660,15 @@ const portalWorker = {
             const p = pend[parseInt(w && w.row_id, 10)];
             if (!p) return json({ ok: false, error: 'An outward is no longer waiting for a GP — reload the page' }, 409);
             if (!p.ready) return json({ ok: false, error: (p.claim_id || p.order_id) + ': ' + p.wait }, 409);
-            const sku = String((w && w.uc_sku) || '').trim().slice(0, 120);
-            if (!sku) return json({ ok: false, error: (p.claim_id || p.order_id) + ': UC SKU required' }, 400);
-            const qty = Math.max(1, Math.min(50, parseInt(w && w.qty, 10) || 1));
-            lines.push(Object.assign({}, p, { uc_sku: sku, qty }));
+            // FOC with several parts (26-Dec-2026): { row_id, lines: [{ uc_sku, qty }] }, all parts on the same GP
+            const wl = Array.isArray(w.lines) && w.lines.length ? w.lines.slice(0, 10) : [w];
+            if (wl.length < p.parts.length) return json({ ok: false, error: (p.claim_id || p.order_id) + ' has ' + p.parts.length + ' parts. Reload the page and try again.' }, 409);
+            for (const l of wl) {
+              const sku = String((l && l.uc_sku) || '').trim().slice(0, 120);
+              if (!sku) return json({ ok: false, error: (p.claim_id || p.order_id) + ': UC SKU required' }, 400);
+              const qty = Math.max(1, Math.min(50, parseInt(l && l.qty, 10) || 1));
+              lines.push(Object.assign({}, p, { uc_sku: sku, qty }));
+            }
           }
           // 16-Dec-2026: enabled single SKUs only, and enough Good / Bad stock in E3 — UC refuses the line otherwise
           let cat, stock;
@@ -3676,13 +3681,13 @@ const portalWorker = {
           const prefix = 'CCG/' + p2(ist.getUTCDate()) + p2(ist.getUTCMonth() + 1) + String(ist.getUTCFullYear()).slice(2) + '-';
           const last = await env.DB.prepare('SELECT gp_no FROM cc_gp_batches WHERE gp_no LIKE ? ORDER BY gp_no DESC LIMIT 1').bind(prefix + '%').first();
           const no = prefix + p2(last ? (parseInt(String(last.gp_no).slice(prefix.length), 10) || 0) + 1 : 1);
-          const by = await who(), qty = lines.reduce((s, l) => s + l.qty, 0);
+          const by = await who(), qty = lines.reduce((s, l) => s + l.qty, 0), units = new Set(lines.map(l => l.row_id)).size;
           await env.DB.batch([
-            env.DB.prepare("INSERT INTO cc_gp_batches (gp_no, unit_count, total_qty, uc_status, uc_requested_at, created_by) VALUES (?, ?, ?, 'queued', datetime('now'), ?)").bind(no, lines.length, qty, by),
+            env.DB.prepare("INSERT INTO cc_gp_batches (gp_no, unit_count, total_qty, uc_status, uc_requested_at, created_by) VALUES (?, ?, ?, 'queued', datetime('now'), ?)").bind(no, units, qty, by),
             ...lines.map(l => env.DB.prepare('INSERT INTO cc_gp_items (gp_no, row_id, order_id, claim_id, case_type, uc_sku, qty, inv_type, name, added_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
               .bind(no, l.row_id, l.order_id, l.claim_id || null, l.case_type, l.uc_sku, l.qty, l.inv_type, l.name || '', by))
           ]);
-          return json({ ok: true, gp_no: no, units: lines.length, qty, by, items: lines });
+          return json({ ok: true, gp_no: no, units, qty, by, items: lines });
         }
 
         // GP already made by hand in UC (older outwards) → link its code; FOC / Spare part may say 'Not needed'.
@@ -3770,10 +3775,17 @@ const portalWorker = {
         // take it off this GP so it goes back to Pending GP and can go on a new one.
         if (act === 'ccGpReleaseLine') {
           const no = String(b.gp_no || '').trim(), rowId = parseInt(b.row_id, 10), u = await who();
-          const bt = await env.DB.prepare('SELECT uc_status, uc_gp_code FROM cc_gp_batches WHERE gp_no = ?').bind(no).first();
+          const bt = await env.DB.prepare('SELECT uc_status, uc_gp_code, uc_failed_json FROM cc_gp_batches WHERE gp_no = ?').bind(no).first();
           if (!bt) return json({ ok: false, error: 'GP not found' }, 404);
           if (!['partial', 'failed'].includes(bt.uc_status)) return json({ ok: false, error: 'Only a line on an open (partial) or failed GP can be sent back' }, 409);
-          const it = await env.DB.prepare('SELECT qty FROM cc_gp_items WHERE gp_no = ? AND row_id = ?').bind(no, rowId).first();
+          const its = (await env.DB.prepare('SELECT uc_sku, qty FROM cc_gp_items WHERE gp_no = ? AND row_id = ?').bind(no, rowId).all()).results || [];
+          const it = its.length ? { qty: its.reduce((t, x) => t + (x.qty || 1), 0) } : null;
+          // Several parts, only some refused by UC: sending all back would take the others out of stock twice
+          if (its.length > 1 && bt.uc_gp_code) {
+            let bad = []; try { bad = (JSON.parse(bt.uc_failed_json || '[]') || []).map(x => x.sku); } catch (e) {}
+            const on = its.filter(x => !bad.includes(x.uc_sku));
+            if (bad.length && on.length) return json({ ok: false, error: on.map(x => x.uc_sku).join(', ') + ' of this parcel is already on ' + bt.uc_gp_code + '. Add the missing part to it by hand in Uniware, then use Finished by hand.' }, 409);
+          }
           if (!it) return json({ ok: false, error: 'That line is not on ' + no }, 404);
           await env.DB.batch([
             env.DB.prepare('DELETE FROM cc_gp_items WHERE gp_no = ? AND row_id = ?').bind(no, rowId),
@@ -4678,6 +4690,13 @@ const portalWorker = {
               left.forEach(it => take(mine.find(r => !out[r.id]) || mine[0], it));
             }
           } catch (e) { console.error('cc approval gp items:', e.message); }
+          // FOC booked with several parts (26-Dec-2026): no gatepass lines yet → the booked parts;
+          // with a gatepass → add the "Other" parts, which are never on it.
+          rows.forEach(r => {
+            const all = String(r.job_type || '').trim().toUpperCase() === 'FOC' ? ccRowParts(r) : [];
+            if (all.length < 2) return;
+            out[r.id] = out[r.id] ? out[r.id].concat(all.filter(p => /^other:/i.test(p.sku))) : all;
+          });
           return out;
         };
         // Resolution remark per row: Request ID, else the case (reverse) ID, else its own ID
@@ -8049,12 +8068,13 @@ const portalWorker = {
           const oid = String(body.order_id || '').trim();
           let pd = String(body.products_desc || '').trim().slice(0, 200);
           if (!oid || !pd) return json({ ok: false, error: 'order_id and products_desc required' }, 400);
-          const cur = await env.DB.prepare('SELECT job_type FROM delhivery_orders WHERE order_id = ? ORDER BY id DESC LIMIT 1').bind(oid).first();
+          const cur = await env.DB.prepare('SELECT job_type, payload_json FROM delhivery_orders WHERE order_id = ? ORDER BY id DESC LIMIT 1').bind(oid).first();
           if (!cur) return json({ ok: false, error: 'Order not found' }, 404);
+          if (ccRowParts(cur).length > 1) return json({ ok: false, error: 'This parcel has several parts, so the product cannot be changed here. Correct the SKU on Create GP.' }, 400);
           const pdc = await ccCleanProductsDesc(env, pd, cur.job_type);   // enabled single UC SKU only (16-Dec-2026)
           if (!pdc.ok) return json({ ok: false, error: pdc.error }, 400);
           pd = pdc.products_desc;
-          const r = await env.DB.prepare("UPDATE delhivery_orders SET payload_json = json_set(payload_json, '$.shipments[0].products_desc', ?) WHERE order_id = ? AND json_valid(payload_json)").bind(pd, oid).run();
+          const r = await env.DB.prepare("UPDATE delhivery_orders SET payload_json = json_remove(json_set(payload_json, '$.shipments[0].products_desc', ?), '$.parts') WHERE order_id = ? AND json_valid(payload_json)").bind(pd, oid).run();
           if (!r.meta || !r.meta.changes) return json({ ok: false, error: 'Order not found' }, 404);
           return json({ ok: true, products_desc: pd });
         }
@@ -8464,9 +8484,8 @@ const portalWorker = {
           const required = ['name', 'add', 'pin', 'city', 'state', 'phone', 'order', 'payment_mode', 'products_desc', 'quantity', 'total_amount'];
           const missing = required.filter(f => o[f] === undefined || o[f] === null || o[f] === '');
           if (missing.length) return json({ ok: false, error: 'Missing required field(s): ' + missing.join(', ') }, 400);
-          const pdc = await ccCleanProductsDesc(env, o.products_desc, o.job_type, o.direction === 'reverse' ? '' : o.resend_of);   // enabled single UC SKU only (16-Dec-2026)
+          const pdc = await ccCleanOrderItems(env, o);   // enabled single UC SKUs only (16-Dec-2026); FOC can carry several parts (26-Dec-2026)
           if (!pdc.ok) return json({ ok: false, error: pdc.error }, 400);
-          o.products_desc = pdc.products_desc;
           const second = await ccSecondOutward(env.DB, o, await resolveSession(request, env.DB));   // one free outward per order (21-Dec-2026)
           if (second) return json(second, 409);
           if (!ekartConfigured(env)) return json({ ok: false, error: 'EKART_CLIENT_ID / EKART_USERNAME / EKART_PASSWORD are not set in Worker secrets' }, 500);
@@ -8483,7 +8502,7 @@ const portalWorker = {
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'Ekart', ?, datetime('now'))
           `).bind(
             o.order, result.trackingId, result.success ? 'created' : 'failed',
-            result.success ? 1 : 0, JSON.stringify(result.logPayload), JSON.stringify(result.response),
+            result.success ? 1 : 0, JSON.stringify(ccWithParts(result.logPayload, o)), JSON.stringify(result.response),
             (sessionUser && sessionUser.username) || 'unauthenticated', o.job_type || '',
             String(o.remark || '').trim(), isReverse ? 'reverse' : 'forward'
           ).run();
@@ -8582,9 +8601,8 @@ const portalWorker = {
           const required = ['name', 'add', 'pin', 'phone', 'order', 'products_desc', 'job_type'];
           const missing = required.filter(f => o[f] === undefined || o[f] === null || String(o[f]).trim() === '');
           if (missing.length) return json({ ok: false, error: 'Missing required field(s): ' + missing.join(', ') }, 400);
-          const pdc = await ccCleanProductsDesc(env, o.products_desc, o.job_type, o.direction === 'reverse' ? '' : o.resend_of);   // enabled single UC SKU only (16-Dec-2026)
+          const pdc = await ccCleanOrderItems(env, o);   // enabled single UC SKUs only (16-Dec-2026); FOC can carry several parts (26-Dec-2026)
           if (!pdc.ok) return json({ ok: false, error: pdc.error }, 400);
-          o.products_desc = pdc.products_desc;
           const second = await ccSecondOutward(env.DB, o, await resolveSession(request, env.DB));   // one free outward per order (21-Dec-2026)
           if (second) return json(second, 409);
           const name = cleanOtherCourier(o.courier_name), awb = cleanOtherAwb(o.awb);
@@ -8613,7 +8631,7 @@ const portalWorker = {
             INSERT INTO delhivery_orders (order_id, waybill, status, delhivery_ok, payload_json, response_json, created_by, job_type, remark,
                                           courier, direction, track_stage, track_status, rtd_at, tracked_at, created_at)
             VALUES (?, ?, 'created', 1, ?, '{}', ?, ?, ?, ?, 'forward', 'Created', ?, datetime('now'), datetime('now'), datetime('now'))
-          `).bind(o.order, awb, JSON.stringify(payload), who, o.job_type, String(o.remark || '').trim(), name, 'Booked with ' + name + ' by ' + who).run();
+          `).bind(o.order, awb, JSON.stringify(ccWithParts(payload, o)), who, o.job_type, String(o.remark || '').trim(), name, 'Booked with ' + name + ' by ' + who).run();
           if (o.linked_order_id) await linkSendBack(env.DB, o.order, o.linked_order_id);
           if (o.resend_of) await linkResend(env.DB, o.order, o.resend_of);
           if (o.market_order_id) await saveMarketOrderId(env.DB, o.order, o.market_order_id);
@@ -8691,9 +8709,8 @@ const portalWorker = {
           const required = ['name', 'add', 'pin', 'phone', 'order', 'payment_mode', 'products_desc', 'hsn_code', 'quantity', 'total_amount'];
           const missing = required.filter(f => o[f] === undefined || o[f] === null || o[f] === '');
           if (missing.length) return json({ ok: false, error: 'Missing required field(s): ' + missing.join(', ') }, 400);
-          const pdc = await ccCleanProductsDesc(env, o.products_desc, o.job_type, o.direction === 'reverse' ? '' : o.resend_of);   // enabled single UC SKU only (16-Dec-2026)
+          const pdc = await ccCleanOrderItems(env, o);   // enabled single UC SKUs only (16-Dec-2026); FOC can carry several parts (26-Dec-2026)
           if (!pdc.ok) return json({ ok: false, error: pdc.error }, 400);
-          o.products_desc = pdc.products_desc;
           const second = await ccSecondOutward(env.DB, o, await resolveSession(request, env.DB));   // one free outward per order (21-Dec-2026)
           if (second) return json(second, 409);
           if (!env.DELHIVERY_API_TOKEN) return json({ ok: false, error: 'DELHIVERY_API_TOKEN is not set in Worker secrets' }, 500);
@@ -8712,7 +8729,7 @@ const portalWorker = {
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
           `).bind(
             o.order, result.waybill, result.success ? 'created' : 'failed',
-            result.success ? 1 : 0, JSON.stringify(result.payload), JSON.stringify(result.response),
+            result.success ? 1 : 0, JSON.stringify(ccWithParts(result.payload, o)), JSON.stringify(result.response),
             (sessionUser && sessionUser.username) || 'unauthenticated', o.job_type || '',
             String(o.remark || '').trim(), isReverse ? 'reverse' : 'forward'
           ).run();
@@ -18043,6 +18060,7 @@ async function ccGpPendingRows(DB) {
     const booked = String(sh.products_desc || '').replace(/^[A-Za-z ]+\s-\s/, '').split(' - ')[0].trim();
     const u = inw[r.claim_id] || inw[r.linked_order_id] || inw[r.order_id] || inw[r.prev_order_id] || null;
     const repair = /Repair/.test(type), spare = type === 'FOC' || type === 'Spare part';
+    const all = type === 'FOC' ? ccRowParts(r) : [], parts = all.filter(p => !/^other:/i.test(p.sku));   // FOC: one gatepass line per part; "Other" is not in UC
     let ready = true, wait = '';
     if (repair && !u) { ready = false; wait = 'Returned unit not inwarded yet (mark Received on the Dashboard)'; }
     else if (repair && !u.batch_no) { ready = false; wait = 'Returned unit not on a PO yet — Create PO first'; }
@@ -18052,7 +18070,8 @@ async function ccGpPendingRows(DB) {
     return {
       row_id: r.id, order_id: r.order_id, claim_id: r.claim_id || null, name: sh.name || '', case_type: type,
       booked_sku: booked, booked_qty: parseInt(sh.quantity, 10) || 1, out_at: r.direction === 'reverse' ? r.handed_over_at : r.created_at,
-      uc_sku: repair ? (u ? u.uc_sku : '') : spare ? '' : ((u && u.uc_sku) || booked),   // FOC / spare: team types the spare-part SKU
+      uc_sku: repair ? (u ? u.uc_sku : '') : spare ? (parts.length ? parts[0].sku : '') : ((u && u.uc_sku) || booked),   // spare / older FOC: team types the spare-part SKU
+      parts, other_parts: parts.length ? all.filter(p => /^other:/i.test(p.sku)) : [],
       inv_type: repair ? 'BAD' : 'GOOD', po_no: u ? u.batch_no : null, ready, wait
     };
   }).filter(Boolean);
@@ -18235,7 +18254,7 @@ async function ccCleanProductsDesc(env, desc, jobType, resendOf) {
   // Same item going out again after an RTO: it was checked the first time, so a SKU since disabled in UC still goes
   if (resendOf) {
     const p = await env.DB.prepare("SELECT payload_json FROM delhivery_orders WHERE order_id = ? AND " + CC_RTO_BACK + " ORDER BY id DESC LIMIT 1").bind(String(resendOf)).first();
-    if (p && ccDescKey(rest) && ccDescKey(rest) === ccDescKey(ccRowItem(p))) return { ok: true, products_desc: type + ' - ' + rest };
+    if (p && ccDescKey(rest) && ccDescKey(rest) === ccDescKey(ccRowItem(p))) return { ok: true, products_desc: type + ' - ' + rest, parts: ccRowParts(p) };
   }
   const oth = /^other:\s*([\s\S]*)$/i.exec(rest);
   if (oth) {
@@ -18248,6 +18267,56 @@ async function ccCleanProductsDesc(env, desc, jobType, resendOf) {
   const bits = rest.split(' - '), r = ccSkuClean(cat, bits[0]);
   if (!r.ok) return r;
   return { ok: true, sku: r.sku, products_desc: [type, r.sku].concat(bits.slice(1)).filter(Boolean).join(' - ') };
+}
+
+// ── FOC with several parts in one parcel (26-Dec-2026) ──
+// The Dashboard sends order.parts = [{ sku: 'SKU' | 'Other: name', qty }]. Checked here, then kept as
+// payload_json.parts, which the gatepass and the approval sheet read. The product text of several parts is
+// "FOC - SKU-A x2 + SKU-B + Other: Oil cap", quantity = all pieces together. One part keeps the old text.
+const CC_COURIER_DESC_MAX = 200;   // couriers get a shorter text above this; our own copy stays full
+function ccPartsText(parts) { return parts.map(p => p.sku + (p.qty > 1 ? ' x' + p.qty : '')).join(' + '); }
+function ccRowParts(r) {
+  let p = null; try { p = JSON.parse(r.payload_json || '{}').parts; } catch (e) {}
+  return (Array.isArray(p) ? p : []).filter(x => x && x.sku).map(x => ({ sku: String(x.sku), qty: Math.max(1, parseInt(x.qty, 10) || 1) }));
+}
+function ccWithParts(payload, o) {
+  if (!o._parts || !o._parts.length || !payload) return payload;
+  const out = Object.assign({}, payload, { parts: o._parts }), sh = (payload.shipments || [])[0];
+  if (sh) out.shipments = [Object.assign({}, sh, { products_desc: o._fullDesc || sh.products_desc })].concat(payload.shipments.slice(1));
+  return out;
+}
+// Checks what a booking sends and sets o.products_desc / o.quantity / o._parts. → { ok } or { ok:false, error }
+async function ccCleanOrderItems(env, o) {
+  const resendOf = o.direction === 'reverse' ? '' : o.resend_of, raw = o.parts;
+  delete o.parts; o._parts = null; o._fullDesc = '';
+  if (!Array.isArray(raw) || !raw.length) {
+    const r = await ccCleanProductsDesc(env, o.products_desc, o.job_type, resendOf);
+    if (!r.ok) return r;
+    o.products_desc = o._fullDesc = r.products_desc;
+    if (r.parts) o._parts = r.parts;   // same parcel again after an RTO
+  } else {
+    if (!/^foc$/i.test(String(o.job_type || '').trim()) || o.direction === 'reverse') return { ok: false, error: 'Several parts can only be sent in a FOC dispatch' };
+    if (raw.length > 10) return { ok: false, error: 'At most 10 parts in one parcel' };
+    const parts = [];
+    for (const x of raw) {
+      const qty = Number(x && x.qty);
+      if (!Number.isInteger(qty) || qty < 1 || qty > 50) return { ok: false, error: 'Qty must be 1 to 50' };
+      const r = await ccCleanProductsDesc(env, 'FOC - ' + String((x && x.sku) || '').trim(), 'FOC');
+      if (!r.ok) return r;
+      const sku = r.sku || r.products_desc.replace(/^FOC - /, ''), same = parts.find(p => p.sku === sku);
+      if (same) same.qty += qty; else parts.push({ sku, qty });
+    }
+    if (parts.some(p => p.qty > 50)) return { ok: false, error: 'Qty must be 1 to 50' };
+    o._parts = parts;
+    o.products_desc = o._fullDesc = 'FOC - ' + (parts.length > 1 ? ccPartsText(parts) : parts[0].sku);
+    o.quantity = String(parts.reduce((t, p) => t + p.qty, 0));
+  }
+  if (o._parts && o._parts.length > 1 && o.products_desc.length > CC_COURIER_DESC_MAX) {
+    let n = o._parts.length, t = '';
+    do { n--; t = 'FOC - ' + ccPartsText(o._parts.slice(0, n)) + ' + ' + (o._parts.length - n) + ' more'; } while (n > 1 && t.length > CC_COURIER_DESC_MAX);
+    o.products_desc = t.slice(0, CC_COURIER_DESC_MAX);
+  }
+  return { ok: true };
 }
 
 // E3 stock per SKU: { at, good: {sku:n}, bad: {sku:n} }. The mirror is up to ~15 min old, so anything our

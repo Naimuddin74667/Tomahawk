@@ -1259,6 +1259,8 @@ html[data-theme="light"] { --todo: #ECECE6; --todo-ink: #8A8A83; }
 .cw-tbl th { text-align: left; font-size: 10.5px; letter-spacing: .05em; text-transform: uppercase; color: var(--text2); padding: 6px 8px; border-bottom: 1px solid var(--border); }
 .cw-tbl td { padding: 6px 8px; border-bottom: 1px solid var(--border); vertical-align: middle; }
 .cw-tbl input[type=text] { width: 100%; font: inherit; font-size: 12.5px; padding: 6px 9px; border-radius: 6px; border: 1px solid var(--border); background: var(--surface2); color: var(--text); }
+.gp-line { min-width: 270px; display: grid; grid-template-columns: minmax(0, 1fr) 60px; gap: 8px; align-items: start; }
+.gp-line + .gp-line { margin-top: 6px; }
 .cw-tbl input.bad { border-color: #dc2626; }
 .cw-scroll { max-height: 52vh; overflow: auto; }
 .cw-all { display: flex; gap: 8px; align-items: center; margin-bottom: 10px; font-size: 12px; color: var(--text2); }
@@ -1696,6 +1698,8 @@ window.TMSku = (function () {
     return 'Other';
   }
   // FOC sent without a gatepass ("Not needed") → UC SKU shows "Spare part" (08-Dec-2026)
+  // FOC booked with several parts in one parcel (26-Dec-2026)
+  function manyParts(o) { try { return (JSON.parse(o.payload_json || '{}').parts || []).length > 1; } catch (e) { return false; } }
   function focNoGp(o) { return typeOf(o) === 'FOC' && /^not needed$/i.test(String(o.gatepass_no || '').trim()); }
   function needsGp(type) { return type !== 'Refund'; }   // every outward needs a gatepass (FOC may say 'Not needed'); refunds are listed only
 
@@ -1834,15 +1838,15 @@ window.TMSku = (function () {
         else if (focNoGp(o)) { var part = /^Other:\s*(.+)$/i.exec(desc); extra = ''; prod = 'Spare part' + (part ? ': ' + part[1] : '') + (q > 1 ? '  x' + q : ''); gpi = true; }
         // Ordered product from the request; no request → the machine typed at booking, if it isn't the part itself
         var isFoc = g.t.key === 'FOC', ord = isFoc ? String(o.ordered_product || '').split(' | ')[0].trim() : '';
-        if (isFoc && !ord && gpi && desc && !/^Other:/i.test(desc) && !(o.gp_items || []).some(function (it) { return it.sku === desc; })) ord = desc;
+        if (isFoc && !ord && gpi && desc && !manyParts(o) && !/^Other:/i.test(desc) && !(o.gp_items || []).some(function (it) { return it.sku === desc; })) ord = desc;
         // Gatepass not needed and booked under another SKU than the ordered one → keep that SKU visible in Remark
-        if (focNoGp(o) && ord && desc && !/^Other:/i.test(desc) && ord.indexOf(desc) < 0) extra = 'Booked as ' + desc;
+        if (focNoGp(o) && !manyParts(o) && ord && desc && !/^Other:/i.test(desc) && ord.indexOf(desc) < 0) extra = 'Booked as ' + desc;
         var reason = String(o.remark || '').replace(/^[A-Z]+-\d{6}-\d{2}\s*·\s*/, '').replace(/^FOC\s*·\s*/i, '');
         var remark = gpi ? [extra, o.resolution || reason].filter(Boolean).join('  ·  ') || '-'
           : o.resolution || [extra, reason].filter(Boolean).join('  ·  ') || '-';   // saved Remark (resolution) first
         // Gatepass part lists print smaller (7.5 pt) so long SPR_ SKUs fit on one line (08-Dec-2026)
         var pS = gpi ? 7.5 : 9, pG = gpi ? 3.2 : 3.8;
-        var pL = lines(prod, cols[2].w - 5, pS, true, gpi ? 6 : 2), rL = lines(remark, cols[3].w - 5, 8, false, 3);
+        var pL = lines(prod, cols[2].w - 5, pS, true, manyParts(o) ? 20 : gpi ? 6 : 2), rL = lines(remark, cols[3].w - 5, 8, false, 3);
         var oL = ord ? lines('(' + ord + ')', cols[2].w - 5, 6.5, false, 3) : [], oH = oL.length ? oL.length * 2.8 + 0.4 : 0;
         var cust = lines(s.name || '-', cols[1].w - 5, 7.5, false, 1)[0];
         var h = Math.max(10, 3.5 + Math.max(pL.length * pG + oH, rL.length * 3.4, 4.5) + 2.5);
@@ -1973,8 +1977,8 @@ window.TMSku = (function () {
     gp.done.forEach(function (o) {
       var k = o.gp_no || ('UC ' + (o.uc_gp_code || o.row_id));
       var g = byGp[k];
-      if (!g) { g = byGp[k] = { key: k, gp_no: o.gp_no, uc_gp_code: o.uc_gp_code, uc_status: o.uc_status, uc_message: o.uc_message, uc_failed_json: o.uc_failed_json, gp_at: o.gp_at, items: [], qty: 0 }; gpOrder.push(k); }
-      g.items.push(o); g.qty += parseInt(o.qty, 10) || 1;
+      if (!g) { g = byGp[k] = { key: k, gp_no: o.gp_no, uc_gp_code: o.uc_gp_code, uc_status: o.uc_status, uc_message: o.uc_message, uc_failed_json: o.uc_failed_json, gp_at: o.gp_at, items: [], qty: 0, reqs: [] }; gpOrder.push(k); }
+      g.items.push(o); if (!g.reqs.some(function (x) { return x.row_id === o.row_id; })) g.reqs.push(o); g.qty += parseInt(o.qty, 10) || 1;
     });
     rows.gpcomp = gpOrder.map(function (k) { return byGp[k]; });
     document.getElementById('ap-n-gpcomp').textContent = rows.gpcomp.length;
@@ -1984,8 +1988,8 @@ window.TMSku = (function () {
 
   // UC SKU lines of one outward: FOC → items on its UC gatepass (gp_items), else the booked SKU
   function skuLines(o) {
-    if (focNoGp(o)) return [{ sku: String(o.sku || '').replace(/^Other:\s*/i, 'Spare part: ').replace(/^(?!Spare part: ).*$/, 'Spare part'), qty: parseInt(o.qty, 10) || 1 }];
     if (o.gp_items && o.gp_items.length) return o.gp_items.map(function (x) { return { sku: x.sku, qty: Number(x.qty) || 1 }; });
+    if (focNoGp(o)) return [{ sku: String(o.sku || '').replace(/^Other:\s*/i, 'Spare part: ').replace(/^(?!Spare part: ).*$/, 'Spare part'), qty: parseInt(o.qty, 10) || 1 }];
     return o.sku ? [{ sku: o.sku, qty: parseInt(o.qty, 10) || 1 }] : [];
   }
   var openApr = {};        // approval nos. expanded in the Approved list
@@ -2051,8 +2055,8 @@ window.TMSku = (function () {
       return [['Request', function (o) { return '<b>' + esc(o.claim_id || o.order_id) + '</b>'; }, 'claim_id'],
         ['Customer', function (o) { return esc(o.name || '—'); }, 'name'],
         ['Type', function (o) { return esc(o.case_type); }, 'case_type'],
-        ['UC SKU', function (o) { return esc(o.uc_sku || o.booked_sku || '—'); }, 'uc_sku'],
-        ['Qty', function (o) { return esc(o.booked_qty || 1); }, null, 1],
+        ['UC SKU', function (o) { return (o.parts || []).length > 1 ? o.parts.map(function (p) { return esc(p.sku); }).join('<br>') : esc(o.uc_sku || o.booked_sku || '—'); }, 'uc_sku'],
+        ['Qty', function (o) { return (o.parts || []).length > 1 ? o.parts.map(function (p) { return esc(p.qty); }).join('<br>') : esc((o.parts || []).length ? o.parts[0].qty : o.booked_qty || 1); }, null, 1],
         ['Condition', function (o) { return o.inv_type === 'BAD' ? '<b style="color:#dc2626">Bad</b>' : '<b style="color:var(--green)">Good</b>'; }, null],
         ['Booked', function (o) { return when(ts(o.out_at)); }, null],
         ['Status', function (o) { return !o.ready ? '<span class="gp-wait">' + esc(o.wait) + '</span>' : o.no_price ? '<span style="color:#dc2626">No unit price in UC</span>' : 'Ready for GP'; }, 'wait'],
@@ -2067,8 +2071,8 @@ window.TMSku = (function () {
     if (view === 'gpcomp') {
       var GST = window.CC_GP_ST || {};
       return [['GP No.', function (g) { return '<b>' + esc(g.uc_gp_code || '—') + '</b>' + (g.gp_no ? '<div style="font-size:11px;color:var(--text2)">' + esc(g.gp_no) + '</div>' : ''); }, 'gp_no'],
-        ['Requests', function (g) { var r = g.items.map(function (o) { return o.claim_id || o.order_id; }); return esc(r.slice(0, 3).join(', ')) + (r.length > 3 ? ' +' + (r.length - 3) + ' more' : ''); }, null],
-        ['Units', function (g) { return g.items.length; }, null, 1],
+        ['Requests', function (g) { var r = g.reqs.map(function (o) { return o.claim_id || o.order_id; }); return esc(r.slice(0, 3).join(', ')) + (r.length > 3 ? ' +' + (r.length - 3) + ' more' : ''); }, null],
+        ['Units', function (g) { return g.reqs.length; }, null, 1],
         ['Qty', function (g) { return g.qty; }, null, 1],
         ['Status', function (g) {
           var st = GST[g.uc_status] || [g.uc_status || '—', ''], h = '<span class="po-st ' + st[1] + '">' + esc(st[0]) + '</span>';
@@ -2160,7 +2164,7 @@ window.TMSku = (function () {
     // open / failed GP: a line that never made it onto the UC gatepass can go back to Pending GP (14-Dec-2026)
     var canRel = g.gp_no && open && (window.TM_ROLE === 'admin' || window.TM_ROLE === 'manager');
     document.getElementById('gv-title').textContent = g.uc_gp_code || g.gp_no || '—';
-    document.getElementById('gv-sub').innerHTML = (g.gp_no && g.uc_gp_code ? esc(g.gp_no) + ' · ' : '') + g.items.length + ' outward(s) · Qty ' + esc(g.qty) + ' · ' + when(ts(g.gp_at)) +
+    document.getElementById('gv-sub').innerHTML = (g.gp_no && g.uc_gp_code ? esc(g.gp_no) + ' · ' : '') + g.reqs.length + ' outward(s) · Qty ' + esc(g.qty) + ' · ' + when(ts(g.gp_at)) +
       ' · <span class="po-st ' + st[1] + '">' + esc(st[0]) + '</span>' +
       (open && !f.length && g.uc_message ? '<div style="margin-top:3px">' + esc(g.uc_message) + '</div>' : '');
     document.getElementById('gv-body').innerHTML = '<div class="cw-scroll" style="max-height:62vh"><table class="cw-tbl"><thead><tr><th>Request</th><th>Customer</th><th>Type</th><th>UC SKU</th><th>Qty</th>' + (canRel ? '<th></th>' : '') + '</tr></thead><tbody>' +
@@ -2168,7 +2172,7 @@ window.TMSku = (function () {
         var err = open && bad[o.uc_sku];
         return '<tr><td style="white-space:nowrap"><b>' + esc(o.claim_id || o.order_id) + '</b></td><td style="white-space:nowrap;max-width:240px;overflow:hidden;text-overflow:ellipsis" title="' + esc(o.name || '') + '">' + esc(o.name || '—') + '</td><td>' + esc(o.case_type) + '</td>' +
           '<td>' + esc(o.uc_sku || '—') + (err ? '<div style="font-size:11.5px;color:#dc2626;margin-top:2px;overflow-wrap:anywhere">' + esc(err) + '</div>' : '') + '</td><td>' + esc(o.qty || 1) + '</td>' +
-          (canRel ? '<td style="text-align:right"><button class="row-btn gp-line-rel" style="white-space:nowrap" data-no="' + esc(g.gp_no) + '" data-id="' + esc(o.row_id) + '" data-req="' + esc(o.claim_id || o.order_id) + '" title="This unit is not on the UC gatepass — send it back to Pending GP">Not on GP</button></td>' : '') + '</tr>';
+          (canRel ? g.reqs.indexOf(o) === -1 ? '<td></td>' : '<td style="text-align:right"><button class="row-btn gp-line-rel" style="white-space:nowrap" data-no="' + esc(g.gp_no) + '" data-id="' + esc(o.row_id) + '" data-req="' + esc(o.claim_id || o.order_id) + '" title="This unit is not on the UC gatepass — send it back to Pending GP">Not on GP</button></td>' : '') + '</tr>';
       }).join('') + '</tbody></table></div>';
     document.getElementById('gv-foot').innerHTML = '<span style="flex:1"></span>' + (g.gp_no ? '<span class="row-acts">' + gpActs(g) + '</span>' : '');
     m.hidden = false;
@@ -2667,14 +2671,24 @@ window.TMSku = (function () {
   // (Bad for Repair, Good for the rest), counted together with the other ticked lines of the same SKU.
   function whyNot(it) {
     if (!it.ready) return it.wait;
-    var x = ed(it), sku = TMSku.canon(x.sku), qty = parseInt(x.qty, 10) || 1, bad = it.inv_type === 'BAD', word = bad ? 'Bad' : 'Good';
+    var ls = ed(it).lines;
+    for (var i = 0; i < ls.length; i++) {
+      var w = whyNotLine(it, ls, i);
+      if (w) return (ls.length > 1 ? (ls[i].sku || 'Part ' + (i + 1)) + ': ' : '') + w;
+    }
+    return '';
+  }
+  function whyNotLine(it, ls, i) {
+    var x = ls[i], sku = TMSku.canon(x.sku), qty = parseInt(x.qty, 10) || 1, bad = it.inv_type === 'BAD', word = bad ? 'Bad' : 'Good';
     if (!sku) return /^Other:/i.test(it.booked_sku || '') && !x.sku ? 'Part is not in UC — close this and use Link GP → type Not needed' : TMSku.ready() ? 'Pick the UC SKU' : 'UC SKU list not loaded — close and open again';
     if (!TMSku.stockAt()) return 'E3 stock not loaded — close and open again';
     var f = TMSku.info(sku), have = Math.max(0, (f && (bad ? f.bad : f.good)) || 0), used = 0, by = [];
     G.items.forEach(function (o) {
-      if (o === it || !G.sel[o.row_id] || (o.inv_type === 'BAD') !== bad || TMSku.canon(ed(o).sku) !== sku) return;
-      used += parseInt(ed(o).qty, 10) || 1; by.push(o.claim_id || o.order_id);
+      if (o === it || !G.sel[o.row_id] || (o.inv_type === 'BAD') !== bad) return;
+      var n = ed(o).lines.reduce(function (t, l) { return t + (TMSku.canon(l.sku) === sku ? parseInt(l.qty, 10) || 1 : 0); }, 0);
+      if (n) { used += n; by.push(o.claim_id || o.order_id); }
     });
+    qty = ls.reduce(function (t, l) { return t + (TMSku.canon(l.sku) === sku ? parseInt(l.qty, 10) || 1 : 0); }, 0);   // same SKU on two lines of one parcel
     if (qty > have) return 'Short: needs ' + qty + ' ' + word + ', E3 has ' + have;
     if (qty > have - used) return 'Short: E3 has ' + have + ' ' + word + ', already used by ' + by.join(', ');
     return '';
@@ -2690,7 +2704,10 @@ window.TMSku = (function () {
     return it.po_no ? 'PO ' + esc(it.po_no) : 'Ready';
   }
   // Typed UC SKU / qty per outward (kept while the modal is open)
-  function ed(it) { return G.edit[it.row_id] || (G.edit[it.row_id] = { sku: it.uc_sku || '', qty: String(it.booked_qty || 1) }); }
+  // lines = one per part (FOC with several parts, 26-Dec-2026); everything else has one line
+  function ed(it) {
+    return G.edit[it.row_id] || (G.edit[it.row_id] = { lines: it.parts && it.parts.length ? it.parts.map(function (p) { return { sku: p.sku, qty: String(p.qty) }; }) : [{ sku: it.uc_sku || '', qty: String(it.booked_qty || 1) }] });
+  }
   function byRow(id) { return G.items.filter(function (it) { return String(it.row_id) === String(id); })[0]; }
 
   async function open(tab) {
@@ -2711,12 +2728,12 @@ window.TMSku = (function () {
     var sc = body.querySelector('.cw-scroll'), top = sc ? sc.scrollTop : 0;
     body.innerHTML = !rows.length ? '<p>No outwards waiting — every outward has a gatepass.</p>' :
       '<div class="cw-scroll"><table class="cw-tbl"><thead><tr><th style="width:34px"><input type="checkbox" id="gp-all"></th><th>Request / Customer</th><th>Type</th><th>UC SKU</th><th style="width:60px">Qty</th><th>Condition</th><th>Status</th></tr></thead><tbody>' +
-      rows.map(function (it) { var x = ed(it), spare = it.case_type === 'FOC' || it.case_type === 'Spare part', np = whyNot(it) ? ' disabled' : '';
+      rows.map(function (it) { var ls = ed(it).lines, booked = it.parts && it.parts.length, spare = it.case_type === 'FOC' || it.case_type === 'Spare part', np = whyNot(it) ? ' disabled' : '';
         return '<tr><td><input type="checkbox" class="gp-sel" data-id="' + it.row_id + '"' + (G.sel[it.row_id] && !np ? ' checked' : '') + np + '></td>' +
           '<td><b>' + esc(it.claim_id || it.order_id) + '</b><div style="font-size:11px;color:var(--text2)">' + esc(it.name || '') + '</div></td>' +
-          '<td>' + esc(it.case_type) + (spare && it.booked_sku ? '<div style="font-size:11px;color:var(--text2)">' + (/^Other:/i.test(it.booked_sku) ? esc(it.booked_sku.replace(/^Other:\s*/i, '')) : 'For ' + esc(it.booked_sku)) + '</div>' : '') + '</td>' +
-          '<td><input type="text" class="gp-in" data-id="' + it.row_id + '" data-f="sku" value="' + esc(x.sku) + '"' + (it.ready ? '' : ' disabled') + '></td>' +
-          '<td><input type="text" inputmode="numeric" class="gp-in" data-id="' + it.row_id + '" data-f="qty" value="' + esc(x.qty) + '"' + (it.ready ? '' : ' disabled') + '></td>' +
+          '<td>' + esc(it.case_type) + (booked ? ((it.other_parts || []).length ? '<div style="font-size:11px;color:var(--text2)">Also in the parcel, not in UC: ' + it.other_parts.map(function (p) { return esc(p.sku.replace(/^Other:\s*/i, '')) + ' × ' + esc(p.qty); }).join(', ') + '</div>' : '') : spare && it.booked_sku ? '<div style="font-size:11px;color:var(--text2)">' + (/^Other:/i.test(it.booked_sku) ? esc(it.booked_sku.replace(/^Other:\s*/i, '')) : 'For ' + esc(it.booked_sku)) + '</div>' : '') + '</td>' +
+          '<td class="gp-lines" colspan="2">' + ls.map(function (x, k) { return '<div class="gp-line"><div><input type="text" class="gp-in" data-id="' + it.row_id + '" data-k="' + k + '" data-f="sku" value="' + esc(x.sku) + '"' + (it.ready ? '' : ' disabled') + '></div>' +
+          '<input type="text" inputmode="numeric" class="gp-in" data-id="' + it.row_id + '" data-k="' + k + '" data-f="qty" value="' + esc(x.qty) + '"' + (it.ready ? '' : ' disabled') + '></div>'; }).join('') + '</td>' +
           '<td>' + (it.inv_type === 'BAD' ? '<b style="color:#dc2626">Bad</b>' : '<b style="color:var(--green)">Good</b>') + '</td>' +
           '<td>' + gpState(it) + '</td></tr>'; }).join('') +
       '</tbody></table></div><div style="font-size:12px;color:var(--text2);margin-top:8px">Repair goes out from the returned unit (Bad). For FOC / spare part, pick the part’s UC SKU. E3 stock refreshes about every 15 min' + (TMSku.stockAt() ? ' (last ' + new Date(TMSku.stockAt()).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Kolkata' }) + ')' : '') + '.</div>';
@@ -2728,7 +2745,7 @@ window.TMSku = (function () {
     if (all) { all.checked = n && n === ok.length; all.addEventListener('change', function () { if (all.checked) tickAll(); else G.sel = {}; render(); }); }
     body.querySelectorAll('.gp-sel').forEach(function (c) { c.addEventListener('change', function () { G.sel[c.dataset.id] = c.checked; render(); }); });
     body.querySelectorAll('.gp-in').forEach(function (i) {
-      var it = byRow(i.dataset.id), x = ed(it);
+      var it = byRow(i.dataset.id), x = ed(it).lines[+i.dataset.k];
       if (i.dataset.f === 'sku') TMSku.attach(i, { inv: it.inv_type, onPick: function (p) { x.sku = p.sku; G.sel[it.row_id] = false; if (!whyNot(it)) G.sel[it.row_id] = true; render(); } });
       else { i.addEventListener('input', function () { x.qty = i.value; }); i.addEventListener('change', function () { G.sel[it.row_id] = false; if (!whyNot(it)) G.sel[it.row_id] = true; render(); }); }
     });
@@ -2761,7 +2778,7 @@ window.TMSku = (function () {
     if (!confirm('Create a gatepass with ' + ids.length + ' outward(s)?\n\nSK’s script will make it in UC.')) return;
     var go = document.getElementById('gp-go'); go.disabled = true; go.textContent = 'Creating…';
     try {
-      var r = await post('ccGpCreate', { rows: ids.map(function (id) { var x = ed(byRow(id)); return { row_id: Number(id), uc_sku: TMSku.canon(x.sku), qty: parseInt(x.qty, 10) || 1 }; }) });
+      var r = await post('ccGpCreate', { rows: ids.map(function (id) { return { row_id: Number(id), lines: ed(byRow(id)).lines.map(function (x) { return { uc_sku: TMSku.canon(x.sku), qty: parseInt(x.qty, 10) || 1 }; }) }; }) });
       if (!r || !r.ok) throw new Error((r && r.error) || 'failed');
       // No PDF on create (14-Dec-2026, same as PO) — download it from the PDF button on the Completed GP row
       await load(); modal.hidden = true;
