@@ -2963,6 +2963,22 @@ function customerCareOpenStatus(now) {
 // Paused 26 Nov 2026 to save D1 free-tier quota. Flip to false to resume.
 const MAIL_BOT_PAUSED = true;
 
+// One-time fix (26-Dec-2026, Naimuddin; SK request 283): FWRN-261113-04-R2 was
+// marked Delivered by mistake 18 s after booking → one step back to Picked up.
+// Matches the exact wrong click (its delivered_at), so a later real "Delivered"
+// is never undone. The old row is saved in deleted_rows_backup first.
+async function undoDeliveredFWRN26111304R2(env) {
+  const DB = env.DB;
+  const WHERE = " WHERE id = 502 AND order_id = 'FWRN-261113-04-R2' AND track_stage = 'Delivered' AND delivered_at = '2026-12-24T06:55:53.190Z'";
+  const row = await DB.prepare('SELECT * FROM delhivery_orders' + WHERE).first();
+  if (!row) return;
+  await DB.prepare("CREATE TABLE IF NOT EXISTS deleted_rows_backup (id INTEGER PRIMARY KEY AUTOINCREMENT, ref TEXT, tbl TEXT, row_json TEXT, deleted_at TEXT DEFAULT (datetime('now')))").run();
+  await DB.batch([
+    DB.prepare("INSERT INTO deleted_rows_backup (ref, tbl, row_json) VALUES ('FWRN-261113-04-R2', 'delhivery_orders', ?)").bind(JSON.stringify(row)),
+    DB.prepare("UPDATE delhivery_orders SET track_stage = 'In Transit', track_status = 'Picked up (marked by faique)', delivered_at = NULL" + WHERE)
+  ]);
+}
+
 // ── One-time clean-up (24-Dec-2026, Naimuddin, desk OK x_tomahawk_portal_full) ──
 // Deletes the TEST request WRN-261221-07 (customer "Shikhar", order 2841, its
 // send-back FWRN-261221-07 / AWB 44787410022433 cancelled, never picked up).
@@ -8833,6 +8849,7 @@ const portalWorker = {
   // every 15 minutes). Runs checkNewRoEmails() automatically with no
   // page load, no manual trigger, no Claude involvement needed.
   async scheduled(event, env, ctx) {
+    ctx.waitUntil(undoDeliveredFWRN26111304R2(env).catch(err => console.error('undo delivered:', err.message)));   // one-time, 26-Dec-2026
     ctx.waitUntil(cleanupTestRequestWRN26122107(env).catch(err => console.error('test request clean-up:', err.message)));   // one-time, 24-Dec-2026
     // Daily Flipkart image refresh — the separate '0 13 * * *' cron
     // (13:00 UTC = 6:30pm IST, see wrangler.toml). That tick runs ONLY this
