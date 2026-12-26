@@ -4368,7 +4368,7 @@ export default {
               const part = keys.slice(i, i + 45), q = part.map(() => '?').join(',');
               const rs = (await env.DB.prepare('SELECT claim_id, prev_claim_id, confirmed_sku, order_skus, confirmed_product, product FROM warranty_claims WHERE claim_id IN (' + q + ') OR prev_claim_id IN (' + q + ')').bind(...part, ...part).all()).results || [];
               rs.forEach(x => {
-                const p = String(x.confirmed_sku || x.order_skus || x.confirmed_product || x.product || '').trim();
+                const p = String(x.confirmed_sku || x.confirmed_product || x.order_skus || x.product || '').trim();
                 if (p) { ordered[x.claim_id] = p; if (x.prev_claim_id) ordered[x.prev_claim_id] = p; }
               });
             }
@@ -4620,7 +4620,7 @@ export default {
         if (!(await warrantyRateOk(env.DB, 'fbinfo:' + ip, 30))) return json({ ok: false, error: 'Too many tries — please try again in an hour.' }, 429);
         const r = await srFeedbackRowForToken(env.DB, url.searchParams.get('t') || '');
         if (r.error) return json({ ok: false, error: r.error });
-        return json({ ok: true, claim_id: r.row.claim_id, product: r.row.confirmed_sku || r.row.product || '',
+        return json({ ok: true, claim_id: r.row.claim_id, product: r.row.confirmed_sku || r.row.confirmed_product || r.row.product || '',
           first_name: String(r.row.name || '').trim().split(/\s+/)[0] || '', closed_reason: r.row.close_reason || '',
           already_given: !!r.row.fb_at });
       }
@@ -4675,7 +4675,7 @@ export default {
         if (!(await warrantyRateOk(env.DB, 'medinfo:' + ip, 30))) return json({ ok: false, error: 'Too many tries — please try again in an hour.' }, 429);
         const r = await srMediaRowForToken(env.DB, url.searchParams.get('t') || '');
         if (r.error) return json({ ok: false, error: r.error });
-        return json({ ok: true, claim_id: r.row.claim_id, product: r.row.confirmed_sku || r.row.product || '',
+        return json({ ok: true, claim_id: r.row.claim_id, product: r.row.confirmed_sku || r.row.confirmed_product || r.row.product || '',
           first_name: String(r.row.name || '').trim().split(/\s+/)[0] || '',
           max_photos: MED_MAX_PHOTOS, max_videos: MED_MAX_VIDEOS, max_photo_mb: 10, max_video_mb: 25 });
       }
@@ -5259,7 +5259,7 @@ export default {
             const cat = await ccSkuCatalog(env);
             let st = null; try { st = await ccE3Stock(env); } catch (e) { console.warn('ccSkuList stock:', e.message); }
             const n = (t, k) => st && t[k] != null ? Math.max(0, t[k]) : null;
-            return json({ ok: true, combos: cat.combos, stockAt: st ? st.at : null,
+            return json({ ok: true, combos: cat.combos, stopped: cat.stopped || [], stockAt: st ? st.at : null,
               items: cat.items.map(x => [x[0], x[1], st && n(st.good, x[0]), st && n(st.bad, x[0])]) });
           } catch (e) { return json({ ok: false, error: e.message }, 503); }
         }
@@ -11819,11 +11819,18 @@ async function srVerify(env, user, b) {
     ...(earlier && under ? { earlier_claim: earlier.ref, warning: 'This order already had a warranty claim (' + earlier.ref + '). One free claim per order: check before converting it as under warranty.' } : {}) };
   if (b.dry_run) return { ok: true, preview };
 
-  // Product the claim is for — always confirmed by the team, an enabled single UC SKU
-  // only (16-Dec-2026, no more free-text "Other").
-  const confChk = ccSkuClean(await ccSkuCatalog(env), s(b.product_sku, 60)), confOther = '';
-  if (!confChk.ok) return { ok: false, error: confChk.error };
-  const confSku = confChk.sku;
+  // Product the claim is for — always confirmed by the team: an enabled single UC SKU, or
+  // "Other" = the name of a product we stopped selling (26-Dec-2026, this step only; bookings,
+  // inward and gatepass still need an enabled SKU). A live SKU typed as Other is saved as that SKU.
+  const skuCat = await ccSkuCatalog(env), rawOther = s(b.product_sku, 60) ? '' : s(b.product_other, 120);
+  const confChk = ccSkuClean(skuCat, rawOther || s(b.product_sku, 60));
+  let confOther = '';
+  if (!confChk.ok) {
+    if (!rawOther || / is a combo /.test(confChk.error)) return { ok: false, error: confChk.error };
+    if (rawOther.length < 3) return { ok: false, error: 'Type the product name' };
+    confOther = rawOther;
+  }
+  const confSku = confChk.ok ? confChk.sku : '';
   // The confirmed SKU leads order_skus, so Create-Pickup pre-picks it.
   if (confSku) {
     const rest = String(skus || '').split(',').map(x => x.trim()).filter(x => x && x.replace(/\s+x\d+$/, '') !== confSku);
@@ -14810,7 +14817,7 @@ async function srSendWhatsAppInvoice(env, row, token) {
     const kId = keys.find(k => /request.?id/i.test(k)), kProd = keys.find(k => /product/i.test(k)), kTok = keys.find(k => /upload.?token/i.test(k));
     trace.cfKeys = keys;
     if (!kId || !kProd || !kTok) throw new Error('contact fields Request ID / Product / Upload Token not all found (cf keys: ' + keys.join(', ') + ')');
-    const product = String(row.confirmed_sku || row.product || 'your Tomahawk product').slice(0, 120);
+    const product = String(row.confirmed_sku || row.confirmed_product || row.product || 'your Tomahawk product').slice(0, 120);
     const first = String(row.name || '').trim().split(/\s+/)[0] || 'there';
     const patch = { cf: { [kId]: row.claim_id, [kProd]: product, [kTok]: token } };
     if (!String((full.json && full.json.firstName) || '').trim() && first !== 'there') patch.firstName = first;
@@ -14889,7 +14896,7 @@ async function srSendWhatsAppVerified(env, row, oldId) {
     const kId = keys.find(k => /request.?id/i.test(k) && k !== kNew), kProd = keys.find(k => /product/i.test(k));
     trace.cfKeys = keys;
     if (!kId || !kProd || !kNew) throw new Error('contact fields Request ID / Product / New Request ID not all found (cf keys: ' + keys.join(', ') + ')');
-    const product = String(row.confirmed_sku || row.product || 'your Tomahawk product').slice(0, 120);
+    const product = String(row.confirmed_sku || row.confirmed_product || row.product || 'your Tomahawk product').slice(0, 120);
     const first = String(row.name || '').trim().split(/\s+/)[0] || 'there';
     const patch = { cf: { [kId]: oldId, [kProd]: product, [kNew]: row.claim_id } };
     if (!String((full.json && full.json.firstName) || '').trim() && first !== 'there') patch.firstName = first;
@@ -15165,7 +15172,7 @@ async function srProductTicket(env, phone, sku, orderKey) {
   ).bind(phone, orderKey).all()).results || [];
   const same = [];
   for (const row of rows) {
-    const codes = row.confirmed_sku ? [row.confirmed_sku] : srSkuList(row.order_skus);
+    const codes = row.confirmed_sku ? [row.confirmed_sku] : row.confirmed_product ? [row.confirmed_product] : srSkuList(row.order_skus);
     if (!codes.some(c => c.toLowerCase() === want)) continue;
     if (codes.length > 1) {   // order had several items → is the reported one this product?
       let got = srPickSku(codes.map(c => ({ sku: c })), row.product);
@@ -17813,7 +17820,7 @@ function ccSkuKey(s) { return String(s || '').toUpperCase().replace(/[^A-Z0-9]/g
 // { items: [[sku, name]], combos: { parent: [child…] } } — edge-cached 5 min. If Supabase is down the
 // last good copy in D1 is used; with neither, it throws (nothing is let through unchecked).
 async function ccSkuCatalog(env) {
-  const cache = caches.default, key = new Request('https://cache.internal/cc-sku-catalog-v1');
+  const cache = caches.default, key = new Request('https://cache.internal/cc-sku-catalog-v2');
   const hit = await cache.match(key);
   if (hit) return hit.json();
   try {
@@ -17828,9 +17835,10 @@ async function ccSkuCatalog(env) {
       }
       return rows;
     };
-    const [types, bundles] = await Promise.all([
+    const [types, bundles, off] = await Promise.all([
       readAll('uc_item_types?select=sku,name&enabled=is.true&order=sku.asc'),
-      readAll('uc_bundle_composition?select=id,parent_sku,child_sku&order=id.asc')
+      readAll('uc_bundle_composition?select=id,parent_sku,child_sku&order=id.asc'),
+      readAll('uc_item_types?select=sku,name&enabled=is.false&order=sku.asc').catch(() => [])   // suggestions only — never blocks the list
     ]);
     if (!types.length || !bundles.length) throw new Error('empty SKU / combo list');
     const combos = {};
@@ -17842,13 +17850,16 @@ async function ccSkuCatalog(env) {
       seen.add(sku); items.push([sku, String(t.name || '').trim()]);
     });
     if (!items.length) throw new Error('no enabled single SKUs');
-    const txt = JSON.stringify({ items, combos });
+    // Disabled single SKUs = names suggested for "Other" in Verify order (26-Dec-2026). Never allowed as a SKU.
+    const stopped = [...new Set(off.filter(t => !/RETIRED/i.test(t.name || '')).map(t => String(t.sku || '').trim()))]
+      .filter(k => k && !seen.has(k) && !combos[k] && !/^(block|unlinked|bundle|spr|zz)[-_]?/i.test(k));
+    const txt = JSON.stringify({ items, combos, stopped });
     await cache.put(key, new Response(txt, { headers: { 'Content-Type': 'application/json', 'Cache-Control': 'public, max-age=300' } }));
     try {
       await ensureUcSkuCacheTable(env.DB);
       await env.DB.prepare("INSERT INTO uc_sku_cache (key, value, updated_at) VALUES ('cc_sku_catalog', ?, datetime('now')) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at").bind(txt).run();
     } catch (e) { console.warn('cc_sku_catalog snapshot failed:', e.message); }
-    return { items, combos };
+    return { items, combos, stopped };
   } catch (e) {
     console.warn('ccSkuCatalog live read failed:', e.message);
     let row = null;

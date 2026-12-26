@@ -1468,14 +1468,19 @@ body.cc-fit .an-tbl.case-table td { padding-top: 4px; padding-bottom: 4px; verti
 .tmsk-hint button { font: inherit; font-weight: 700; margin: 2px 4px 0 0; padding: 2px 8px; border-radius: 6px; border: 1px solid var(--accent); background: transparent; color: var(--accent); cursor: pointer; }
 input.tmsk-bad { border-color: #ef4444 !important; }
 .tmsk-part { margin-top: 6px !important; }
+.tmsk-pin { border-top: 1px solid var(--accent); background: var(--surface2); }
+.tmsk-sug { margin-top: 6px; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; font-size: 12px; }
+.tmsk-sug > * { display: block; width: 100%; padding: 7px 11px; border: 0; border-top: 1px solid var(--border); text-align: left; font: inherit; color: var(--text); background: transparent; overflow-wrap: anywhere; }
+.tmsk-sug > div { border-top: 0; font-size: 11px; color: var(--text2); } .tmsk-sug > button { cursor: pointer; } .tmsk-sug > button:hover, .tmsk-sug > button:focus { background: var(--surface2); }
 </style>
 <script>
 // TMSku.attach(input, { inv, other, partClass, onPick }) → turns a text box into the SKU dropdown.
 //   inv 'GOOD' | 'BAD' = which E3 stock matters here · other = also offer "Other" + a part-name box (FOC / spare only)
+//   stop = with other: "Other" means a product we stopped selling (Verify order only, 26-Dec-2026); old UC SKUs are suggested
 // TMSku.read(input) → { sku } or { other: 'part name' } or { error: 'what is wrong' }
 // TMSku.set(input, text) → fill from code · TMSku.load(true) → fetch the list + stock again
 window.TMSku = (function () {
-  var items = [], bySku = {}, byKey = {}, combos = {}, stockAt = null, at = 0, loading = null, err = '';
+  var items = [], bySku = {}, byKey = {}, combos = {}, stopped = [], stockAt = null, at = 0, loading = null, err = '';
   var pop = null, cur = null, rows = [], on = 0, typed = false, SHOW = 60;
   function esc(s) { return String(s == null ? '' : s).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); }
   function key(s) { return String(s || '').toUpperCase().replace(/[^A-Z0-9]/g, ''); }
@@ -1488,7 +1493,7 @@ window.TMSku = (function () {
       .then(function (r) { return r.json(); })
       .then(function (r) {
         if (!r || !r.ok || !r.items || !r.items.length) throw new Error((r && r.error) || 'The UC SKU list could not be loaded.');
-        bySku = {}; byKey = {}; combos = r.combos || {}; stockAt = r.stockAt; at = Date.now(); err = '';
+        bySku = {}; byKey = {}; combos = r.combos || {}; stopped = r.stopped || []; stockAt = r.stockAt; at = Date.now(); err = '';
         items = r.items.map(function (x) {
           var o = { sku: x[0], name: x[1] === x[0] ? '' : x[1], good: x[2], bad: x[3], k: key(x[0]), hay: key(x[0] + x[1]) };
           bySku[o.sku] = o; (byKey[o.k] = byKey[o.k] || []).push(o); return o;
@@ -1538,7 +1543,7 @@ window.TMSku = (function () {
     pop.style.left = Math.max(8, Math.min(r.left, window.innerWidth - w - 8)) + 'px';
     pop.style.top = up ? 'auto' : (r.bottom + 4) + 'px';
     pop.style.bottom = up ? (window.innerHeight - r.top + 4) + 'px' : 'auto';
-    var l = pop.querySelector('.tmsk-list'); if (l) l.style.maxHeight = Math.max(120, Math.min(330, (up ? above : below) - 34)) + 'px';
+    var l = pop.querySelector('.tmsk-list'); if (l) l.style.maxHeight = Math.max(120, Math.min(330, (up ? above : below) - (cur._tmsk.stop ? 96 : 34))) + 'px';
   }
   function draw() {
     if (!cur) return;
@@ -1553,8 +1558,10 @@ window.TMSku = (function () {
       return '<div class="tmsk-row" role="option" data-i="' + i + '"><div class="tmsk-main"><div class="tmsk-sku">' + mark(o.sku, q) + '</div>' + (o.name ? '<div class="tmsk-name">' + esc(o.name) + '</div>' : '') + '</div><div class="tmsk-st">' + stockHtml(o, c.inv) + '</div></div>'; }).join('');
     if (!items.length) h = '<div class="tmsk-none">' + (loading ? 'Loading UC SKUs…' : esc(err || 'No SKUs loaded')) + '</div>';
     else if (!hit.length) h = '<div class="tmsk-none">No enabled UC SKU matches “' + esc(q) + '”.</div>';
-    if (c.other) { h += '<div class="tmsk-row" role="option" data-i="' + rows.length + '"><div class="tmsk-main"><div class="tmsk-oth">Other — not in UC</div><div class="tmsk-name">Type the name of the spare part</div></div></div>'; rows.push('\u0000other'); }
-    pop.innerHTML = '<div class="tmsk-list" role="listbox">' + h + '</div><div class="tmsk-foot">' +
+    var pin = '';   // stopped product: always in view under the list
+    if (c.other && c.stop) { pin = '<div class="tmsk-row tmsk-pin" role="option" data-i="' + rows.length + '"><div class="tmsk-main"><div class="tmsk-oth">Other — product we stopped selling</div><div class="tmsk-name">Not in this list? Pick this and type the product name</div></div></div>'; rows.push('\u0000other'); }
+    else if (c.other) { h += '<div class="tmsk-row" role="option" data-i="' + rows.length + '"><div class="tmsk-main"><div class="tmsk-oth">Other — not in UC</div><div class="tmsk-name">Type the name of the spare part</div></div></div>'; rows.push('\u0000other'); }
+    pop.innerHTML = '<div class="tmsk-list" role="listbox">' + h + '</div>' + pin + '<div class="tmsk-foot">' +
       (hit.length > SHOW ? 'Showing ' + SHOW + ' of ' + hit.length + ' — keep typing to narrow down' : hit.length + ' SKU' + (hit.length === 1 ? '' : 's')) +
       (stockAt ? ' · E3 stock ' + new Date(stockAt).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Kolkata' }) : '') + '</div>';
     on = 0;
@@ -1581,7 +1588,9 @@ window.TMSku = (function () {
     var c = el._tmsk, v = c.isOther ? 'Other' : c.sku || c.start || '', h = c.hint;
     el.value = v;
     if (c.part) c.part.hidden = !c.isOther;
+    suggest(el);
     h.className = 'tmsk-hint'; h.innerHTML = ''; el.classList.remove('tmsk-bad');
+    if (c.isOther && c.stop) { h.textContent = 'Stopped product. Book Pickup will still ask for a UC SKU from the list.'; return; }
     if (c.isOther) { h.textContent = 'Not in UC — no gatepass for it ("Not needed").'; return; }
     if (c.sku) { var o = bySku[c.sku]; h.className = 'tmsk-hint ok'; h.innerHTML = '&#10003; UC SKU' + (o && stockAt && !c.plain ? ' · ' + (o.good == null && o.bad == null ? 'no stock record in E3' : 'E3: Good ' + (o.good || 0) + ' · Bad ' + (o.bad || 0)) : ''); return; }
     if (!items.length) { if (err) { h.className = 'tmsk-hint bad'; h.innerHTML = esc(err) + ' <button type="button" data-retry>Try again</button>'; } return; }
@@ -1589,6 +1598,14 @@ window.TMSku = (function () {
     var cb = inside(v); el.classList.add('tmsk-bad'); h.className = 'tmsk-hint bad';
     h.innerHTML = cb ? esc(v) + ' is a combo. Pick the single SKU' + (cb.list.length ? ': ' + cb.list.map(function (x) { return '<button type="button" data-sku="' + esc(x) + '">' + esc(x) + '</button>'; }).join('') : ' from the list.')
       : 'Not an enabled UC SKU — pick it from the list' + (c.other ? ', or choose Other.' : '.');
+  }
+  // Stopped product: old (disabled) UC SKUs that match what is typed. Only a help, any name can be typed.
+  function suggest(el) {
+    var c = el._tmsk; if (!c.sug) return;
+    var v = c.part.value.trim(), words = v.split(/\s+/).map(key).filter(Boolean);
+    var hit = c.isOther && key(v).length > 1 ? stopped.filter(function (x) { var k = key(x); return x !== v && words.every(function (w) { return k.indexOf(w) !== -1; }); }).slice(0, 5) : [];
+    c.sug.hidden = !hit.length;
+    c.sug.innerHTML = '<div>Old products in UC (or keep what you typed)</div>' + hit.map(function (x) { return '<button type="button" data-old="' + esc(x) + '">' + esc(x) + '</button>'; }).join('');
   }
   function set(el, text) {
     var c = el._tmsk; if (!c) return;
@@ -1600,14 +1617,16 @@ window.TMSku = (function () {
   function attach(el, o) {
     o = o || {};
     if (el._tmsk) { Object.assign(el._tmsk, { inv: o.inv || el._tmsk.inv }); return; }
-    var c = el._tmsk = { inv: o.inv, other: !!o.other, onPick: o.onPick, plain: !!o.plain, sku: '', start: '', raw: '' };
+    var c = el._tmsk = { inv: o.inv, other: !!o.other, stop: !!o.stop, onPick: o.onPick, plain: !!o.plain, sku: '', start: '', raw: '' };
     el.removeAttribute('list'); el.autocomplete = 'off'; el.spellcheck = false;
     el.placeholder = o.placeholder || 'Search UC SKU or product name';
     el.setAttribute('role', 'combobox'); el.setAttribute('aria-expanded', 'false');
     c.hint = document.createElement('div'); c.hint.className = 'tmsk-hint'; el.insertAdjacentElement('afterend', c.hint);
     if (c.other) { c.part = document.createElement('input'); c.part.type = 'text'; c.part.maxLength = 120; c.part.hidden = true; c.part.autocomplete = 'off';
-      c.part.className = (o.partClass || el.className) + ' tmsk-part'; c.part.placeholder = 'Spare part name, e.g. Carbon brush'; el.insertAdjacentElement('afterend', c.part);
-      c.part.addEventListener('input', function () { if (o.onPart) o.onPart(c.part.value.trim()); }); }
+      c.part.className = (o.partClass || el.className) + ' tmsk-part'; c.part.placeholder = c.stop ? 'Product name or old model number' : 'Spare part name, e.g. Carbon brush'; el.insertAdjacentElement('afterend', c.part);
+      c.part.addEventListener('input', function () { suggest(el); if (o.onPart) o.onPart(c.part.value.trim()); });
+      if (c.stop) { c.sug = document.createElement('div'); c.sug.className = 'tmsk-sug'; c.sug.hidden = true; c.part.insertAdjacentElement('afterend', c.sug);
+        c.sug.addEventListener('click', function (e) { var b = e.target.closest('[data-old]'); if (!b) return; c.part.value = b.dataset.old; suggest(el); if (o.onPart) o.onPart(c.part.value); }); } }
     c.hint.addEventListener('mousedown', function (e) { if (e.target.closest('button')) e.preventDefault(); });   // else leaving the box redraws the button before the click lands
     c.hint.addEventListener('click', function (e) {
       var b = e.target.closest('button'); if (!b) return;
@@ -1640,7 +1659,7 @@ window.TMSku = (function () {
   }
   function read(el) {
     var c = el && el._tmsk; if (!c) return { error: 'Pick the UC SKU.' };
-    if (c.isOther) { var p = c.part.value.replace(/\s+/g, ' ').trim(); return p.length < 3 ? { error: 'Type the name of the spare part.' } : { other: p }; }
+    if (c.isOther) { var p = c.part.value.replace(/\s+/g, ' ').trim(); return p.length < 3 ? { error: c.stop ? 'Type the product name.' : 'Type the name of the spare part.' } : { other: p }; }
     if (c.sku) return { sku: c.sku };
     if (!items.length) return { error: err || 'The UC SKU list is still loading — try again in a moment.' };
     return { error: c.start ? '"' + c.start + '" is ' + (inside(c.start) ? 'a combo, not a single UC SKU — pick the single SKU from the list.' : 'not an enabled UC SKU — pick it from the list.') : 'Pick the UC SKU from the list.' };
