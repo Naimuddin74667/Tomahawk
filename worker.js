@@ -3191,6 +3191,39 @@ async function perfCases(DB, alias, from, to, me) {
   return out;
 }
 
+// Which customer each request / order belongs to: { ref: [customer number, name] }. Same mobile = same customer.
+// The mobile itself is never sent to the page. A ref that is not found is left out, and the page counts it on its own.
+async function perfCustomers(DB, refs) {
+  const byRef = {}, pick = async (cols, tbl, keys) => {
+    const out = [];
+    for (let i = 0; i < refs.length; i += 90) {
+      const part = refs.slice(i, i + 90), marks = part.map((_, n) => '?' + (n + 1)).join(',');
+      const q = `SELECT ${cols} FROM ${tbl} WHERE ${keys.map(k => `${k} IN (${marks})`).join(' OR ')}`;
+      out.push(...await DB.prepare(q).bind(...part).all().then(r => r.results || []).catch(e => { if (/no such table/i.test(e.message)) return []; throw e; }));
+    }
+    return out;
+  };
+  const ship = f => `CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.shipments[0].${f}') END`;
+  const [claims, legs, asks, sales, parcels] = await Promise.all([
+    pick('claim_id a, prev_claim_id b, phone p, name n', 'warranty_claims', ['claim_id', 'prev_claim_id']),
+    pick(`order_id a, claim_id b, ${ship('phone')} p, ${ship('name')} n`, 'delhivery_orders', ['order_id', 'claim_id']),
+    pick('query_id a, NULL b, phone p, name n', 'general_queries', ['query_id']),
+    pick('order_name a, draft_name b, phone p, name n', 'direct_sales', ['order_name', 'draft_name']),
+    pick('order_name a, awb b, phone p, cust_name n', 'shopify_shipments', ['order_name', 'awb'])
+  ]);
+  const num = {}, name = {}; let last = 0;
+  for (const x of [...claims, ...asks, ...sales, ...legs, ...parcels]) {
+    const d = String(x.p || '').replace(/\D/g, '').slice(-10), key = d.length === 10 ? d : 'id:' + x.a;
+    const old = byRef[x.a] || byRef[x.b];
+    const id = old || num[key] || (num[key] = ++last);
+    if (!num[key]) num[key] = id;
+    if (x.n && !name[id]) name[id] = String(x.n).trim().slice(0, 60);
+    for (const k of [x.a, x.b]) if (k && !byRef[k]) byRef[k] = id;
+  }
+  const out = {}; for (const k of refs) if (byRef[k]) out[k] = [byRef[k], name[byRef[k]] || ''];
+  return out;
+}
+
 async function perfLoad(env, user, from, to) {
   const DB = env.DB;
   await ensurePerfTables(DB); await ensureDelhiveryTable(DB); await ensureServiceRequestCols(DB); await ensureCcNotes(DB); await ensureShopShipTable(DB);
@@ -3266,8 +3299,9 @@ async function perfLoad(env, user, from, to) {
     const key = [x.u, x.k, x.r, x.d].join('|'), ms = Date.parse(x.t.replace(' ', 'T') + 'Z');
     if (last[key] && ms - last[key] < 120000) x.no = 'repeat'; else last[key] = ms;
   }
-  const cases = await perfCases(DB, alias, from, to, all ? '' : me);
-  return { ok: true, from, to, today, me, admin: all, names, list, cases, work: (wk.results || []).map(w => perfWorkOut(w, today)), sizes: set.sizes, hours: set.hours, work_types: PERF_WORK, wait_types: PERF_WAIT };
+  const refs = [...new Set(list.filter(x => x.r && x.u !== 'customer' && x.u !== 'auto').map(x => x.r))];
+  const [cases, cust] = await Promise.all([perfCases(DB, alias, from, to, all ? '' : me), perfCustomers(DB, refs)]);
+  return { ok: true, from, to, today, me, admin: all, names, list, cases, cust, work: (wk.results || []).map(w => perfWorkOut(w, today)), sizes: set.sizes, hours: set.hours, work_types: PERF_WORK, wait_types: PERF_WAIT };
 }
 
 async function perfWorkAdd(env, user, b) {
