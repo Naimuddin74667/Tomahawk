@@ -13,13 +13,12 @@ try { if (localStorage.getItem('tm_theme') !== 'dark') document.documentElement.
 <link href="https://fonts.googleapis.com/css2?family=Syne:wght@700;800&family=DM+Sans:wght@400;500;600&display=swap" rel="stylesheet">
 
 <!--
-  Manage Users — admin-only page (moved out of the hub modal).
+  Manage Users — admin-only page. Redesigned 25-Dec-2026.
+  Only people with a login on SK's team site can get rights here. Nobody is added by hand:
+  a person shows here by themselves once they open the portal with their team login
+  (Worker: ssoLogin → teamLoginSeen). Worker actions: muList / muSave / muOff.
   No login of its own: reads the shared tm_session_v1 set by the hub.
-    · no session      → redirect to hub
-    · non-admin       → "Admin access only" screen
-    · admin           → page loads, then role is re-confirmed server-side
-  Worker actions used: validateSession, adminListUsers, adminCreateUser,
-  adminUpdateUser, adminResetPassword, authStatus, adminSetEnforcement, logout.
+  Other Worker actions: validateSession, authStatus, adminSetEnforcement, logout.
 -->
 <style>
 :root {
@@ -168,129 +167,6 @@ a { color: inherit; text-decoration: none; }
 .section-head .count { font-size: 12px; color: var(--text-muted); font-weight: 500; }
 
 
-/* Page panel (was the modal box on the hub) */
-.admin-panel {
-  background: var(--bg-surface);
-  border: 1px solid var(--border-default);
-  border-radius: var(--radius-lg);
-  padding: 24px;
-}
-
-/* — User-management styles (copied from hub modal) — */
-.admin-modal-backdrop {
-  position: fixed; inset: 0; z-index: 400;
-  background: rgba(0,0,0,.55);
-  display: flex; align-items: flex-start; justify-content: center;
-  padding: 60px 20px; overflow-y: auto;
-}
-.admin-modal-backdrop[hidden] { display: none; }
-.admin-modal {
-  width: 100%; max-width: 640px;
-  background: var(--bg-surface);
-  border: 1px solid var(--border-default);
-  border-radius: var(--radius-lg);
-  padding: 24px;
-}
-.admin-modal-header {
-  display: flex; align-items: center; justify-content: space-between;
-  margin-bottom: 18px;
-}
-.admin-modal-title { font-family: var(--font-display); font-weight: 700; font-size: 15px; }
-.admin-modal-close {
-  width: 28px; height: 28px; border-radius: 50%;
-  background: var(--bg-raised); border: 1px solid var(--border-default);
-  color: var(--text-muted); cursor: pointer; font-size: 14px;
-}
-
-.admin-section { margin-bottom: 22px; }
-.admin-section-label {
-  font-size: 10px; letter-spacing: .12em; text-transform: uppercase;
-  color: var(--text-muted); font-weight: 600; margin-bottom: 10px;
-}
-
-.admin-user-row {
-  display: grid; grid-template-columns: 1.4fr 1.6fr .8fr; gap: 8px;
-  align-items: center; padding: 9px 0;
-  border-bottom: 1px solid var(--border-subtle); font-size: 12px;
-}
-.admin-user-row.header-row { color: var(--text-faint); font-size: 10px; text-transform: uppercase; letter-spacing: .07em; padding-bottom: 6px; }
-.admin-user-name { color: var(--text-primary); font-weight: 600; }
-.admin-user-inactive { opacity: .45; }
-/* Rows are clickable — whole row opens the Edit popup */
-.admin-user-row.clickable { cursor: pointer; border-radius: var(--radius-sm); padding-left: 8px; padding-right: 8px; margin: 0 -8px; }
-.admin-user-row.clickable:hover { background: var(--bg-raised); }
-.admin-user-sub { color: var(--text-faint); font-weight: 400; font-size: 11px; }
-.admin-user-email { color: var(--text-secondary); word-break: break-all; }
-.admin-user-email.empty { color: var(--text-faint); }
-.admin-role-pill { display: inline-block; font-size: 10.5px; font-weight: 600; padding: 3px 9px; border-radius: 999px; background: var(--accent-dim); color: var(--accent); border: 1px solid var(--accent-border); }
-.admin-inactive-tag { font-size: 9.5px; font-weight: 700; text-transform: uppercase; letter-spacing: .05em; color: #f87171; margin-left: 6px; }
-/* Popup: status + reset row */
-.edit-divider { border-top: 1px solid var(--border-subtle); margin: 16px 0 12px; }
-.edit-row-actions { display: flex; gap: 8px; flex-wrap: wrap; }
-.admin-select, .admin-mini-input {
-  width: 100%; background: var(--bg-raised); border: 1px solid var(--border-default);
-  border-radius: var(--radius-sm); padding: 5px 8px; font-size: 11.5px; color: var(--text-primary);
-  font-family: var(--font-body);
-}
-.admin-row-actions { display: flex; gap: 5px; }
-.admin-mini-btn {
-  background: var(--bg-raised); border: 1px solid var(--border-default);
-  color: var(--text-secondary); border-radius: var(--radius-sm);
-  padding: 5px 8px; font-size: 10.5px; cursor: pointer; white-space: nowrap;
-}
-.admin-mini-btn:hover { border-color: var(--accent); color: var(--accent); }
-.admin-mini-btn.danger:hover { border-color: #f87171; color: #f87171; }
-
-.admin-add-form {
-  display: grid; grid-template-columns: 1.1fr 1fr 1.3fr 140px 90px; gap: 8px;
-  margin-top: 12px;
-}
-
-.admin-app-checklist {
-  display: none;
-  margin-top: 10px;
-  background: var(--bg-raised); border: 1px solid var(--border-default);
-  border-radius: var(--radius-md); padding: 12px 14px;
-  grid-template-columns: repeat(2, 1fr); gap: 6px 16px;
-}
-.admin-app-checklist.show { display: grid; }
-.admin-app-checklist label {
-  display: flex; align-items: center; gap: 7px;
-  font-size: 11.5px; color: var(--text-secondary); cursor: pointer;
-}
-.admin-app-checklist input[type="checkbox"] { accent-color: var(--accent); width: 14px; height: 14px; flex-shrink: 0; }
-
-.admin-enforce-box {
-  background: var(--bg-raised); border: 1px solid var(--border-default);
-  border-radius: var(--radius-md); padding: 14px 16px;
-  display: flex; align-items: center; justify-content: space-between; gap: 12px;
-}
-.admin-enforce-text { font-size: 11.5px; color: var(--text-secondary); line-height: 1.5; }
-.admin-enforce-text b { color: var(--text-primary); }
-
-/* ── MOBILE: admin modal ── */
-@media (max-width: 640px) {
-  .admin-modal-backdrop { padding: 16px; }
-  .admin-modal { padding: 18px; }
-  .admin-user-row { grid-template-columns: 1fr; gap: 4px; padding: 12px 8px; }
-  .admin-user-row.header-row { display: none; }
-  .admin-add-form { grid-template-columns: 1fr; }
-  .admin-enforce-box { flex-direction: column; align-items: flex-start; }
-}
-
-/* Button used by the enforcement toggle (copied from hub auth styles) */
-.auth-btn {
-  width: 100%; padding: 11px; border-radius: var(--radius-sm);
-  background: var(--accent); color: #111; border: none;
-  font-family: var(--font-body); font-weight: 700; font-size: 13px;
-  cursor: pointer; margin-top: 6px; transition: opacity .12s;
-}
-.auth-btn:hover { opacity: .88; }
-.auth-btn.secondary {
-  background: var(--bg-raised); color: var(--text-primary);
-  border: 1px solid var(--border-default);
-}
-
 .auth-gate { max-width: 380px; margin: 90px auto; background: var(--bg-surface); border: 1px solid var(--border-subtle); border-radius: var(--radius-lg); padding: 28px; text-align: center; }
 .auth-gate h2 { font-size: 17px; margin-bottom: 6px; }
 .auth-gate p { font-size: 13px; color: var(--text-muted); margin-bottom: 18px; }
@@ -298,14 +174,6 @@ a { color: inherit; text-decoration: none; }
 .denied strong { color: var(--text-primary); display: block; font-size: 16px; margin-bottom: 6px; }
 .hidden { display: none !important; }
 
-/* Edit-user popup */
-.edit-user-modal { max-width: 420px; }
-.edit-field { margin-bottom: 12px; }
-.edit-field label { display: block; font-size: 10.5px; color: var(--text-muted); font-weight: 600; margin-bottom: 5px; letter-spacing: .03em; }
-.edit-field .admin-mini-input { padding: 8px 10px; font-size: 13px; }
-.edit-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 18px; }
-.edit-actions .admin-mini-btn { padding: 7px 16px; font-size: 12px; }
-@media (max-width: 640px) { .admin-panel { padding: 18px; } }
 </style>
 
 <!-- Skeleton loader (shared pattern, Oct 2026): grey shimmer placeholders
@@ -589,6 +457,63 @@ html .site-header { background: var(--tmh-bg); }
 
 }
 </style>
+<!-- Manage Users page (25-Dec-2026): full width, phone / tablet / PC -->
+<style id="mu2">
+.mu{padding:22px 36px 60px;width:100%}
+.mu-top{display:flex;align-items:flex-start;justify-content:space-between;gap:16px;flex-wrap:wrap;margin-bottom:16px}
+.mu h1{font-size:22px;font-weight:800;display:flex;align-items:center;gap:10px}
+.mu h1:before{content:"";width:6px;height:22px;background:var(--hero);transform:skewX(-18deg);border-radius:1px}
+.mu-sub{color:var(--text-secondary);font-size:14px;margin-top:4px}
+.b{height:44px;padding:0 18px;border-radius:10px;border:1px solid var(--border-default);background:var(--bg-surface);color:var(--text-primary);font-size:14px;font-weight:600;cursor:pointer;white-space:nowrap}
+.b:hover{background:var(--bg-raised)}
+.b.main{background:var(--hero);border-color:var(--hero);color:#181818}.b.main:hover{background:#E89C00}
+.b.red{color:var(--c-red);border-color:var(--c-red)}
+.b.sm{height:38px;padding:0 14px;font-size:13px}
+.rule{display:flex;gap:12px;align-items:center;background:var(--bg-surface);border:1px solid var(--border-subtle);border-left:4px solid var(--hero);border-radius:12px;padding:12px 16px;font-size:14px;line-height:1.5;margin-bottom:16px}
+.bar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:12px}
+.tab{height:40px;padding:0 14px;border-radius:999px;border:1px solid var(--border-default);background:var(--bg-surface);color:var(--text-secondary);font-size:13px;font-weight:600;cursor:pointer}
+.tab.on{background:var(--coal);color:var(--on-coal,#fff);border-color:var(--coal)}
+.tab b{margin-left:6px}
+.bar input{margin-left:auto;height:40px;width:280px;max-width:100%;padding:0 14px;border:1px solid var(--border-default);font-size:14px}
+.list{background:var(--bg-surface);border:1px solid var(--border-subtle);border-radius:12px;box-shadow:var(--cr-shadow);overflow:hidden}
+.r{display:grid;grid-template-columns:minmax(200px,1.3fr) 170px 150px minmax(200px,2fr) 130px;gap:16px;align-items:center;padding:13px 18px;border-top:1px solid var(--border-subtle);font-size:14px}
+.r:first-child{border-top:0}
+.r.h{font-size:12px;font-weight:600;color:var(--text-secondary);padding:10px 18px;background:var(--bg-raised)}
+.who{display:flex;gap:12px;align-items:center;min-width:0}
+.av{width:38px;height:38px;border-radius:50%;background:var(--hero-soft);color:var(--hero-deep);font-weight:800;font-size:13px;display:flex;align-items:center;justify-content:center;flex-shrink:0}
+.who b{display:block;font-weight:700}.who small,.q{color:var(--text-secondary);font-size:12.5px}
+.p{display:inline-block;padding:4px 11px;border-radius:999px;font-size:12.5px;font-weight:600;white-space:nowrap;background:var(--bg-raised);color:var(--text-secondary)}
+.p.ok{background:var(--ok-soft);color:var(--c-green)}.p.y{background:var(--hero-soft);color:var(--hero-deep)}.p.bad{background:var(--bad-soft);color:var(--c-red)}.p.w{background:var(--warn-soft);color:var(--warn)}
+.r .b{justify-self:end}
+.empty{padding:28px;text-align:center;color:var(--text-secondary);font-size:14px}
+details.adv{margin-top:18px;background:var(--bg-surface);border:1px solid var(--border-subtle);border-radius:12px;padding:14px 18px;font-size:14px}
+details.adv summary{cursor:pointer;font-weight:600}
+details.adv div{display:flex;gap:16px;align-items:center;justify-content:space-between;margin-top:12px;color:var(--text-secondary);line-height:1.5}
+.shade{position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:400;display:flex;justify-content:flex-end}
+.shade[hidden]{display:none}
+.dr{width:520px;max-width:100%;height:100%;background:var(--bg-surface);display:flex;flex-direction:column}
+.dh{display:flex;align-items:center;gap:12px;padding:18px 22px;border-bottom:1px solid var(--border-subtle)}
+.dh .who{flex:1}.dh b{font-size:16px}
+.db{flex:1;overflow:auto;padding:18px 22px}
+.df{display:flex;gap:10px;padding:14px 22px;border-top:1px solid var(--border-subtle)}
+.df .main{flex:1}
+.lb{font-size:13px;font-weight:700;margin:0 0 8px}
+.lb:not(:first-child){margin-top:20px}
+.opt{display:flex;gap:12px;align-items:flex-start;border:1px solid var(--border-default);border-radius:10px;padding:11px 14px;margin-bottom:8px;cursor:pointer;font-size:14px}
+.opt:has(input:checked){border-color:var(--hero);background:var(--hero-soft)}
+.opt input{margin-top:3px;width:16px;height:16px}.opt b{display:block}
+.opt small{color:var(--text-secondary);font-size:12.5px;line-height:1.4}
+.apps{display:grid;grid-template-columns:1fr 1fr;gap:2px 14px;margin:4px 0 10px;padding:10px 14px;border:1px solid var(--border-default);border-radius:10px}
+.apps label{display:flex;gap:9px;align-items:center;font-size:13.5px;min-height:36px;cursor:pointer}.apps input{width:16px;height:16px;flex-shrink:0}
+.db .t{width:100%;height:44px;border:1px solid var(--border-default);padding:0 14px;font-size:14px}
+.toast{position:fixed;left:50%;bottom:28px;transform:translateX(-50%);background:var(--coal);color:var(--on-coal,#fff);padding:12px 20px;border-radius:10px;font-size:14px;font-weight:600;z-index:500}
+.toast[hidden]{display:none}
+@media(max-width:1000px){.mu{padding:18px 20px 50px}.r{grid-template-columns:1fr auto;gap:10px 14px}.r.h{display:none}.r .c-apps{grid-column:1/-1;order:5}.r .c-login{justify-self:end}.r .c-role{justify-self:start}.r .b{order:4}}
+@media(max-width:640px){.mu{padding:16px 14px 40px}.bar input{width:100%;margin:0}.bar{display:grid;grid-template-columns:1fr 1fr}.bar input{grid-column:1/-1}.r{padding:14px}.dr{width:100%}.apps{grid-template-columns:1fr}
+details.adv div{flex-direction:column;align-items:flex-start}.mu-top{flex-wrap:nowrap}}
+.r .b:disabled,.df .b:disabled{opacity:.55;cursor:default}
+</style>
+
 </head>
 <body>
 
@@ -631,83 +556,20 @@ html .site-header { background: var(--tmh-bg); }
   </div>
 </header>
 
-<main class="page">
-  <div class="page-title">Manage Users</div>
-  <div class="page-sub">Accounts, roles, app access and auth enforcement</div>
-  <div class="admin-panel">
-    <div class="admin-section">
-      <div class="section-head-row">
-        <div class="admin-section-label">Team members</div>
-        <button class="admin-mini-btn" id="refresh-btn" title="Reload users">↻ Refresh</button>
-      </div>
-      <div class="admin-user-row header-row">
-        <span>Name</span><span>Email</span><span>Role</span>
-      </div>
-      <div id="admin-user-list"><!-- rows injected by JS --></div>
-
-
-      <div class="admin-add-form">
-        <input class="admin-mini-input" id="new-user-username" placeholder="username">
-        <input class="admin-mini-input" id="new-user-password" placeholder="temp password">
-        <input class="admin-mini-input" id="new-user-email" placeholder="email (optional)" type="email">
-        <select class="admin-select" id="new-user-role">
-          <option value="viewer">Viewer</option>
-          <option value="picker_packer">Picker & Packer</option>
-          <option value="manager">Manager</option>
-          <option value="admin">Admin</option>
-          <option value="custom">Custom&#8230;</option>
-        </select>
-        <button class="admin-mini-btn" id="new-user-add-btn" style="background:var(--accent);color:#111;border-color:var(--accent);">Add</button>
-      </div>
-      <div class="admin-app-checklist" id="new-user-app-checklist"><!-- checkboxes injected by JS --></div>
-    </div>
-
-    <div class="admin-section">
-      <div class="admin-section-label">Enforcement</div>
-      <div class="admin-enforce-box">
-        <div class="admin-enforce-text">
-          <b>Auth enforcement is currently <span id="enforce-status">checking…</span></b><br>
-          While off, apps still work without login (safe during rollout). Turn on only after every app sends a session token.
-        </div>
-        <button class="auth-btn secondary" id="enforce-toggle-btn" style="width:auto;margin-top:0;white-space:nowrap;">Toggle</button>
-      </div>
-    </div>
-  </div>
+<main class="mu">
+  <div class="mu-top"><div><h1>Manage Users</h1><div class="mu-sub">Choose what each team member can do in the Operations Portal</div></div>
+  <button class="b" id="refresh-btn">Refresh</button></div>
+  <div class="rule"><span><b>New person?</b> SK makes their login on the team site and links it to this portal. They open the portal once, and then show here under <b>Needs rights</b>. Names, usernames and passwords are changed on the team site only.</span></div>
+  <div class="bar"><span id="tabs" style="display:contents"></span><input id="q" placeholder="Search name or username" autocomplete="off"></div>
+  <div class="list" id="list"></div>
+  <details class="adv"><summary>Advanced: login check for all apps</summary><div><span>Auth enforcement is <b id="enforce-status">&hellip;</b>. Turn it on only after every app is tested, or the team can be locked out.</span><button class="b" id="enforce-toggle-btn" disabled>&hellip;</button></div></details>
 </main>
 </div>
 
-<!-- Edit user popup — opened by a row's "Edit" button (was an inline box
-     under the user list). Same field IDs as before, so the save logic is unchanged. -->
-<div class="admin-modal-backdrop" id="edit-user-modal" hidden>
-  <div class="admin-modal edit-user-modal">
-    <div class="admin-modal-header">
-      <div class="admin-modal-title">Edit user <span id="edit-user-modal-sub" style="color:var(--text-muted);font-weight:500;font-family:var(--font-body);font-size:12px;"></span></div>
-      <button class="admin-modal-close" id="edit-user-modal-close" title="Close">✕</button>
-    </div>
-    <div class="edit-field"><label for="edit-user-display-name">Display name</label>
-      <input class="admin-mini-input" id="edit-user-display-name" placeholder="display name"></div>
-    <div class="edit-field"><label for="edit-user-username">Username</label>
-      <input class="admin-mini-input" id="edit-user-username" placeholder="username"></div>
-    <div class="edit-field"><label for="edit-user-email">Email</label>
-      <input class="admin-mini-input" id="edit-user-email" placeholder="email" type="email"></div>
-    <div class="edit-field"><label for="edit-user-phone">Phone (rings when they press Call)</label>
-      <input class="admin-mini-input" id="edit-user-phone" placeholder="10-digit mobile (optional)" type="tel" inputmode="numeric" maxlength="14"></div>
-    <div class="edit-field"><label for="edit-user-role">Role</label>
-      <select class="admin-select" id="edit-user-role" style="padding:8px 10px;font-size:13px;"></select></div>
-    <!-- Only shown when Role = Custom -->
-    <div class="admin-app-checklist" id="edit-user-app-checklist"></div>
-
-    <div class="edit-divider"></div>
-    <div class="edit-row-actions">
-      <button class="admin-mini-btn" id="edit-user-toggle-active">Deactivate user</button>
-      <button class="admin-mini-btn" id="edit-user-reset-pw">Reset password</button>
-    </div>
-    <div class="edit-actions">
-      <button class="admin-mini-btn" id="edit-user-details-cancel">Cancel</button>
-      <button class="admin-mini-btn" id="edit-user-details-save" style="background:var(--accent);color:#111;border-color:var(--accent);">Save</button>
-    </div>
-  </div>
-</div>
+<!-- Rights panel: opens from the right, full screen on phones -->
+<div class="shade" id="shade" hidden><section class="dr" role="dialog" aria-modal="true" aria-label="Rights">
+  <div class="dh" id="dh"></div><div class="db" id="db"></div><div class="df" id="df"></div></section></div>
+<div class="toast" id="toast" role="status" hidden></div>
 
 <script>
 (function () {
@@ -716,11 +578,14 @@ html .site-header { background: var(--tmh-bg); }
   const THEME_KEY = 'tm_theme';
 
   const ROLE_LABELS = {
-    admin: 'Admin', manager: 'Manager', viewer: 'Viewer', picker_packer: 'Picker & Packer', custom: 'Custom'
+    admin: 'Admin', manager: 'Manager', viewer: 'Viewer', picker_packer: 'Picker & Packer', custom: 'Chosen apps'
+  };
+  const ROLE_HELP = {
+    admin: 'Everything, and can manage users', manager: 'Can use and edit all apps', viewer: 'Can look, cannot change anything',
+    picker_packer: 'Phone scanning app only', custom: 'Can edit, but sees only the apps you tick'
   };
 
-  // Master list of apps for the "Custom" role's app allow-list checkboxes
-  // and for filtering which cards a restricted user sees on this hub.
+  // Apps that can be ticked for "Chosen apps" (keep in step with APP_LIST on the hub).
   const APP_LIST = [
     { slug: 'Order-Processing', name: 'Order Processing' },
     { slug: 'Inward-Label-Generator', name: 'Inward Label Generator' },
@@ -730,6 +595,7 @@ html .site-header { background: var(--tmh-bg); }
     { slug: 'FBA-Returns', name: 'FBA Returns' },
     { slug: 'Stock-Alert', name: 'Stock Alert' },
     { slug: 'G4-Stock', name: 'G4 Stock' },
+    { slug: 'Listing-Control', name: 'Listing Control' },
     { slug: 'Inventory-Bot', name: 'Chatbot' },
     { slug: 'Scanner', name: 'Scanner Dashboard' },
     { slug: 'System-Health', name: 'System Health' },
@@ -737,7 +603,6 @@ html .site-header { background: var(--tmh-bg); }
     { slug: 'Dashboard', name: 'Shipment Dashboard' },
     { slug: 'Customer-Care', name: 'Customer Care' }
   ];
-
 
   function getSession() { try { return JSON.parse(localStorage.getItem(SESSION_KEY) || 'null'); } catch (e) { return null; } }
   function setSession(s) { localStorage.setItem(SESSION_KEY, JSON.stringify(s)); }
@@ -757,212 +622,141 @@ html .site-header { background: var(--tmh-bg); }
     return res.json();
   }
 
-  const gate = document.getElementById('gate');
-  const denied = document.getElementById('denied');
-  const app = document.getElementById('app');
+  const $ = id => document.getElementById(id);
+  const gate = $('gate'), denied = $('denied'), app = $('app');
+  const esc = v => String(v == null ? '' : v).replace(/[&<>"']/g, c => '&#' + c.charCodeAt(0) + ';');
+  const appName = slug => (APP_LIST.find(a => a.slug === slug) || { name: slug }).name;
 
-  /* — User management (moved as-is from the hub modal) — */
-  const userListEl       = document.getElementById('admin-user-list');
-  const enforceStatusEl  = document.getElementById('enforce-status');
-  const enforceToggleBtn = document.getElementById('enforce-toggle-btn');
-  let enforceCurrentlyOn = false;
+  let users = [], tab = 'all', query = '', cur = null, loadNo = 0;
 
-  function roleOptionsHtml(current) {
-    return Object.keys(ROLE_LABELS).map(r =>
-      `<option value="${r}" ${r === current ? 'selected' : ''}>${ROLE_LABELS[r]}</option>`
-    ).join('');
+  const TABS = {
+    all:  ['Everyone', () => true],
+    has:  ['Has rights', u => u.login && u.role && !u.off],
+    need: ['Needs rights', u => u.login && (!u.role || u.off)],
+    lock: ['Locked', u => !u.login]
+  };
+  function lockReason(u) {
+    return u.system ? 'System login, not a person. Leave it on.' : 'SK must add a team site login first.';
+  }
+  function appsText(u) {
+    if (u.system) return lockReason(u);
+    if (u.off) return 'Cannot open the portal';
+    if (!u.role) return 'Cannot open the portal yet';
+    if (u.role === 'custom') return u.apps.map(appName).join(', ');
+    return u.role === 'picker_packer' ? 'Phone scanning app' : 'All apps';
+  }
+  const who = u => `<div class="who"><span class="av">${esc(u.n.slice(0, 2).toUpperCase())}</span><span><b>${esc(u.n)}</b><small>@${esc(u.u)}</small></span></div>`;
+
+  function toast(text) {
+    $('toast').textContent = text; $('toast').hidden = false;
+    clearTimeout(toast.t); toast.t = setTimeout(() => { $('toast').hidden = true; }, 3500);
   }
 
-  // Renders the two-column app checkbox grid used both for "add new user"
-  // and for editing an existing user's app allow-list. checkedSlugs is an
-  // array (possibly empty) of slugs that should start checked.
-  function appChecklistHtml(idPrefix, checkedSlugs) {
-    checkedSlugs = checkedSlugs || [];
-    return APP_LIST.map(app =>
-      `<label><input type="checkbox" data-app-checkbox="${idPrefix}" value="${app.slug}" ${checkedSlugs.indexOf(app.slug) !== -1 ? 'checked' : ''}> ${app.name}</label>`
-    ).join('');
-  }
-  function getCheckedApps(idPrefix) {
-    return Array.from(document.querySelectorAll(`[data-app-checkbox="${idPrefix}"]:checked`)).map(cb => cb.value);
-  }
-
-  // ── New user: role select reveals the app checklist only for "Custom" ──
-  const newUserRoleSel = document.getElementById('new-user-role');
-  const newUserChecklist = document.getElementById('new-user-app-checklist');
-  newUserRoleSel.addEventListener('change', function () {
-    if (this.value === 'custom') {
-      newUserChecklist.innerHTML = appChecklistHtml('new', []);
-      newUserChecklist.className = 'admin-app-checklist show';
-    } else {
-      newUserChecklist.className = 'admin-app-checklist';
-      newUserChecklist.innerHTML = '';
-    }
-  });
-
-  // ── Edit-user popup ──
-  // One popup handles everything for an existing user: name, username,
-  // email, role (+ app checklist when Custom), activate/deactivate and
-  // password reset. Clicking any row in the list opens it.
-  const editModal      = document.getElementById('edit-user-modal');
-  const editRoleSel    = document.getElementById('edit-user-role');
-  const editAppsBox    = document.getElementById('edit-user-app-checklist');
-  const editActiveBtn  = document.getElementById('edit-user-toggle-active');
-  let editingUser = null; // the full user object from adminListUsers
-
-  function renderEditApps() {
-    if (editRoleSel.value === 'custom') {
-      editAppsBox.innerHTML = appChecklistHtml('edit', (editingUser && editingUser.allowedApps) || []);
-      editAppsBox.className = 'admin-app-checklist show';
-    } else {
-      editAppsBox.className = 'admin-app-checklist';
-      editAppsBox.innerHTML = '';
-    }
-  }
-  editRoleSel.addEventListener('change', renderEditApps);
-
-  function openEditUser(u) {
-    editingUser = u;
-    document.getElementById('edit-user-modal-sub').textContent = '@' + u.username;
-    document.getElementById('edit-user-display-name').value = u.display_name || '';
-    document.getElementById('edit-user-username').value = u.username || '';
-    document.getElementById('edit-user-email').value = u.email || '';
-    document.getElementById('edit-user-phone').value = u.phone || '';
-    editRoleSel.innerHTML = roleOptionsHtml(u.displayRole || u.role);
-    renderEditApps();
-    editActiveBtn.textContent = u.active ? 'Deactivate user' : 'Activate user';
-    editActiveBtn.className = 'admin-mini-btn' + (u.active ? ' danger' : '');
-    editModal.hidden = false;
-    document.getElementById('edit-user-display-name').focus();
-  }
-  function closeEditUser() {
-    editingUser = null;
-    editModal.hidden = true;
-  }
-  document.getElementById('edit-user-details-cancel').addEventListener('click', closeEditUser);
-  document.getElementById('edit-user-modal-close').addEventListener('click', closeEditUser);
-  editModal.addEventListener('click', function (e) { if (e.target === editModal) closeEditUser(); });
-  document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && !editModal.hidden) closeEditUser(); });
-
-  document.getElementById('edit-user-details-save').addEventListener('click', async function () {
-    if (!editingUser) return;
-    const display_name = document.getElementById('edit-user-display-name').value.trim();
-    const username = document.getElementById('edit-user-username').value.trim();
-    const email = document.getElementById('edit-user-email').value.trim();
-    const phone = document.getElementById('edit-user-phone').value.trim();
-    const role = editRoleSel.value;
-    if (!username) { alert('Username cannot be empty'); return; }
-    const body = { id: editingUser.id, display_name, username, email, phone, role };
-    if (role === 'custom') {
-      body.allowed_apps = getCheckedApps('edit');
-      if (!body.allowed_apps.length) { alert('Pick at least one app for a Custom user'); return; }
-    }
-    const res = await api('adminUpdateUser', { method: 'POST', body });
-    if (!res.ok) { alert(res.error || 'Failed to save'); return; }
-    closeEditUser();
-    loadUsers();
-  });
-
-  editActiveBtn.addEventListener('click', async function () {
-    if (!editingUser) return;
-    const goingActive = !editingUser.active;
-    if (!goingActive && !confirm('Deactivate @' + editingUser.username + '? They will be logged out immediately.')) return;
-    const res = await api('adminUpdateUser', { method: 'POST', body: { id: editingUser.id, active: goingActive } });
-    if (!res.ok) { alert(res.error || 'Failed'); return; }
-    closeEditUser();
-    loadUsers();
-  });
-
-  document.getElementById('edit-user-reset-pw').addEventListener('click', async function () {
-    if (!editingUser) return;
-    const pw = prompt('New temporary password for @' + editingUser.username + ':');
-    if (!pw) return;
-    const res = await api('adminResetPassword', { method: 'POST', body: { id: editingUser.id, newPassword: pw } });
-    alert(res.ok ? 'Password reset. They\u2019ll need to log in again.' : (res.error || 'Failed'));
-  });
-
-  function escapeHtml(v) {
-    return String(v == null ? '' : v).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-  }
-
-  // List shows only Name (@username below), Email, Role. Click a row to edit.
   async function loadUsers() {
-    userListEl.innerHTML = skList(5);
-    const res = await api('adminListUsers', { method: 'POST', body: {} });
-    if (!res.ok) { userListEl.innerHTML = '<div style="color:#f87171;font-size:11px;">' + escapeHtml(res.error || 'Failed to load users') + '</div>'; return; }
-    userListEl.innerHTML = '';
-    (res.users || []).forEach(u => {
-      const row = document.createElement('div');
-      row.className = 'admin-user-row clickable' + (u.active ? '' : ' admin-user-inactive');
-      row.title = 'Click to edit';
-      const displayRole = u.displayRole || u.role;
-      row.innerHTML = `
-        <span class="admin-user-name">${escapeHtml(u.display_name || u.username)}${u.active ? '' : '<span class="admin-inactive-tag">Inactive</span>'}<br><span class="admin-user-sub">@${escapeHtml(u.username)}</span></span>
-        <span class="admin-user-email ${u.email ? '' : 'empty'}">${u.email ? escapeHtml(u.email) : '—'}${u.phone ? '<br>📞 ' + escapeHtml(u.phone) : ''}</span>
-        <span><span class="admin-role-pill">${escapeHtml(ROLE_LABELS[displayRole] || displayRole)}</span></span>
-      `;
-      row.addEventListener('click', function () { openEditUser(u); });
-      userListEl.appendChild(row);
-    });
+    const no = ++loadNo;
+    $('list').innerHTML = '<div style="padding:4px 18px">' + skList(6) + '</div>';
+    let res;
+    try { res = await api('muList', { method: 'POST', body: {} }); }
+    catch (e) { res = { ok: false, error: 'Could not reach the server. Press Refresh.' }; }
+    if (no !== loadNo) return;
+    if (!res.ok) { $('list').innerHTML = '<div class="empty">' + esc(res.error || 'Could not load users') + '</div>'; return; }
+    users = res.users;
+    const rank = u => !u.login ? 2 : (u.role && !u.off) ? 1 : 0;   // people waiting for rights come first
+    users.sort((a, b) => rank(a) - rank(b) || a.n.localeCompare(b.n));
+    draw();
   }
 
-  document.getElementById('new-user-add-btn').addEventListener('click', async function () {
-    const username = document.getElementById('new-user-username').value.trim();
-    const password = document.getElementById('new-user-password').value;
-    const email = document.getElementById('new-user-email').value.trim();
-    const role = newUserRoleSel.value;
-    if (!username || !password) { alert('Username and temp password required'); return; }
-    const body = { username, password, role };
-    if (email) body.email = email;
-    if (role === 'custom') {
-      const apps = getCheckedApps('new');
-      if (!apps.length) { alert('Pick at least one app for a Custom user'); return; }
-      body.allowed_apps = apps;
+  function draw() {
+    $('tabs').innerHTML = Object.keys(TABS).map(k =>
+      `<button class="tab ${k === tab ? 'on' : ''}" data-tab="${k}">${TABS[k][0]}<b>${users.filter(TABS[k][1]).length}</b></button>`).join('');
+    const q = query.toLowerCase();
+    const shown = users.filter(TABS[tab][1]).filter(u => (u.n + ' ' + u.u).toLowerCase().includes(q));
+    $('list').innerHTML = '<div class="r h"><span>Person</span><span>Team site login</span><span>Portal rights</span><span>Apps</span><span></span></div>' +
+      (shown.map(u => {
+        const i = users.indexOf(u), fresh = u.login && (!u.role || u.off);
+        return `<div class="r">${who(u)}
+          <span class="c-login"><span class="p ${u.login ? 'ok' : 'bad'}">${u.login ? 'Has team login' : 'No team login'}</span></span>
+          <span class="c-role"><span class="p ${u.off || !u.role ? 'w' : 'y'}">${u.off ? 'Switched off' : u.role ? ROLE_LABELS[u.role] : 'None yet'}</span></span>
+          <span class="q c-apps">${esc(appsText(u))}</span>
+          <button class="b sm ${fresh ? 'main' : ''}" data-open="${i}">${!u.login ? 'View' : fresh ? 'Give rights' : 'Edit rights'}</button></div>`;
+      }).join('') || '<div class="empty">Nobody here.</div>');
+  }
+
+  function openPanel(u) {
+    cur = u;
+    $('dh').innerHTML = who(u) + '<button class="b sm" data-close>Close</button>';
+    const offBtn = u.role && !u.off && !u.me && !u.system ? '<button class="b red" data-off>Switch off</button>' : '';
+    if (!u.login) {
+      $('db').innerHTML = `<div class="rule"><span><b>Rights are locked.</b> ${esc(lockReason(u))}</span></div>
+        <p class="lb">Saved rights</p><p class="q">${u.off ? 'Switched off' : u.role ? esc(ROLE_LABELS[u.role] + ': ' + appsText(u)) : 'None'}</p>`;
+      $('df').innerHTML = offBtn;
+      $('df').style.display = offBtn ? '' : 'none';
+    } else {
+      $('db').innerHTML = '<p class="lb">Rights in the portal</p>' + Object.keys(ROLE_LABELS).map(k =>
+        `<label class="opt"><input type="radio" name="role" value="${k}" ${u.role === k ? 'checked' : ''} ${u.me ? 'disabled' : ''}><span><b>${ROLE_LABELS[k]}</b><small>${ROLE_HELP[k]}</small></span></label>` +
+        (k === 'custom' ? `<div class="apps" id="apps" style="${u.role === 'custom' ? '' : 'display:none'}">` + APP_LIST.map(a =>
+          `<label><input type="checkbox" value="${a.slug}" ${u.apps.includes(a.slug) ? 'checked' : ''}>${a.name}</label>`).join('') + '</div>' : '')).join('') +
+        (u.me ? '<p class="q">You cannot change your own rights.</p>' : '') +
+        `<p class="lb">Mobile for Call customer (optional)</p><input class="t" id="phone" type="tel" inputmode="numeric" maxlength="14" placeholder="10-digit mobile. This phone rings first." value="${esc(u.phone)}">`;
+      $('df').innerHTML = '<button class="b main" data-save>Save</button>' + offBtn;
+      $('df').style.display = '';
     }
-    const res = await api('adminCreateUser', { method: 'POST', body });
-    if (!res.ok) { alert(res.error || 'Failed to create user'); return; }
-    if (email && res.emailSent === false) {
-      alert('User created, but the welcome email could not be sent (' + (res.emailNote || 'unknown error') + ').');
-    }
-    document.getElementById('new-user-username').value = '';
-    document.getElementById('new-user-password').value = '';
-    document.getElementById('new-user-email').value = '';
-    newUserRoleSel.value = 'viewer';
-    newUserChecklist.className = 'admin-app-checklist';
-    newUserChecklist.innerHTML = '';
-    loadUsers();
+    $('shade').hidden = false;
+  }
+  function closePanel() { $('shade').hidden = true; cur = null; }
+
+  async function send(btn, action, body, done) {
+    btn.disabled = true;
+    let res;
+    try { res = await api(action, { method: 'POST', body }); }
+    catch (e) { res = { ok: false, error: 'Could not reach the server. Try again.' }; }
+    btn.disabled = false;
+    if (!res.ok) { toast(res.error || 'Could not save'); return; }
+    closePanel(); toast(done); loadUsers();
+  }
+  function save(btn) {
+    const u = cur, picked = document.querySelector('[name=role]:checked');
+    if (!picked) { toast('Choose the rights first'); return; }
+    const apps = Array.from(document.querySelectorAll('#apps input:checked')).map(i => i.value);
+    if (picked.value === 'custom' && !apps.length) { toast('Tick at least one app'); return; }
+    const body = { id: u.id, role: picked.value, apps, phone: $('phone').value.trim() };
+    send(btn, 'muSave', body, 'Saved for ' + u.n);
+  }
+
+  $('q').addEventListener('input', e => { query = e.target.value; draw(); });
+  $('tabs').addEventListener('click', e => { const b = e.target.closest('[data-tab]'); if (b) { tab = b.dataset.tab; draw(); } });
+  $('list').addEventListener('click', e => { const b = e.target.closest('[data-open]'); if (b) openPanel(users[b.dataset.open]); });
+  $('shade').addEventListener('change', e => { if (e.target.name === 'role') $('apps').style.display = e.target.value === 'custom' ? '' : 'none'; });
+  $('shade').addEventListener('click', e => {
+    if (e.target === $('shade') || e.target.closest('[data-close]')) { closePanel(); return; }
+    const b = e.target.closest('button'); if (!b || !cur) return;
+    if ('save' in b.dataset) save(b);
+    else if ('off' in b.dataset && confirm('Switch off portal access for ' + cur.n + '? They are logged out at once.')) send(b, 'muOff', { id: cur.id }, cur.n + ' is switched off');
   });
+  document.addEventListener('keydown', e => { if (e.key === 'Escape') closePanel(); });
 
+  // Auth enforcement (same Worker actions as before)
+  let enforceOn = false;
   async function loadEnforceStatus() {
-    const res = await api('authStatus');
-    enforceCurrentlyOn = !!(res.ok && res.enforced);
-    enforceStatusEl.textContent = enforceCurrentlyOn ? 'ON' : 'OFF';
-    enforceStatusEl.style.color = enforceCurrentlyOn ? 'var(--c-green)' : 'var(--text-muted)';
+    let res = {}; try { res = await api('authStatus'); } catch (e) {}
+    enforceOn = !!(res.ok && res.enforced);
+    $('enforce-status').textContent = res.ok ? (enforceOn ? 'ON' : 'OFF') : 'not known';
+    $('enforce-toggle-btn').textContent = enforceOn ? 'Turn off' : 'Turn on';
+    $('enforce-toggle-btn').disabled = !res.ok;
   }
-
-  enforceToggleBtn.addEventListener('click', async function () {
-    const goingTo = !enforceCurrentlyOn;
+  $('enforce-toggle-btn').addEventListener('click', async function () {
+    const goingTo = !enforceOn;
     if (goingTo && !confirm('Turn ON auth enforcement? Every app must already be sending a session token, or the team will be locked out. Continue?')) return;
     const res = await api('adminSetEnforcement', { method: 'POST', body: { enabled: goingTo } });
-    if (res.ok) loadEnforceStatus();
+    if (res.ok) loadEnforceStatus(); else toast(res.error || 'Could not change it');
   });
 
-
   function loadAll() { loadUsers(); loadEnforceStatus(); }
+  function showApp() { gate.classList.add('hidden'); denied.classList.add('hidden'); app.classList.remove('hidden'); loadAll(); }
+  function showDenied() { gate.classList.add('hidden'); app.classList.add('hidden'); denied.classList.remove('hidden'); }
 
-  function showApp() {
-    gate.classList.add('hidden');
-    denied.classList.add('hidden');
-    app.classList.remove('hidden');
-    loadAll();
-  }
-  function showDenied() {
-    gate.classList.add('hidden');
-    app.classList.add('hidden');
-    denied.classList.remove('hidden');
-  }
-
-  document.getElementById('refresh-btn').addEventListener('click', loadAll);
-  document.getElementById('header-logout-btn').addEventListener('click', async function () {
+  $('refresh-btn').addEventListener('click', loadAll);
+  $('header-logout-btn').addEventListener('click', async function () {
     try { await api('logout', { method: 'POST' }); } catch (e) {}
     clearSession();
     goToHub();
